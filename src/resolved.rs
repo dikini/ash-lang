@@ -11658,6 +11658,188 @@ pub(crate) struct ExportSummaryContainerParts {
 }
 
 impl ExportSummary {
+    pub(crate) fn admit_independent_terms(
+        &mut self,
+        summary: &crate::core::VerifiedModuleSummary,
+    ) -> Result<(), crate::core::module_container::ContainerError> {
+        use crate::core::module_container::ContainerError;
+        let invalid = ContainerError::InvalidRecord;
+        let module = summary.module_id();
+        let provenance = summary.provenance();
+        let local_span = |origin: &Origin| {
+            let span = origin.primary_span();
+            Some(span.source()) == provenance.source_id
+                && span.range().end() <= provenance.source_byte_len
+        };
+
+        if self.module != module {
+            return Err(invalid);
+        }
+        let unsupported_exports = [
+            ("nominals", !self.nominals.is_empty()),
+            ("constructors", !self.constructors.is_empty()),
+            ("interface names", !self.interface_names.is_empty()),
+            ("method names", !self.method_names.is_empty()),
+            ("effect names", !self.effect_names.is_empty()),
+            ("interfaces", !self.interfaces.is_empty()),
+            ("implementations", !self.implementations.is_empty()),
+            ("native symbols", !self.native_symbols.is_empty()),
+        ];
+        if let Some((feature, _)) = unsupported_exports
+            .into_iter()
+            .find(|(_, present)| *present)
+        {
+            return Err(ContainerError::IndependentProfile(feature));
+        }
+        if !summary.implementations().is_empty()
+            || !summary.local_implementations().is_empty()
+            || !summary.adapter_references().is_empty()
+            || !summary.reexported_definitions().is_empty()
+        {
+            return Err(ContainerError::IndependentProfile(
+                "non-term verified summary facts",
+            ));
+        }
+
+        // Keep only term exports and local lowering data. The previous summary
+        // owns the dependency carriers and discards their type data iteratively.
+        *self = Self {
+            module,
+            terms: std::mem::take(&mut self.terms),
+            term_order: std::mem::take(&mut self.term_order),
+            nominals: HashMap::new(),
+            nominal_order: Vec::new(),
+            nominal_names_by_id: HashMap::new(),
+            constructors: HashMap::new(),
+            constructor_order: Vec::new(),
+            constructor_names_by_id: HashMap::new(),
+            hidden_constructors: HashMap::new(),
+            hidden_constructor_order: Vec::new(),
+            interface_names: HashMap::new(),
+            interface_name_order: Vec::new(),
+            effect_names: HashMap::new(),
+            effect_name_order: Vec::new(),
+            effects: Vec::new(),
+            effect_positions: HashMap::new(),
+            method_names: HashMap::new(),
+            method_name_order: Vec::new(),
+            interfaces: Vec::new(),
+            interface_positions: HashMap::new(),
+            hidden_interfaces: Vec::new(),
+            implementations: Vec::new(),
+            implementation_positions: HashMap::new(),
+            implemented_interfaces: HashSet::new(),
+            hidden_nominals: HashMap::new(),
+            hidden_nominal_order: Vec::new(),
+            canonical_representations: HashMap::new(),
+            native_symbols: HashMap::new(),
+            withheld: std::mem::take(&mut self.withheld),
+            withheld_order: std::mem::take(&mut self.withheld_order),
+            defining_sources: std::mem::take(&mut self.defining_sources),
+            effect_coordinates: self.effect_coordinates.take(),
+            lowerings: self
+                .lowerings
+                .iter()
+                .filter(|lowering| lowering.module() == module)
+                .cloned()
+                .collect(),
+            authenticated_from_container: self.authenticated_from_container,
+        };
+
+        let definitions: HashMap<_, _> = summary
+            .definitions()
+            .iter()
+            .map(|definition| (definition.binder, definition))
+            .collect();
+        let spellings: HashMap<_, _> = summary
+            .definitions()
+            .iter()
+            .map(|definition| (definition.spelling.as_str(), definition))
+            .collect();
+        if self.terms.len()
+            != definitions
+                .values()
+                .filter(|definition| definition.is_public)
+                .count()
+            || self.lowerings.len() > 1
+        {
+            return Err(ContainerError::IndependentProfile(
+                "re-exported lowering facts",
+            ));
+        }
+        for (spelling, term) in &mut self.terms {
+            let definition = definitions.get(&term.binder).ok_or(invalid)?;
+            let publication =
+                Arc::get_mut(term.publication.as_mut().ok_or(invalid)?).ok_or(invalid)?;
+            if !definition.is_public
+                || spelling != &definition.spelling
+                || publication.binder != definition.binder
+                || publication.spelling != *spelling
+                || publication.fixed_effects.is_some()
+                || publication
+                    .authored_requirement_count
+                    .is_some_and(|count| count != 0)
+                || term.scheme != definition.scheme
+                || publication.scheme != definition.scheme
+                || !local_span(&term.origin)
+                || !local_span(&publication.origin)
+            {
+                return Err(invalid);
+            }
+            // Source-elaboration capture graphs have no Core validation
+            // witness. Use the existing unknown capture summary.
+            term.capture = Default::default();
+            publication.capture = Default::default();
+        }
+        for (spelling, namespace, withheld) in self.container_withheld() {
+            if namespace != WithheldNamespace::Term
+                || withheld.kind != WithheldExportKind::Private
+                || withheld.owner.is_some()
+                || withheld
+                    .origin
+                    .as_ref()
+                    .is_some_and(|origin| !local_span(origin))
+                || !spellings
+                    .get(spelling)
+                    .is_some_and(|definition| !definition.is_public)
+            {
+                return Err(invalid);
+            }
+        }
+        if !self.terms.is_empty() && self.lowerings.is_empty() {
+            return Err(invalid);
+        }
+        for lowering in &mut self.lowerings {
+            let lowering = lowering
+                .discard_independent_evidence_catalog()
+                .ok_or(invalid)?;
+            if lowering.module != module
+                || !lowering.type_origins.is_empty()
+                || !lowering.abi_variables.is_empty()
+                || !lowering.interfaces.is_empty()
+                || !lowering.interface_methods.is_empty()
+                || !lowering.implementation_methods.is_empty()
+                || lowering.global_schemes.len() != definitions.len()
+            {
+                return Err(ContainerError::IndependentProfile(
+                    "evidence-bearing lowering facts",
+                ));
+            }
+            for (id, scheme) in &lowering.global_schemes {
+                let definition = definitions.get(id).ok_or(invalid)?;
+                if scheme.source_type_parameters.is_some()
+                    || !scheme.type_parameters.is_empty()
+                    || !scheme.requirements.is_empty()
+                    || !crate::types::same_type(&scheme.value_type, definition.scheme.value_type())
+                    || !crate::types::same_type(&scheme.core_scheme, &definition.core_type)
+                {
+                    return Err(invalid);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn container_lowerings(&self) -> &[crate::elaborate::SharedModuleLowering] {
         &self.lowerings
     }

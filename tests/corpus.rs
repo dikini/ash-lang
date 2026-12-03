@@ -434,6 +434,7 @@ fn ash_command() -> Command {
 
 fn ash(path: &Path) -> std::process::Output {
     ash_command()
+        .arg("--no-cache")
         .arg(path)
         .output()
         .expect("the Ash executable should start")
@@ -506,19 +507,27 @@ fn temp_directory(tag: &str) -> TempDirectory {
 }
 
 #[test]
-fn cold_and_warm_incremental_cli_match_the_corpus() {
+fn cold_and_warm_default_cli_cache_matches_the_corpus() {
     let directory = temp_directory("incremental");
     let paths = VALID_CASES
         .iter()
         .map(|case| case.path)
         .chain(INVALID_CASES.iter().map(|case| case.path));
-    for path in paths {
+    for (index, path) in paths.enumerate() {
         let baseline = ash(Path::new(path));
+        let cache_home = directory.0.join(index.to_string());
         for pass in ["cold", "warm"] {
-            let actual = cached_ash(Path::new(path), &directory.0);
+            let actual = ash_command()
+                .env("XDG_CACHE_HOME", &cache_home)
+                .arg(path)
+                .output()
+                .expect("run Ash with default incremental caching");
             assert_eq!(actual.status, baseline.status, "{path}, {pass}: {actual:?}");
             assert_eq!(actual.stdout, baseline.stdout, "{path}, {pass}");
             assert_eq!(actual.stderr, baseline.stderr, "{path}, {pass}");
+        }
+        if baseline.status.success() {
+            assert!(cache_home.join("ash/core").is_dir(), "{path}");
         }
     }
 }
@@ -567,7 +576,7 @@ fn standalone_matches_core_on_the_valid_corpus() {
         assert!(core.status.success(), "{}: {core:?}", case.id);
         assert_eq!(core.stdout, case.expected_stdout.as_bytes(), "{}", case.id);
         let build = Command::new(env!("CARGO_BIN_EXE_ash"))
-            .args(["build", "--backend", "standalone", "--output"])
+            .args(["build", "--no-cache", "--backend", "standalone", "--output"])
             .arg(&executable)
             .arg(input)
             .output()
@@ -601,6 +610,7 @@ fn standalone_matches_core_rejections_without_creating_build_artifacts() {
                 "--message-format",
                 "json",
                 "build",
+                "--no-cache",
                 "--backend",
                 "standalone",
                 "--output",

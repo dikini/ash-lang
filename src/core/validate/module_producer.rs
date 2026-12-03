@@ -774,6 +774,540 @@ where
     ))
 }
 
+/// Authenticates passive dependency facts carried in an independent summary.
+pub(crate) fn check_independent_passive_facts(
+    summary: &VerifiedModuleSummary,
+    dependencies: &[&VerifiedModuleSummary],
+    work: &mut TypeWorkBudget,
+) -> Result<(), crate::core::module_container::ContainerError> {
+    use crate::core::module_container::ContainerError;
+    let module = summary.module_id();
+    let mut nominal_ids = HashSet::new();
+    let mut constructor_ids = HashSet::new();
+    let mut interface_ids = HashSet::new();
+    let mut effect_ids = HashSet::new();
+    let resource = || ContainerError::ResourceExhausted;
+    let invalid = ContainerError::InvalidRecord;
+    for nominal in summary.nominals() {
+        if nominal.id.module() == module
+            || nominal.is_public
+            || nominal.is_transparent
+            || !nominal_ids.insert(nominal.id)
+        {
+            return Err(ContainerError::IndependentProfile(
+                "owned or public nominal facts",
+            ));
+        }
+        let mut matched = false;
+        for dependency in dependencies {
+            work.charge(dependency.nominals().len().saturating_add(1))
+                .map_err(|()| resource())?;
+            if dependency.nominal(nominal.id).is_some_and(|fact| {
+                compatible_external_nominal(fact, nominal)
+                    && nominal
+                        .representation
+                        .as_ref()
+                        .is_none_or(|ty| fact.representation.as_ref() == Some(ty))
+                    && (nominal.constructors.is_empty()
+                        || nominal.constructors == fact.constructors)
+            }) {
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return Err(invalid);
+        }
+    }
+    for constructor in summary.constructors() {
+        if constructor.owner.module() == module
+            || constructor.is_public
+            || !constructor_ids.insert(constructor.id)
+        {
+            return Err(ContainerError::IndependentProfile(
+                "owned or public constructor facts",
+            ));
+        }
+        let mut matched = false;
+        for dependency in dependencies {
+            work.charge(dependency.constructors().len().saturating_add(1))
+                .map_err(|()| resource())?;
+            if dependency
+                .constructor(constructor.id)
+                .is_some_and(|fact| compatible_external_constructor(fact, constructor))
+            {
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return Err(invalid);
+        }
+    }
+    for interface in summary.interfaces() {
+        if interface.id.module() == module
+            || interface.is_public
+            || !interface_ids.insert(interface.id)
+        {
+            return Err(ContainerError::IndependentProfile(
+                "owned or public interface facts",
+            ));
+        }
+        let mut matched = false;
+        for dependency in dependencies {
+            work.charge(dependency.interfaces().len().saturating_add(1))
+                .map_err(|()| resource())?;
+            if dependency
+                .interface(interface.id)
+                .is_some_and(|fact| compatible_external_interface(fact, interface))
+            {
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return Err(invalid);
+        }
+    }
+    for effect in summary.effects() {
+        if effect.id.module() == module
+            || effect.native_contract.is_some()
+            || !effect_ids.insert(effect.id)
+        {
+            return Err(ContainerError::IndependentProfile(
+                "owned or native effect facts",
+            ));
+        }
+        let mut matched = false;
+        for dependency in dependencies {
+            work.charge(dependency.effects().len().saturating_add(1))
+                .map_err(|()| resource())?;
+            if dependency.effect(effect.id) == Some(effect) {
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return Err(invalid);
+        }
+    }
+    Ok(())
+}
+
+fn independent_callable_type(ty: &Type, work: &mut TypeWorkBudget) -> Result<bool, ()> {
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        work.charge(1)?;
+        match ty {
+            Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit => {}
+            Type::Function(domain, range) => {
+                pending.try_reserve(2).map_err(|_| ())?;
+                pending.push(domain);
+                pending.push(range);
+            }
+            Type::Tuple(fields) => {
+                work.charge(fields.len())?;
+                pending.try_reserve(fields.len()).map_err(|_| ())?;
+                pending.extend(fields);
+            }
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// Rechecks the runtime-only source-free profile against admitted dependencies.
+/// The consumer has source coordinates and Core types, but no authority for
+/// declarations that require original source checks.
+pub(crate) fn validate_independent_effect_fragment(
+    mut fragment: VerifiedCoreFragment<crate::core::effect::EffectOperationFamily>,
+    summary: &VerifiedModuleSummary,
+    dependencies: &[&VerifiedModuleSummary],
+    work: &mut TypeWorkBudget,
+) -> Result<
+    (
+        VerifiedCoreFragment<crate::core::effect::EffectOperationFamily>,
+        crate::core::capture::ExecutionMetadata,
+    ),
+    ValidationError,
+> {
+    use crate::core::{
+        PureComputation, PureValue,
+        dialect::{DialectId, StoredNode, UnvalidatedCoreProgram},
+        effect::EffectOperationFamily,
+        literal::UnitNode,
+        module_container::codec::clone_origin_with_budget,
+        recursion::{RecursiveBindingMember, RecursiveBindingNode},
+        variable::TypedBinder,
+    };
+    use crate::source::{GeneratedReason, Origin};
+
+    let invalid = || ValidationError::new(ValidationReason::Registry, None);
+    let resource = || ValidationError::new(ValidationReason::Resource, None);
+    let module = summary.module_id();
+    let provenance = summary.provenance();
+    let source = provenance.source_id.ok_or_else(invalid)?;
+    // No evidence anchor is admitted below. An encoded passive catalog
+    // cannot supply method identity or implementation authority.
+    fragment.discard_independent_evidence_catalog();
+    let registry = &fragment.local_registry;
+    if fragment.module_id != module
+        || fragment.span.source() != source
+        || !fragment.quote_sites.is_empty()
+        || !fragment.advance_sites.is_empty()
+        || fragment.runtime_nodes.is_some()
+        || !fragment.method_evidence_anchors.is_empty()
+        || !fragment.imported_type_origins.is_empty()
+        || !fragment.generated_type_variables.is_empty()
+        || registry
+            .nominals()
+            .iter()
+            .any(|fact| fact.id.module() == module)
+        || registry
+            .constructors()
+            .iter()
+            .any(|fact| fact.owner.module() == module)
+        || !registry.lexical_nominals().is_empty()
+        || !registry.lexical_constructors().is_empty()
+        || registry
+            .effects()
+            .iter()
+            .any(|fact| fact.id.module() == module)
+        || registry
+            .abstract_nominal_kind_entries()
+            .any(|(id, ..)| id.module() == module)
+        || !registry.container_native_symbols().is_empty()
+        || !registry.container_syntax_only_families().is_empty()
+        || fragment.bindings.len() != summary.definitions().len()
+        || fragment.global_type_parameters.len() != summary.definitions().len()
+    {
+        return Err(invalid());
+    }
+
+    let mut definition_ids = HashSet::new();
+    let mut spelling_set = HashSet::new();
+    let mut members = Vec::new();
+    let mut roots = Vec::new();
+    let count = fragment.bindings.len();
+    work.charge(count.saturating_mul(4))
+        .map_err(|()| resource())?;
+    definition_ids.try_reserve(count).map_err(|_| resource())?;
+    spelling_set.try_reserve(count).map_err(|_| resource())?;
+    members.try_reserve_exact(count).map_err(|_| resource())?;
+    roots.try_reserve_exact(count).map_err(|_| resource())?;
+    let arena = fragment._arena;
+    for ((binding, definition), (parameter_owner, parameters)) in fragment
+        .bindings
+        .iter()
+        .zip(summary.definitions())
+        .zip(&fragment.global_type_parameters)
+    {
+        let binder = binding.binder.id();
+        if binder != definition.binder
+            || binder.module() != Some(module)
+            || !definition_ids.insert(binder)
+            || !spelling_set.insert(&definition.spelling)
+            || *parameter_owner != binder
+            || !parameters.is_empty()
+            || !definition.scheme.requirements.is_empty()
+            || !definition.scheme.type_parameters.is_empty()
+            || !independent_callable_type(definition.scheme.value_type(), work)
+                .map_err(|()| resource())?
+            || definition.is_implementation_method
+            || definition.foreign_constant
+            || binding.foreign_constant
+            || !binding.runtime_safe
+            || !definition.runtime_safe
+            || !crate::types::same_type(binding.binder.ty(), &definition.core_type)
+            || !crate::types::same_type(binding.binder.ty(), definition.scheme.value_type())
+        {
+            return Err(invalid());
+        }
+        let ty = clone_type_with_budget(binding.binder.ty(), work).map_err(|()| resource())?;
+        let origin =
+            clone_origin_with_budget(binding.binder.origin(), work).map_err(|_| resource())?;
+        members.push(RecursiveBindingMember::new(
+            TypedBinder::new(arena, binder, ty, origin),
+            binding.initializer,
+        ));
+        roots.push((binder, binding.initializer));
+    }
+
+    // Only the consumer's admitted graph supplies external binders. Never
+    // grant a binder from an unverified declaration in the artifact itself.
+    let mut context = ModuleValidationContext {
+        module,
+        external_definitions: HashMap::new(),
+        external_type_variable_kinds: HashMap::new(),
+        external_source_bounds: HashMap::from([(source, provenance.source_byte_len)]),
+        external_nominals: HashMap::new(),
+        external_constructors: HashMap::new(),
+        external_interfaces: HashMap::new(),
+        external_effects: HashMap::new(),
+        imported_direct_intrinsics: HashMap::new(),
+        local_definitions: &[],
+        local_schemes: &[],
+        syntax_module: None,
+        admitted_foreign_builtin: None,
+    };
+    for &(source, byte_len) in &provenance.external_source_bounds {
+        work.charge(1).map_err(|()| resource())?;
+        if context
+            .external_source_bounds
+            .insert(source, byte_len)
+            .is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    for dependency in dependencies {
+        work.charge(1).map_err(|()| resource())?;
+        for nominal in dependency.nominals() {
+            work.charge(1).map_err(|()| resource())?;
+            context
+                .external_nominals
+                .entry(nominal.id)
+                .or_insert(nominal);
+            if nominal.id.module().is_builtin_foreign() {
+                context.admitted_foreign_builtin = Some(nominal.id.module());
+            }
+        }
+        for constructor in dependency.constructors() {
+            work.charge(1).map_err(|()| resource())?;
+            context
+                .external_constructors
+                .entry(constructor.id)
+                .or_insert(constructor);
+        }
+        for interface in dependency.interfaces() {
+            work.charge(1).map_err(|()| resource())?;
+            context
+                .external_interfaces
+                .entry(interface.id)
+                .or_insert(interface);
+        }
+        for effect in dependency.effects() {
+            work.charge(1).map_err(|()| resource())?;
+            context.external_effects.entry(effect.id).or_insert(effect);
+        }
+        for definition in dependency.definitions() {
+            work.charge(1).map_err(|()| resource())?;
+            if definition.binder.module() != Some(dependency.module_id())
+                || !definition.is_public
+                || !definition.runtime_safe
+                || definition.is_implementation_method
+                || definition.foreign_constant
+                || dependency.module_id().is_builtin_compiler_syntax()
+                || dependency.module_id().is_builtin_foreign()
+            {
+                continue;
+            }
+            if let Some(operation) = dependency.direct_intrinsic(definition.binder)
+                && context
+                    .imported_direct_intrinsics
+                    .insert(definition.binder, operation)
+                    .is_some_and(|previous| previous != operation)
+            {
+                return Err(invalid());
+            }
+            let core_type =
+                clone_type_with_budget(&definition.core_type, work).map_err(|()| resource())?;
+            if context
+                .external_definitions
+                .insert(
+                    definition.binder,
+                    ExternalVerifiedBinding {
+                        core_type,
+                        runtime_safe: true,
+                    },
+                )
+                .is_some()
+            {
+                return Err(invalid());
+            }
+        }
+    }
+
+    // Give the independent Core validator the same initializer spine used by
+    // producer verification. The wrapper nodes are never stored or linked.
+    let original_count = fragment.nodes.len();
+    work.charge(original_count.saturating_mul(2))
+        .map_err(|()| resource())?;
+    let mut stored = Vec::new();
+    stored
+        .try_reserve_exact(original_count + 2)
+        .map_err(|_| resource())?;
+    let dialect = DialectId::named(EffectOperationFamily::DIALECT_NAME);
+    for node in std::mem::take(&mut fragment.nodes).into_vec() {
+        if matches!(
+            node.kind,
+            EffectExprKind::Operation(_)
+                | EffectExprKind::Pure(PureExprKind::Value(PureValue::Intrinsic(_)))
+        ) {
+            return Err(invalid());
+        }
+        stored.push(StoredNode {
+            dialect,
+            ty: node.ty,
+            effects: node.effects,
+            origin: Some(node.origin),
+            kind: node.kind,
+        });
+    }
+    let origin = || {
+        Some(Origin::Generated {
+            cause: Box::new(Origin::Source(fragment.span)),
+            reason: GeneratedReason::RecursiveBindingLowering,
+        })
+    };
+    let body = node_id(arena, stored.len())?;
+    stored.push(StoredNode {
+        dialect,
+        ty: Type::Unit,
+        effects: Default::default(),
+        origin: origin(),
+        kind: EffectExprKind::Pure(PureExprKind::Value(PureValue::Unit(UnitNode))),
+    });
+    let mut root = body;
+    if !members.is_empty() {
+        root = node_id(arena, stored.len())?;
+        stored.push(StoredNode {
+            dialect,
+            ty: Type::Unit,
+            effects: Default::default(),
+            origin: origin(),
+            kind: EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
+                RecursiveBindingNode::new(members, body),
+            ))),
+        });
+    }
+    let program = UnvalidatedCoreProgram {
+        registry: Arc::clone(registry),
+        method_evidence: Arc::clone(&fragment.method_evidence),
+        method_evidence_anchors: Box::default(),
+        generated_parameter_anchors: Arc::new(GeneratedParameterAnchors::default()),
+        arena,
+        nodes: stored,
+        root,
+    };
+    let mut validator = Validator::new(&program, &[]);
+    validator.module_context = Some(&context);
+    validator.module_sources = Some(HashMap::from([(module, source)]));
+    validator.type_work_limit = work.remaining();
+
+    #[cfg(test)]
+    crate::core::verified_module::record_core_validation_visit(module, original_count);
+
+    let result = (|| {
+        let (owners, native_registry) = validator.authenticate_effect_registry_phase()?;
+        validator.run_effect_core(&owners, &native_registry)?;
+        let inventories = [
+            (fragment.resolved_binders.as_ref(), true),
+            (fragment.generated_binders.as_ref(), false),
+        ];
+        let mut reserved = HashSet::new();
+        for (binders, resolved) in inventories {
+            validator.charge_type_work(binders.len())?;
+            reserved
+                .try_reserve(binders.len())
+                .map_err(|_| resource())?;
+            for &binder in binders {
+                let expected_owner = resolved.then_some(module);
+                if binder.module() != expected_owner || !reserved.insert(binder) {
+                    return Err(invalid());
+                }
+            }
+        }
+        validator.charge_type_work(validator.binders.len())?;
+        if validator
+            .binders
+            .keys()
+            .any(|binder| !reserved.contains(binder))
+        {
+            return Err(invalid());
+        }
+        validator.execution_metadata.take().ok_or_else(invalid)
+    })();
+    work.charge(validator.type_work.get())
+        .map_err(|()| resource())?;
+    let mut execution_metadata = result?;
+    drop(validator);
+    execution_metadata.truncate_nodes(original_count);
+    let (_, _, _, _, _, nodes, _) = program.into_parts();
+    fragment.nodes = nodes
+        .into_iter()
+        .take(original_count)
+        .map(|node| CoreTypedExpr {
+            ty: node.ty,
+            effects: node.effects,
+            origin: node
+                .origin
+                .expect("all independently checked nodes have an origin"),
+            kind: node.kind,
+        })
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+
+    let reachability = compute_definition_reachability(
+        &fragment.nodes,
+        arena,
+        &roots,
+        &[],
+        registry,
+        &context.external_definitions,
+        work,
+    )?;
+    let mut matches_dependencies = |actual: &[BinderId], recorded: &[BinderId]| {
+        if actual.len() != recorded.len() {
+            return Ok(false);
+        }
+        work.charge(recorded.len()).map_err(|()| resource())?;
+        let mut unique = HashSet::new();
+        unique.try_reserve(recorded.len()).map_err(|_| resource())?;
+        for binder in recorded {
+            if !unique.insert(*binder) {
+                return Ok(false);
+            }
+        }
+        Ok(actual.iter().all(|binder| unique.contains(binder)))
+    };
+    for definition in summary.definitions() {
+        let actual = reachability.get(&definition.binder).ok_or_else(invalid)?;
+        if actual.runtime_safe != definition.runtime_safe
+            || !matches_dependencies(&actual.local_dependencies, &definition.local_dependencies)?
+            || !matches_dependencies(
+                &actual.external_dependencies,
+                &definition.external_dependencies,
+            )?
+        {
+            return Err(invalid());
+        }
+    }
+    let aliases = integer_calls::extract_local_direct_intrinsics(
+        &fragment.nodes,
+        arena,
+        &roots,
+        &context.imported_direct_intrinsics,
+        work,
+    )
+    .map_err(|failure| match failure {
+        crate::core::capture::Failure::Resource => resource(),
+        _ => invalid(),
+    })?;
+    if aliases.len() != summary.direct_intrinsic_aliases().len()
+        || aliases.iter().zip(summary.direct_intrinsic_aliases()).any(
+            |(&(binder, operation), claim)| {
+                claim.binder != binder
+                    || claim.operation != operation
+                    || &claim.defining_module != summary.canonical_id()
+            },
+        )
+    {
+        return Err(invalid());
+    }
+    Ok((fragment, execution_metadata))
+}
+
 fn mixed_runtime_nodes<F: CoreOperationFamily>(
     _module: ModuleId,
     nodes: &[CoreTypedExpr<F>],

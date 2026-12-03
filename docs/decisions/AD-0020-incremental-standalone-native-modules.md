@@ -21,8 +21,8 @@ semantics and keeps `evaluator` as the default backend
 ### Compilation unit, sidecar pairing, and evaluator boundary
 
 Compile each Ash module to one untouched relocatable ELF object file (`.o`) in
-the same opt-in private cache (`--cache-dir <DIR>` / `ASH_CACHE_DIR`, published
-via lock-free atomic temp-to-rename). Keep the [AD-0019](AD-0019-verified-core-modules-and-incremental-cache.md)
+the private cache selected under [AD-0019](AD-0019-verified-core-modules-and-incremental-cache.md),
+published via lock-free atomic temp-to-rename. Keep the AD-0019
 Core container immutable and target-independent, and pair each `.o` with a
 small sibling flat-table binary sidecar (same codec as `AD-0019`, keyed by
 `(canonical_module_id, artifact_hash, target, abi_rev)`) containing the

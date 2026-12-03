@@ -19,9 +19,9 @@ static TEMP_IDS: AtomicU64 = AtomicU64::new(0);
 
 const USAGE_DIAGNOSTIC: &[u8] = concat!(
     "Expected: ash [--message-format human|short|json] [--locale NAME] ",
-    "[--cache-dir DIR] [--root name=path]... <entry-file>, or ash build --output FILE ",
+    "[--cache-dir DIR|--no-cache] [--root name=path]... <entry-file>, or ash build --output FILE ",
     "[--backend evaluator|standalone] ",
-    "[--target TARGET] [--cargo-target-dir PATH] [--cache-dir DIR] [--native-static PATH]... ",
+    "[--target TARGET] [--cargo-target-dir PATH] [--cache-dir DIR|--no-cache] [--native-static PATH]... ",
     "[--native-shared PATH]... [--native-static-for LIBRARY=PATH]... ",
     "[--native-shared-for LIBRARY=PATH]... [--root name=path]... <entry-file>. ",
     "Options must precede the entry file and may be supplied only once, except roots and native inputs.\n",
@@ -817,4 +817,86 @@ fn linked_polymorphic_method_product_has_exact_library_and_cli_observations() {
         b"(Box(true), Box(42)) : (Box<Bool>, Box<Int>)\n"
     );
     assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn independent_core_artifact_runs_after_source_removal() {
+    let dir = TempTree::create();
+    let dependency = dir.write(
+        "dependency.ash",
+        "pub answer : Unit -> Int\nanswer () = 42\nsecret : Unit -> Int\nsecret () = 13\n",
+    );
+    let entry = dir.write(
+        "entry.ash",
+        "import dependency (answer)\nmain : Unit -> Int\nmain () = answer(())\n",
+    );
+    let rejected_entry = dir.write(
+        "rejected.ash",
+        "import dependency (secret)\nmain : Unit -> Int\nmain () = secret(())\n",
+    );
+    let artifact = dir.path("dependency.ashm");
+    let receipts = dir.path("receipts");
+    let baseline = ash([entry.clone().into_os_string()]);
+    assert!(baseline.status.success(), "{:?}", baseline);
+    let diagnostics = ["json", "short"].map(|format| {
+        ash([
+            "--message-format".into(),
+            format.into(),
+            rejected_entry.clone().into_os_string(),
+        ])
+    });
+    let export = ash([
+        "export-core".into(),
+        "--module".into(),
+        dependency.clone().into_os_string(),
+        "--output".into(),
+        artifact.clone().into_os_string(),
+        entry.clone().into_os_string(),
+    ]);
+    assert!(export.status.success(), "{:?}", export);
+    fs::remove_file(&dependency).unwrap();
+
+    let admit = |entry: &Path, format: &str| {
+        ash([
+            "--message-format".into(),
+            format.into(),
+            "admit-core".into(),
+            "--prebuilt".into(),
+            dependency.clone().into_os_string(),
+            artifact.clone().into_os_string(),
+            "--receipt-dir".into(),
+            receipts.clone().into_os_string(),
+            entry.as_os_str().to_owned(),
+        ])
+    };
+    let cold = admit(&entry, "human");
+    assert!(cold.status.success(), "{:?}", cold);
+    assert_eq!(cold.stdout, baseline.stdout);
+    let receipt_files: Vec<_> = fs::read_dir(&receipts).unwrap().collect();
+    assert_eq!(receipt_files.len(), 1);
+    let receipt = receipt_files.into_iter().next().unwrap().unwrap().path();
+    let epoch = std::time::SystemTime::UNIX_EPOCH;
+    fs::File::options()
+        .write(true)
+        .open(&receipt)
+        .unwrap()
+        .set_modified(epoch)
+        .unwrap();
+
+    let warm = admit(&entry, "human");
+    assert!(warm.status.success(), "{:?}", warm);
+    assert_eq!(warm.stdout, baseline.stdout);
+    assert_eq!(fs::metadata(receipt).unwrap().modified().unwrap(), epoch);
+
+    for (format, source_backed) in ["json", "short"].into_iter().zip(diagnostics) {
+        let admitted = admit(&rejected_entry, format);
+        assert_eq!(source_backed.status.code(), Some(1), "{source_backed:?}");
+        assert_eq!(admitted.status, source_backed.status, "{admitted:?}");
+        assert_eq!(admitted.stderr, source_backed.stderr);
+    }
+    let absent_human = admit(&rejected_entry, "human");
+    assert_eq!(absent_human.status.code(), Some(1), "{absent_human:?}");
+    let rendered = String::from_utf8(absent_human.stderr).unwrap();
+    assert!(rendered.contains("dependency.ash:3:"), "{rendered}");
+    assert!(!rendered.contains("secret : Unit"), "{rendered}");
 }

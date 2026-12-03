@@ -176,7 +176,7 @@ impl From<io::Error> for ArchiveError {
     }
 }
 
-/// Stages the checked runtime archive for this link. An opt-in cache stores
+/// Stages the checked runtime archive for this link. The private cache stores
 /// the complete canonical archive, including for links that rename helpers
 /// to isolate a checked foreign symbol.
 pub(in crate::build) fn ensure_runtime_archive(
@@ -200,8 +200,9 @@ pub(in crate::build) fn ensure_runtime_archive(
             if !validate_runtime_archive(&bytes, &RuntimeSlice::ALL) {
                 return Err(ArchiveError::NativeTool);
             }
-            publish_bytes(&cached, &bytes)?;
-            publish_bytes(&digest, sha256_hex(&bytes).as_bytes())?;
+            if publish_bytes(&cached, &bytes).is_ok() {
+                let _ = publish_bytes(&digest, sha256_hex(&bytes).as_bytes());
+            }
         }
     } else {
         let objects = compile_slices(project, log, &features.required_slices())?;

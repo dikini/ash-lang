@@ -46,8 +46,7 @@ pub struct BuildConfiguration {
     pub backend: BuildBackend,
     /// Optional shared Cargo cache for evaluator builds.
     pub cargo_target_directory: Option<PathBuf>,
-    /// Optional private incremental verified module cache directory
-    /// (`--cache-dir` / `ASH_CACHE_DIR`).
+    /// Optional private cache for verified Core modules and standalone native artifacts.
     pub cache_dir: Option<PathBuf>,
     /// Ordered linker inputs and optional standalone provider assignments.
     /// Native files supply implementations of already checked operations.

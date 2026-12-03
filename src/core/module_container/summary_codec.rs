@@ -61,6 +61,7 @@ pub(super) fn encode_summary_section(
     loaded_module: Option<&crate::module::LoadedModule>,
     module_identities: &HashMap<ModuleId, CanonicalModuleId>,
     source_identities: &HashMap<SourceId, (CanonicalModuleId, u32)>,
+    selected_syntax_hashes: &[(CanonicalModuleId, String, [u8; 32])],
 ) -> Result<Vec<u8>, ContainerError> {
     let mut enc = SectionEncoder::new(module_identities, source_identities);
 
@@ -340,6 +341,12 @@ pub(super) fn encode_summary_section(
         enc.body.write_len(0)?;
     }
 
+    enc.body.write_len(selected_syntax_hashes.len())?;
+    for (provider, name, hash) in selected_syntax_hashes {
+        enc.write_canonical_module(provider)?;
+        enc.body.write_str(name)?;
+        enc.body.write_raw(hash);
+    }
     enc.finish()
 }
 
@@ -733,6 +740,15 @@ pub(super) fn decode_summary_section(
         import_paths.push(StoredImportPath::Written { root, segments });
     }
 
+    let selection_count = dec.reader.read_count(40, work)?;
+    let mut selected_syntax_hashes = try_vec(selection_count, work)?;
+    for _ in 0..selection_count {
+        selected_syntax_hashes.push((
+            dec.read_canonical_module()?,
+            dec.reader.read_str(work)?,
+            dec.reader.read_fixed::<32>()?,
+        ));
+    }
     dec.finish()?;
 
     let summary = VerifiedModuleSummary::from_decoded_parts(
@@ -770,6 +786,7 @@ pub(super) fn decode_summary_section(
         export_summary,
         exported_syntax_names: exported_syntax_names.into_boxed_slice(),
         import_paths: import_paths.into_boxed_slice(),
+        selected_syntax_hashes,
         encoded_bytes: bytes.len(),
     })
 }

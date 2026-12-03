@@ -29,21 +29,24 @@ The evidence and control designs establish which callable contracts they need
 before scheduling product delivery:
 
 - [TASK-0083: Design the native polymorphic evidence profile](TASK-0083-native-polymorphic-evidence-profile.md)
+  records a candidate for caller-owned evidence with a single pure method.
 - [TASK-0084: Design the native handler and continuation profile](TASK-0084-native-handler-and-continuation-profile.md)
+  records cross-object pure continuation evidence and the remaining fixed-handler premises.
 
 [TASK-0086: Explore standard library boundaries and packaging](TASK-0086-standard-library-boundaries-and-packaging.md)
-is the first library packaging work. Its toolchain-shipped example supplies
-module identity, artifact discovery, and admission evidence for
-[TASK-0089: Design tooling for packages and third-party libraries](TASK-0089-design-package-and-library-tooling.md).
-The tooling design can start in parallel and uses that evidence before
-proposing its first delivery slice.
+records the first toolchain-shipped source slice, its installation layout,
+and the remaining requirements for compiled members.
+[TASK-0089: Design tooling for packages and third-party libraries](TASK-0089-design-package-and-library-tooling.md)
+uses that boundary in the proposed workspace and installed standard-library
+workflow. Both records identify the decisions needed for product delivery.
 
 [TASK-0085: Independent source-free Core admission](TASK-0085-independent-source-free-core-admission.md)
-can start independently. The library streams use its admission evidence if
-they distribute Core without source.
+adds explicit export and matching-toolchain admission for a bounded runtime
+profile. The library designs use that admission boundary for companion Core.
 
 [TASK-0087: Default cache rollout](TASK-0087-default-cache-rollout.md) depends on
-parity and corruption-recovery evidence.
+the recorded parity and corruption-recovery evidence. CLI cache selection is
+implemented and verified locally.
 
 ## Retained delivery evidence
 
@@ -52,7 +55,7 @@ parity and corruption-recovery evidence.
 - [TASK-0078: Verified Core modules and incremental cache](TASK-0078-verified-core-modules-and-incremental-cache.md#acceptance-evidence)
   is complete on `main`. [AD-0019](../decisions/AD-0019-verified-core-modules-and-incremental-cache.md)
   governs the Verified Module Summary, module-local Core validation,
-  per-module `ExecutionMetadata`, and the opt-in Core cache.
+  per-module `ExecutionMetadata`, and the initial opt-in Core cache.
 - [TASK-0079: Incremental standalone native modules](TASK-0079-incremental-standalone-native-modules.md#local-evidence)
   is complete on `main`. [AD-0020](../decisions/AD-0020-incremental-standalone-native-modules.md)
   governs the toolchain-cached runtime archive, executable glue, per-module

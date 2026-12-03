@@ -5,7 +5,7 @@
 //! valid reporting option before the entry path. This module does not execute
 //! programs, initialize catalogues or write diagnostics.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 use crate::message::Locale;
 
@@ -38,6 +38,50 @@ pub struct DiagnosticOptions {
     pub invalid_options: bool,
 }
 
+#[derive(Default)]
+enum ProgramMode {
+    #[default]
+    Run,
+    Build,
+    ExportCore,
+    AdmitCore,
+}
+
+impl ProgramMode {
+    fn from_command(command: &OsStr) -> Option<Self> {
+        match command.to_str()? {
+            "build" => Some(Self::Build),
+            "export-core" => Some(Self::ExportCore),
+            "admit-core" => Some(Self::AdmitCore),
+            _ => None,
+        }
+    }
+
+    fn option_values(&self, option: &OsStr) -> usize {
+        match (self, option.to_str()) {
+            (_, Some("--root"))
+            | (Self::Run | Self::Build, Some("--cache-dir"))
+            | (
+                Self::Build,
+                Some(
+                    "--output"
+                    | "--backend"
+                    | "--target"
+                    | "--cargo-target-dir"
+                    | "--native-static"
+                    | "--native-shared"
+                    | "--native-static-for"
+                    | "--native-shared-for",
+                ),
+            )
+            | (Self::ExportCore, Some("--module" | "--output"))
+            | (Self::AdmitCore, Some("--receipt-dir")) => 1,
+            (Self::AdmitCore, Some("--prebuilt")) => 2,
+            _ => 0,
+        }
+    }
+}
+
 impl DiagnosticOptions {
     /// Selects reporting options while preserving ordinary CLI arguments.
     ///
@@ -54,7 +98,7 @@ impl DiagnosticOptions {
         let mut arguments = arguments.into_iter().peekable();
         let mut program_arguments = Vec::new();
         let mut entry_seen = false;
-        let mut build = false;
+        let mut mode = ProgramMode::default();
         let mut invalid_options = false;
         let mut format_count = 0_usize;
         let mut locale_count = 0_usize;
@@ -92,36 +136,20 @@ impl DiagnosticOptions {
                 } else {
                     explicit_locale = Some(value);
                 }
-            } else if argument == "build" && !entry_seen && !build {
-                build = true;
-                program_arguments.push(argument);
             } else if !entry_seen
-                && (argument == "--root"
-                    || build
-                        && matches!(
-                            argument.to_str(),
-                            Some(
-                                "--output"
-                                    | "--backend"
-                                    | "--target"
-                                    | "--cargo-target-dir"
-                                    | "--native-static"
-                                    | "--native-shared"
-                                    | "--native-static-for"
-                                    | "--native-shared-for"
-                            )
-                        ))
+                && matches!(mode, ProgramMode::Run)
+                && let Some(command) = ProgramMode::from_command(&argument)
             {
+                mode = command;
+                program_arguments.push(argument);
+            } else if !entry_seen && argument.as_encoded_bytes().starts_with(b"--") {
+                let values = mode.option_values(&argument);
                 program_arguments.push(argument);
                 // Program option values belong to their command parser, even
                 // when they resemble a diagnostic option.
-                if let Some(specification) = arguments.next() {
-                    program_arguments.push(specification);
-                }
+                program_arguments.extend(arguments.by_ref().take(values));
             } else {
-                if !argument.as_encoded_bytes().starts_with(b"--") {
-                    entry_seen = true;
-                }
+                entry_seen = true;
                 program_arguments.push(argument);
             }
         }

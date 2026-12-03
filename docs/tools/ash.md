@@ -3,30 +3,79 @@
 `ash` loads and runs one modular Ash program:
 
 ```text
-ash [--message-format human|short|json] [--locale NAME] [--cache-dir DIR] [--root name=path]... <entry-file>
+ash [--message-format human|short|json] [--locale NAME] [--cache-dir DIR|--no-cache] [--root name=path]... <entry-file>
 ```
 
-The invocation requires exactly one entry path. Every `--root` and `--cache-dir`
-option must precede that path. The executable reads UTF-8 Ash source files and
-does not read a program from standard input.
+The invocation requires exactly one entry path. Options must precede that
+path. The executable reads UTF-8 Ash source files and does not read a program
+from standard input.
 
 ## Incremental module cache
 
-Incremental caching of verified Core modules is opt-in. Default invocations
-without `--cache-dir` or `ASH_CACHE_DIR` write nothing to disk.
+`ash` and `ash build` use the private incremental cache at
+`$XDG_CACHE_HOME/ash` when `XDG_CACHE_HOME` is absolute. An unset, empty, or
+relative `XDG_CACHE_HOME` falls back to `$HOME/.cache/ash` when `HOME` is
+absolute. Without an absolute path from either variable, there is no default
+cache location.
 
-Pass `--cache-dir <DIR>` on `ash` or `ash build`, or set the `ASH_CACHE_DIR`
-environment variable, to enable the private incremental cache. An explicit
-`--cache-dir` overrides `ASH_CACHE_DIR`; an empty `ASH_CACHE_DIR` is ignored.
-Supply `--cache-dir` at most once and before `<entry-file>`.
+A nonempty `ASH_CACHE_DIR` overrides the default location. An explicit
+`--cache-dir DIR` overrides both. Use `--no-cache` to skip private cache reads
+and writes regardless of the environment. Supply at most one cache option,
+before the entry path.
 
 Cached containers are private to the exact compiler revision and keyed by
 canonical module identity, source text, resolved dependency graph, dependency
 semantic hashes, and selected syntax hashes (including procedural transformer
 helper closures). The shipped `@ash.prelude` module is cached through the same
 path. Entries are published via unique same-directory temporary files and atomic
-`rename()`. Corrupt, truncated, or mismatched private cache entries are
-discarded and rebuilt cleanly from source.
+`rename()`. Ash rebuilds corrupt, truncated, or mismatched entries from source
+and continues if private cache storage is unavailable.
+
+## Explicit Core artifacts
+
+`export-core` checks a source graph and writes one verified dependency as
+an `.ashm` file. `admit-core` checks a source entry using the supplied
+dependency artifact and prints the evaluation result.
+
+```text
+ash export-core --module dep.ash --output dep.ashm entry.ash
+ash admit-core --prebuilt dep.ash dep.ashm --receipt-dir ./receipts entry.ash
+```
+
+In the second command, `dep.ash` names the producer's canonical module path.
+Its parent directory must exist and the entry's import must resolve to that
+identity under the usual owning-root rules. The producer's source file may
+be absent. Supply one `--prebuilt SOURCE ARTIFACT` pair per supplied dependency.
+Both commands accept the usual diagnostic options and repeatable
+`--root name=path` options before the entry path.
+
+The initial source-free profile admits ordinary monomorphic runtime terms
+with primitive, tuple and function types. Source-backed dependencies may
+supply ordinary term contracts and selected syntax inputs. Exported syntax,
+producer quote and transformer hosts, local nominal and foreign declarations,
+and Core that uses interface method evidence require source-backed admission.
+The loader checks the Ash milestone, Effect Core dialect, container revision,
+compiler fingerprint, canonical identity, dependency premises, and selected
+syntax fingerprints. Input containers may use up to 16 MiB, with each decode
+phase capped by the compiler's type-work limit. The regular module graph limits
+apply across the graph. An incompatible, invalid, or unsupported artifact
+produces a dependency diagnostic.
+
+The consumer checks the artifact's Core against its summary and derives and
+compares its execution metadata. Source correspondence remains a producer
+premise. It includes the source spellings, visibility, selected syntax
+census, and the original text behind retained diagnostic coordinates. The
+consumer uses unknown capture facts in source checking when a capture graph
+requires source-elaboration evidence.
+
+With `--receipt-dir`, keep the directory in the consumer's local trust domain.
+A receipt is keyed by the SHA-256 digest of the complete container and the
+matching compiler fingerprint. Later loads recheck graph and syntax premises
+and the dependency source bounds before using it. In the absence of a
+matching receipt, the consumer checks
+the Core again. Omitting `--receipt-dir` verifies every load without writing
+receipts. The explicit artifact flow does not use the private incremental
+cache.
 
 ## Building an executable
 
@@ -37,7 +86,7 @@ Address-pair results, Unit as C void, and by-value machine scalars.
 
 ```text
 ash build --output ./program [--backend evaluator|standalone] \
-    [--target TARGET] [--cargo-target-dir PATH] [--cache-dir DIR] \
+    [--target TARGET] [--cargo-target-dir PATH] [--cache-dir DIR|--no-cache] \
     [--native-static-for LIBRARY=PATH]... \
     [--native-shared-for LIBRARY=PATH]... \
     [--native-static PATH]... [--native-shared PATH]... entry.ash
@@ -100,7 +149,7 @@ tracks active value identities and renders a repeated value on that path as
 `llvm-objcopy-21`, and the GNU platform startup and linker. It uses
 `llvm-nm-21` when a checked foreign symbol requires renaming runtime helpers.
 
-With `--cache-dir` or `ASH_CACHE_DIR`, standalone builds reuse
+With the private cache enabled, standalone builds reuse
 `libash_rt_v1.a` for the matching compiler and target. Eligible modules also
 reuse ELF objects and their version 2 Native Binding Records. The object
 profile supports monomorphic exports with Unit, Bool, Int, machine scalars,

@@ -25,6 +25,9 @@ pub use module_producer::{
     ProducerValidationOptions, validate_effect_module, validate_effect_module_with_options,
     validate_pure_module, validate_pure_module_with_options,
 };
+pub(crate) use module_producer::{
+    check_independent_passive_facts, validate_independent_effect_fragment,
+};
 pub(crate) use source_declarations::authenticate_foreign_abstract_source;
 pub(crate) use source_declarations::{AdmittedEffectCoordinates, DeclarationCoordinates};
 
@@ -12583,6 +12586,14 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
         let usage_source = usage_source?;
         self.validate_scope_source_envelopes(usage_source.as_ref())?;
         self.validate_foreign_callable_sources()?;
+        self.run_effect_core(nominal_parameter_owners, native_registry)
+    }
+
+    fn run_effect_core(
+        &mut self,
+        nominal_parameter_owners: &RegistryParameterOwners,
+        native_registry: &AuthenticatedNativeRegistry<'_>,
+    ) -> Result<(), ValidationError> {
         let authenticated_method_evidence = self.validate_method_evidence_authority()?;
         self.validate_envelopes(&authenticated_method_evidence)?;
         self.validate_graph()?;

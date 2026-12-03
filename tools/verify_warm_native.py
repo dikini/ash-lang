@@ -47,7 +47,9 @@ def main():
         entry = directory / "seed.ash"
         cache = directory / "cache"
         entry.write_text("main : Unit -> Bool\nmain () = true\n", encoding="utf-8")
-        environment = dict(os.environ, CARGO_BUILD_JOBS="1")
+        environment = dict(
+            os.environ, CARGO_BUILD_JOBS="1", XDG_CACHE_HOME=str(directory / "xdg-cache"),
+        )
         environment.pop("ASH_CACHE_DIR", None)
         subprocess.run(
             ["cargo", "run", "--locked", "--bin", "ash", "--", "build", "--backend", "standalone",
@@ -89,7 +91,9 @@ def main():
         print(f"Runtime C compilations: cold controls={cold_compilations}, warm={len(unexpected)}")
         for event in unexpected:
             print(event, file=sys.stderr)
-        return result.returncode or int(bool(unexpected) or min(standalone_links, native_links) == 0)
+        return result.returncode or int(
+            bool(unexpected) or cold_compilations == 0 or min(standalone_links, native_links) == 0
+        )
 
 
 if __name__ == "__main__":

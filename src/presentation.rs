@@ -1901,6 +1901,23 @@ pub(crate) fn compile_standalone_usage_diagnostic() -> CompileDiagnostic<'static
     }
 }
 
+/// Presents a rejected explicit Core artifact with the dependency error detail.
+#[must_use]
+pub fn compile_core_artifact_diagnostic(detail: &str) -> CompileDiagnostic<'_> {
+    CompileDiagnostic {
+        reason: "dependency.core-artifact".into(),
+        responsibility: "dependency",
+        message: Message::core_artifact_failure(detail),
+        primary: None,
+        related: Vec::new(),
+        facts: vec![Fact {
+            name: "detail",
+            kind: "core-artifact-detail",
+            value: FactValue::Text(detail),
+        }],
+    }
+}
+
 /// Presents native build failures while retaining their stage and tool-log path.
 /// Source-pipeline failures use their original source diagnostic instead.
 #[must_use]

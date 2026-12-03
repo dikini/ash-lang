@@ -3405,7 +3405,7 @@ fn admit_module_with_prebuilt(
         let should_use_prebuilt = provider.contains(&canonical_id)
             || matches!(&canonical_id, CanonicalModuleId::CanonicalPath(path) if !path.exists());
         if should_use_prebuilt {
-            let bytes = match provider.load_verified_bytes(&canonical_id) {
+            let bytes = match provider.load_bytes(&canonical_id) {
                 Ok(bytes) => bytes,
                 Err(err) => {
                     *prebuilt_error = Some(err);
@@ -3416,7 +3416,13 @@ fn admit_module_with_prebuilt(
                     });
                 }
             };
-            let reader = match crate::core::module_container::ModuleContainerReader::open(&bytes) {
+            let reader = match crate::core::module_container::ModuleContainerReader::open(&bytes)
+                .and_then(|reader| {
+                    if provider.is_independent(&canonical_id) {
+                        reader.check_independent_input(&canonical_id)?;
+                    }
+                    Ok(reader)
+                }) {
                 Ok(reader) => reader,
                 Err(error) => {
                     *prebuilt_error =
@@ -3432,7 +3438,14 @@ fn admit_module_with_prebuilt(
                 }
             };
             let mut probe_remapper = crate::core::module_container::ModuleRemapper::new();
-            let decoded_summary = match reader.read_summary(&mut probe_remapper) {
+            let decoded_summary = match if provider.is_independent(&canonical_id) {
+                use crate::core::module_container::{SectionTag, independent_decode_work};
+                independent_decode_work(reader.section_len(SectionTag::Summary)).and_then(
+                    |mut work| reader.read_summary_with_budget(&mut probe_remapper, &mut work),
+                )
+            } else {
+                reader.read_summary(&mut probe_remapper)
+            } {
                 Ok(summary) => summary,
                 Err(error) => {
                     *prebuilt_error =

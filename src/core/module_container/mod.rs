@@ -66,11 +66,19 @@ use crate::{
 pub use syntax_codec::SyntaxItemFingerprint;
 pub(crate) use syntax_codec::compute_syntax_item_fingerprints;
 
+pub(crate) fn independent_decode_work(bytes: usize) -> Result<TypeWorkBudget, ContainerError> {
+    let budget = section_decode_work(bytes).map_err(|()| ContainerError::ResourceExhausted)?;
+    Ok(TypeWorkBudget::with_limit(
+        budget.limit().min(crate::types::TYPE_WORK_LIMIT),
+    ))
+}
+
 /// Fixed 8-byte magic header for verified Ash module containers.
 pub const MODULE_CONTAINER_MAGIC: [u8; 8] = *b"ASHVMOD\0";
 
 /// Current binary container format version.
 pub const MODULE_CONTAINER_FORMAT_VERSION: u32 = VERIFIED_MODULE_FORMAT_VERSION;
+const MODULE_CONTAINER_MILESTONE: [u8; 7] = *b"ffi-ash";
 
 /// Independently readable section tags inside a verified module container.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -199,6 +207,8 @@ pub enum ContainerError {
     UnsupportedFormatVersion,
     /// Compiler revision fingerprint does not match the running toolchain.
     CompilerMismatch,
+    /// Ash milestone does not match the running compiler.
+    MilestoneMismatch,
     /// Container dialect does not match the requested Core dialect.
     DialectMismatch,
     /// Section directory has missing/duplicate/overlapping/out-of-bounds entries.
@@ -211,6 +221,8 @@ pub enum ContainerError {
     TrailingBytes,
     /// Malformed record tag, invalid UTF-8, invalid index, or violated invariant.
     InvalidRecord,
+    /// A valid container feature is outside the independent admission profile.
+    IndependentProfile(&'static str),
     /// `semantic_hash` or `artifact_hash` disagrees with decoded contents.
     IntegrityMismatch,
     /// A [`CanonicalModuleId`] in the container could not be mapped to a local [`ModuleId`].
@@ -229,6 +241,9 @@ impl fmt::Display for ContainerError {
             Self::CompilerMismatch => {
                 f.write_str("verified module container compiler revision mismatch")
             }
+            Self::MilestoneMismatch => {
+                f.write_str("verified module container Ash milestone mismatch")
+            }
             Self::DialectMismatch => f.write_str("verified module container Core dialect mismatch"),
             Self::InvalidSectionDirectory => {
                 f.write_str("malformed verified module container section directory")
@@ -243,6 +258,9 @@ impl fmt::Display for ContainerError {
             Self::UnexpectedEof => f.write_str("truncated verified module container"),
             Self::TrailingBytes => f.write_str("unexpected trailing bytes in module container"),
             Self::InvalidRecord => f.write_str("malformed record in verified module container"),
+            Self::IndependentProfile(feature) => {
+                write!(f, "independent Core admission does not support {feature}")
+            }
             Self::IntegrityMismatch => {
                 f.write_str("verified module container integrity hash mismatch")
             }
@@ -266,6 +284,7 @@ pub struct ModuleRemapper {
     canonical_to_source: HashMap<CanonicalModuleId, SourceId>,
     dynamic_graph_id: u32,
     next_dynamic_module_id: u32,
+    isolated_publications: bool,
     shared_constructor_registries: HashMap<ModuleId, Arc<ResolvedRegistry>>,
     shared_lowerings: HashMap<ModuleId, SharedModuleLowering>,
     shared_global_publications: HashMap<BinderId, Arc<CheckedGlobalScheme>>,
@@ -289,6 +308,7 @@ impl ModuleRemapper {
             dynamic_graph_id: crate::module::allocate_container_graph_identity()
                 .unwrap_or(u32::MAX),
             next_dynamic_module_id: 1_000_000,
+            isolated_publications: false,
             shared_constructor_registries: HashMap::new(),
             shared_lowerings: HashMap::new(),
             shared_global_publications: HashMap::new(),
@@ -362,6 +382,9 @@ impl ModuleRemapper {
         &self,
         module: ModuleId,
     ) -> Option<&Arc<ResolvedRegistry>> {
+        if self.isolated_publications {
+            return None;
+        }
         self.shared_constructor_registries.get(&module)
     }
 
@@ -370,6 +393,9 @@ impl ModuleRemapper {
         module: ModuleId,
         registry: Arc<ResolvedRegistry>,
     ) {
+        if self.isolated_publications {
+            return;
+        }
         self.shared_constructor_registries
             .entry(module)
             .or_insert(registry);
@@ -379,6 +405,9 @@ impl ModuleRemapper {
         &mut self,
         lowering: SharedModuleLowering,
     ) -> SharedModuleLowering {
+        if self.isolated_publications {
+            return lowering;
+        }
         let module = lowering.module();
         self.shared_lowerings
             .entry(module)
@@ -390,6 +419,9 @@ impl ModuleRemapper {
         &mut self,
         publication: Arc<CheckedGlobalScheme>,
     ) -> Arc<CheckedGlobalScheme> {
+        if self.isolated_publications {
+            return publication;
+        }
         let binder = publication.binder;
         Arc::clone(
             self.shared_global_publications
@@ -402,6 +434,9 @@ impl ModuleRemapper {
         &mut self,
         symbol: Arc<CheckedForeignSymbol>,
     ) -> Result<Arc<CheckedForeignSymbol>, ContainerError> {
+        if self.isolated_publications {
+            return Ok(symbol);
+        }
         let op = symbol.operation();
         if let Some(existing) = self.shared_foreign_symbols.get(&op) {
             if !existing.same_contract(&symbol) {
@@ -411,6 +446,16 @@ impl ModuleRemapper {
         }
         self.shared_foreign_symbols.insert(op, Arc::clone(&symbol));
         Ok(symbol)
+    }
+
+    pub(crate) fn with_isolated_publications<T>(
+        &mut self,
+        decode: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = std::mem::replace(&mut self.isolated_publications, true);
+        let result = decode(self);
+        self.isolated_publications = previous;
+        result
     }
 
     /// Registers shared `Arc` facts produced by a live-checked module so any
@@ -454,6 +499,7 @@ pub struct DecodedSummarySection {
     /// Exported syntax declaration spellings (empty when the module exports no syntax).
     pub exported_syntax_names: Box<[String]>,
     pub(crate) import_paths: Box<[crate::module::StoredImportPath]>,
+    pub(crate) selected_syntax_hashes: Vec<(CanonicalModuleId, String, [u8; 32])>,
     /// Byte length of the encoded `Summary` section (`B_section` for budget sizing).
     pub encoded_bytes: usize,
 }
@@ -516,6 +562,14 @@ pub(crate) struct LocalProducerSyntax {
 }
 
 impl ModuleContainer {
+    /// Publishes an encoded producer artifact atomically.
+    ///
+    /// # Errors
+    /// Returns an I/O error if the output cannot be written.
+    pub fn publish(&self, path: &std::path::Path) -> std::io::Result<()> {
+        crate::build::module_cache::publish_bytes(path, self.as_bytes())
+    }
+
     /// Raw encoded container bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
@@ -611,6 +665,9 @@ impl<'a> ModuleContainerReader<'a> {
             1 => CoreDialectKind::Effect,
             _ => return Err(ContainerError::InvalidRecord),
         };
+        if reader.read_fixed::<7>()? != MODULE_CONTAINER_MILESTONE {
+            return Err(ContainerError::MilestoneMismatch);
+        }
         let semantic_hash = reader.read_fixed::<32>()?;
         let artifact_hash = reader.read_fixed::<32>()?;
         let canonical_len = reader.read_u32()? as usize;
@@ -709,6 +766,106 @@ impl<'a> ModuleContainerReader<'a> {
     #[must_use]
     pub const fn header(&self) -> &ContainerHeader {
         &self.header
+    }
+
+    pub(crate) fn check_independent_input(
+        &self,
+        expected: &CanonicalModuleId,
+    ) -> Result<(), ContainerError> {
+        if self.header.dialect != CoreDialectKind::Effect {
+            return Err(ContainerError::DialectMismatch);
+        }
+        if &self.header.canonical_id != expected {
+            return Err(ContainerError::InvalidRecord);
+        }
+        if !matches!(expected, CanonicalModuleId::CanonicalPath(_)) {
+            return Err(ContainerError::IndependentProfile("compiler-owned modules"));
+        }
+        if self.header.cache_input_key.is_some() {
+            return Err(ContainerError::IndependentProfile(
+                "private incremental cache entries",
+            ));
+        }
+        for tag in SectionTag::ALL {
+            self.verified_section_bytes(tag)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify_independent_execution_metadata(
+        &self,
+        metadata: &ExecutionMetadata,
+        module_identities: &HashMap<ModuleId, CanonicalModuleId>,
+    ) -> Result<(), ContainerError> {
+        let expected = core_codec::encode_exec_meta(metadata, module_identities)?;
+        if expected != self.verified_section_bytes(SectionTag::ExecMeta)? {
+            return Err(ContainerError::IntegrityMismatch);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_independent_provenance(
+        &self,
+        summary: &VerifiedModuleSummary,
+        exports: &ExportSummary,
+        remapper: &mut ModuleRemapper,
+        work: &mut TypeWorkBudget,
+    ) -> Result<(), ContainerError> {
+        let declared = summary.provenance();
+        let decoded = self.read_provenance_with_budget(remapper, work)?;
+        let expected_path = self
+            .header
+            .canonical_id
+            .canonical_path()
+            .ok_or(ContainerError::InvalidRecord)?
+            .to_string_lossy();
+        if decoded.table.source_id != declared.source_id
+            || decoded.table.source_byte_len != declared.source_byte_len
+            || decoded.table.external_source_bounds != declared.external_source_bounds
+        {
+            return Err(ContainerError::InvalidRecord);
+        }
+        let mut coordinates = HashMap::new();
+        for coordinate in decoded
+            .table
+            .entries
+            .iter()
+            .map(|(_, coordinate)| coordinate)
+            .chain(&decoded.extra_coordinates)
+        {
+            work.charge(1)
+                .map_err(|()| ContainerError::ResourceExhausted)?;
+            if coordinate.canonical_module() != &self.header.canonical_id
+                || coordinate.display_path() != expected_path
+                || coordinate.byte_range().end() > declared.source_byte_len
+                || coordinates
+                    .insert(coordinate.byte_range(), coordinate)
+                    .is_some_and(|previous| previous != coordinate)
+            {
+                return Err(ContainerError::InvalidRecord);
+            }
+        }
+        let mut require_coordinate = |span: crate::source::Span| {
+            work.charge(1)
+                .map_err(|()| ContainerError::ResourceExhausted)?;
+            if Some(span.source()) != declared.source_id || !coordinates.contains_key(&span.range())
+            {
+                return Err(ContainerError::InvalidRecord);
+            }
+            Ok(())
+        };
+        for dependency in summary.direct_dependencies() {
+            require_coordinate(dependency.import_span())?;
+        }
+        for (_, term) in exports.terms() {
+            require_coordinate(term.origin.primary_span())?;
+        }
+        for (_, _, withheld) in exports.container_withheld() {
+            if let Some(origin) = &withheld.origin {
+                require_coordinate(origin.primary_span())?;
+            }
+        }
+        Ok(())
     }
 
     /// Returns the raw verified section slice for `tag`, validating its SHA-256
@@ -942,6 +1099,7 @@ pub(crate) fn encode_verified_effect_module(
         Some(input.loaded_module),
         input.module_identities,
         input.source_identities,
+        input.selected_syntax_hashes,
     )?;
 
     let syntax_bytes = if input.syntax_declarations.is_empty()
@@ -1030,6 +1188,7 @@ pub(crate) fn encode_verified_pure_module(
         None,
         module_identities,
         source_identities,
+        &[],
     )?;
     let syntax_bytes = Vec::new();
     let provenance_bytes = summary_codec::encode_provenance_section(
@@ -1078,7 +1237,7 @@ fn assemble_container(
     }
     let artifact_hash = compute_artifact_hash(&hashes[3], &hashes[4]);
 
-    // Header size: 8 magic + 4 version + 32 compiler_fp + 1 dialect
+    // Header size: 8 magic + 4 version + 32 compiler_fp + 1 dialect + milestone
     // + 32 semantic_hash + 32 artifact_hash + 4 canonical_len + canonical_bytes.len()
     // + 1 cache key flag + optional 32 cache key bytes
     // + 4 section_count + 5 * (1 tag + 8 offset + 8 len + 32 sha256)
@@ -1087,6 +1246,7 @@ fn assemble_container(
         + 4
         + 32
         + 1
+        + MODULE_CONTAINER_MILESTONE.len()
         + 32
         + 32
         + 4
@@ -1119,6 +1279,7 @@ fn assemble_container(
         CoreDialectKind::Pure => 0,
         CoreDialectKind::Effect => 1,
     });
+    writer.write_raw(&MODULE_CONTAINER_MILESTONE);
     writer.write_raw(&semantic_hash);
     writer.write_raw(&artifact_hash);
     writer.write_u32(canonical_len);

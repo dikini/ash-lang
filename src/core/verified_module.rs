@@ -48,7 +48,7 @@ use crate::{
 };
 
 /// Current format version recorded on [`CheckingBasis`].
-pub const VERIFIED_MODULE_FORMAT_VERSION: u32 = 3;
+pub const VERIFIED_MODULE_FORMAT_VERSION: u32 = 4;
 
 /// Core dialect under which a verified module was checked.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -1187,6 +1187,10 @@ pub(in crate::core) fn quote_guard_constructor<F: CoreOperationFamily>(
 }
 
 impl<F: CoreOperationFamily> VerifiedCoreFragment<F> {
+    pub(crate) fn discard_independent_evidence_catalog(&mut self) {
+        self.method_evidence = Arc::new(MethodEvidenceCatalog::default());
+    }
+
     /// Returns the module identity owning this fragment.
     #[must_use]
     pub const fn module_id(&self) -> ModuleId {

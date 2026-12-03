@@ -115,6 +115,9 @@ fn build_case(
         };
         let output = directory.join("program");
         let mut command = Command::new(env!("CARGO_BIN_EXE_ash"));
+        command
+            .env_remove("ASH_CACHE_DIR")
+            .env("XDG_CACHE_HOME", fixture.0.join("xdg-cache"));
         if let Some(cache) = warm_runtime::cache_dir() {
             command.env("ASH_CACHE_DIR", cache);
         }
@@ -724,7 +727,9 @@ main () = {
                 .arg(format!("Fixture={}", provider.display()))
                 .arg("--output")
                 .arg(&output);
-            if mode != "off" {
+            if mode == "off" {
+                command.arg("--no-cache");
+            } else {
                 command.arg("--cache-dir").arg(&cache);
             }
             checked_tool(command.arg(&entry));

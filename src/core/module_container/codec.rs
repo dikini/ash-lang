@@ -1860,7 +1860,7 @@ fn clone_origin_iterative(origin: &Origin) -> Result<Origin, ContainerError> {
     Ok(acc)
 }
 
-pub(super) fn clone_origin_with_budget(
+pub(in crate::core) fn clone_origin_with_budget(
     origin: &Origin,
     work: &mut TypeWorkBudget,
 ) -> Result<Origin, ContainerError> {

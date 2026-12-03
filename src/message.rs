@@ -153,6 +153,7 @@ macro_rules! messages {
 messages! {
     invocation_usage => "invocation-usage" {},
     standalone_usage => "standalone-usage" {},
+    core_artifact_failure => "core-artifact-failure" { detail: &'a str = "incompatible Core dialect" },
     build_failure => "build-failure" { detail: &'a str = "unsupported target" },
     check_ffi_failure => "check-ffi-failure" { detail: &'a str = "header mismatch" },
     output_write => "output-write" {},

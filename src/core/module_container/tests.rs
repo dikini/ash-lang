@@ -1184,6 +1184,7 @@ fn untrusted_decoding_rejects_adversarial_counts_before_allocation() {
     bad_header.extend_from_slice(&MODULE_CONTAINER_FORMAT_VERSION.to_le_bytes());
     bad_header.extend_from_slice(&crate::build::runtime_fingerprint());
     bad_header.push(1); // Effect dialect
+    bad_header.extend_from_slice(&super::MODULE_CONTAINER_MILESTONE);
     bad_header.extend_from_slice(&[0u8; 32]); // semantic_hash
     bad_header.extend_from_slice(&[0u8; 32]); // artifact_hash
     let canon = CanonicalModuleId::Prelude.canonical_bytes();
@@ -1191,7 +1192,10 @@ fn untrusted_decoding_rejects_adversarial_counts_before_allocation() {
     bad_header.extend_from_slice(&canon);
     bad_header.push(0); // No private cache input key.
     bad_header.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // adversarial section_count!
-    assert!(ModuleContainerReader::open(&bad_header).is_err());
+    assert!(matches!(
+        ModuleContainerReader::open(&bad_header),
+        Err(ContainerError::InvalidSectionDirectory)
+    ));
 
     // 9b. Tiny explicit TypeWorkBudget refuses opening even a valid container before allocation.
     let dir = TempDir::new("budget-refusal");
@@ -2170,4 +2174,312 @@ fn adversarial_constructor_count_exhausts_decode_budget() {
         forged_reader.read_summary(&mut remapper).unwrap_err(),
         ContainerError::ResourceExhausted
     );
+}
+
+#[test]
+fn independent_artifact_receipt_rechecks_dependency_and_syntax_premises() {
+    let dir = TempDir::new("independent-dependencies");
+    let ordinary = "no prelude\npub result : Unit -> Int\nresult () = 42\n";
+    let forms_source = "no prelude\npub syntax identity $value:expr => {\n    $value\n}\n";
+    let imports = dir.write("imports.ash", ordinary);
+    let forms = dir.write("forms.ash", forms_source);
+    let producer = dir.write(
+        "producer.ash",
+        "no prelude\nimport imports (result)\nimport forms (syntax identity, syntax identity as also_identity)\npub answer : Unit -> Int\nanswer () = identity (result(()))\n",
+    );
+    let entry = dir.write(
+        "entry.ash",
+        "no prelude\nimport producer (answer)\nmain : Unit -> Int\nmain () = answer(())\n",
+    );
+    let config = RunConfiguration::new(entry, ModuleRoots::empty());
+    let (_, artifacts) = compile_path_with_local_artifacts(config.clone()).unwrap();
+    let producer_id = CanonicalModuleId::CanonicalPath(producer.clone());
+    let artifact = dir.path().join("producer.ashm");
+    artifacts
+        .artifact(&producer_id)
+        .unwrap()
+        .publish(&artifact)
+        .unwrap();
+    fs::remove_file(producer).unwrap();
+    let receipts = dir.path().join("receipts");
+    let mut supplied = PrebuiltModuleProvider::new();
+    supplied.insert_independent_file(producer_id.clone(), artifact, Some(receipts));
+
+    let (cold, cold_stats) =
+        compile_incremental_stats(config.clone(), Some(&supplied), None).unwrap();
+    assert_eq!(execute(&cold).unwrap().value_display(), "42");
+    assert_eq!(cold_stats.independent_core_checks, 1);
+    assert_eq!(cold_stats.independent_receipt_hits, 0);
+    let (_, warm_stats) = compile_incremental_stats(config.clone(), Some(&supplied), None).unwrap();
+    assert_eq!(warm_stats.independent_core_checks, 0);
+    assert_eq!(warm_stats.independent_receipt_hits, 1);
+
+    fs::write(
+        &imports,
+        "no prelude\npub result : Unit -> Bool\nresult () = true\n",
+    )
+    .unwrap();
+    let complained_about = |path| {
+        assert!(matches!(
+            compile_path_with_prebuilt_modules(config.clone(), &supplied),
+            Err(PrebuiltCompileError::Prebuilt(PrebuiltModuleError::PremiseMismatch {
+                producer, dependency,
+            })) if producer == producer_id && dependency == CanonicalModuleId::CanonicalPath(path)
+        ));
+    };
+    complained_about(imports.clone());
+    fs::write(&imports, format!("\n{ordinary}")).unwrap();
+    complained_about(imports.clone());
+    fs::write(imports, ordinary).unwrap();
+    fs::write(&forms, forms_source.replace("$value\n", "21    \n")).unwrap();
+    complained_about(forms.clone());
+
+    fs::write(&forms, forms_source).unwrap();
+    let mut mixed = supplied.clone();
+    mixed.insert(
+        artifacts
+            .artifact(&CanonicalModuleId::CanonicalPath(forms))
+            .unwrap()
+            .clone(),
+    );
+    assert!(matches!(
+        compile_path_with_prebuilt_modules(config, &mixed),
+        Err(PrebuiltCompileError::Prebuilt(
+            PrebuiltModuleError::Corrupt {
+                error: ContainerError::IndependentProfile("source-absent syntax providers"),
+                ..
+            }
+        ))
+    ));
+}
+
+#[test]
+fn independent_artifact_rejects_rehashed_summary_and_incompatible_bytes() {
+    let dir = TempDir::new("independent-tamper");
+    let producer_source = "no prelude\npub answer : Unit -> Int\nanswer () = 42\n";
+    let producer = dir.write("producer.ash", producer_source);
+    let entry = dir.write(
+        "entry.ash",
+        "no prelude\nimport producer (answer)\nmain : Unit -> Int\nmain () = answer(())\n",
+    );
+    let config = RunConfiguration::new(entry.clone(), ModuleRoots::empty());
+    let (_, artifacts) = compile_path_with_local_artifacts(config.clone()).unwrap();
+    let producer_id = CanonicalModuleId::CanonicalPath(producer.clone());
+    let artifact = artifacts.artifact(&producer_id).unwrap();
+    let original = artifact.as_bytes();
+    let reader = artifact.reader();
+    let mut remapper = ModuleRemapper::new();
+    let decoded = reader.read_summary(&mut remapper).unwrap();
+    let forged = decoded.summary.mutate_for_test(true, |draft| {
+        let answer = &mut draft.definitions[0];
+        answer.local_dependencies = Box::new([answer.binder]);
+    });
+    let identities = decoded
+        .summary
+        .module_identities()
+        .iter()
+        .cloned()
+        .collect();
+    let sources = std::collections::HashMap::from([(
+        decoded.summary.provenance().source_id.unwrap(),
+        (
+            producer_id.clone(),
+            decoded.summary.provenance().source_byte_len,
+        ),
+    )]);
+    let forged_bytes = super::summary_codec::encode_summary_section(
+        &forged,
+        decoded.export_summary.as_deref(),
+        &[],
+        None,
+        &identities,
+        &sources,
+        &[],
+    )
+    .unwrap();
+    let mut payloads = [
+        SectionTag::Summary,
+        SectionTag::Syntax,
+        SectionTag::Provenance,
+        SectionTag::CoreIr,
+        SectionTag::ExecMeta,
+    ]
+    .map(|tag| (tag, reader.verified_section_bytes(tag).unwrap().to_vec()));
+    payloads[0].1 = forged_bytes;
+    let forged = super::assemble_container(
+        crate::core::CoreDialectKind::Effect,
+        producer_id.clone(),
+        forged.semantic_hash(),
+        None,
+        payloads,
+    )
+    .unwrap();
+    let original_payloads = || {
+        [
+            SectionTag::Summary,
+            SectionTag::Syntax,
+            SectionTag::Provenance,
+            SectionTag::CoreIr,
+            SectionTag::ExecMeta,
+        ]
+        .map(|tag| (tag, reader.verified_section_bytes(tag).unwrap().to_vec()))
+    };
+    let mut bad_provenance = original_payloads();
+    let mut fragment = reader.read_core_ir_effect(&mut remapper).unwrap();
+    bad_provenance[2].1 = super::summary_codec::encode_provenance_section(
+        &decoded.summary,
+        &fragment,
+        None,
+        None,
+        &identities,
+        &sources,
+    )
+    .unwrap();
+    fragment.resolved_binders = Box::default();
+    let mut bad_inventory = original_payloads();
+    bad_inventory[3].1 =
+        super::core_codec::encode_core_ir_effect(&fragment, &identities, &sources, &[], [0; 32])
+            .unwrap();
+    let with_payloads = |payloads| {
+        super::assemble_container(
+            crate::core::CoreDialectKind::Effect,
+            producer_id.clone(),
+            decoded.summary.semantic_hash(),
+            None,
+            payloads,
+        )
+        .unwrap()
+    };
+    let bad_provenance = with_payloads(bad_provenance);
+    let bad_inventory = with_payloads(bad_inventory);
+    let private_dir = dir.path().join("private");
+    let _ = compile_path(config.clone().with_cache_dir(private_dir.clone())).unwrap();
+    let private_hit = find_cached_container_for(&private_dir, &producer_id).unwrap();
+
+    let disk = dir.path().join("producer.ashm");
+    let receipts = dir.path().join("receipts");
+    let mut supplied = PrebuiltModuleProvider::new();
+    supplied.insert_independent_file(producer_id.clone(), disk.clone(), Some(receipts.clone()));
+    fs::remove_file(producer).unwrap();
+    let load = |bytes: &[u8]| {
+        fs::write(&disk, bytes).unwrap();
+        compile_path_with_prebuilt_modules(config.clone(), &supplied)
+    };
+    assert!(matches!(
+        load(forged.as_bytes()),
+        Err(PrebuiltCompileError::Prebuilt(
+            PrebuiltModuleError::IndependentValidation { .. }
+        ))
+    ));
+    assert!(matches!(
+        load(bad_provenance.as_bytes()),
+        Err(PrebuiltCompileError::Prebuilt(
+            PrebuiltModuleError::Corrupt { .. }
+        ))
+    ));
+    assert!(matches!(
+        load(bad_inventory.as_bytes()),
+        Err(PrebuiltCompileError::Prebuilt(
+            PrebuiltModuleError::IndependentValidation { .. }
+        ))
+    ));
+    assert!(!receipts.exists());
+    assert!(matches!(
+        load(&fs::read(private_hit).unwrap()),
+        Err(PrebuiltCompileError::Prebuilt(
+            PrebuiltModuleError::Corrupt {
+                error: ContainerError::IndependentProfile(_),
+                ..
+            }
+        ))
+    ));
+    for (offset, error) in [
+        (8, ContainerError::UnsupportedFormatVersion),
+        (12, ContainerError::CompilerMismatch),
+        (44, ContainerError::DialectMismatch),
+        (45, ContainerError::MilestoneMismatch),
+        (
+            reader.section_len(SectionTag::Summary)
+                + reader.section_entry(SectionTag::Summary).unwrap().offset as usize
+                - 1,
+            ContainerError::ChecksumMismatch(SectionTag::Summary),
+        ),
+    ] {
+        let mut bad = original.to_vec();
+        bad[offset] ^= if offset == 44 { 1 } else { 0xff };
+        assert!(
+            matches!(load(&bad), Err(PrebuiltCompileError::Prebuilt(
+            PrebuiltModuleError::Corrupt { error: actual, .. })) if actual == error),
+            "{error:?}"
+        );
+    }
+    assert!(matches!(
+        load(&vec![0; 16 * 1024 * 1024 + 1]),
+        Err(PrebuiltCompileError::Prebuilt(
+            PrebuiltModuleError::Corrupt {
+                error: ContainerError::ResourceExhausted,
+                ..
+            }
+        ))
+    ));
+    assert!(!receipts.exists());
+
+    let program = load(original).unwrap();
+    assert_eq!(execute(&program).unwrap().value_display(), "42");
+    let receipt = fs::read_dir(&receipts)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let good = fs::read(&receipt).unwrap();
+    for offset in [good.len() - 64, good.len() - 1] {
+        let mut wrong_receipt = good.clone();
+        wrong_receipt[offset] ^= 0xff;
+        fs::write(&receipt, wrong_receipt).unwrap();
+        let (_, stats) = compile_incremental_stats(config.clone(), Some(&supplied), None).unwrap();
+        assert_eq!(stats.independent_receipt_hits, 0);
+        assert_eq!(stats.independent_core_checks, 1);
+        assert_eq!(fs::read(&receipt).unwrap(), good);
+    }
+}
+
+#[test]
+fn independent_artifact_accepts_a_different_dependency_discovery_order() {
+    let dir = TempDir::new("independent-dependency-order");
+    dir.write(
+        "first.ash",
+        "no prelude\npub left : Unit -> Int\nleft () = 20\n",
+    );
+    dir.write(
+        "second.ash",
+        "no prelude\npub right : Unit -> Int\nright () = 22\n",
+    );
+    let producer = dir.write(
+        "producer.ash",
+        "no prelude\nimport first (left)\nimport second (right)\npub answer : Unit -> (Int, Int)\nanswer () = (left(()), right(()))\n",
+    );
+    let entry = dir.write(
+        "entry.ash",
+        "no prelude\nimport producer (answer)\nmain : Unit -> (Int, Int)\nmain () = answer(())\n",
+    );
+    let config = RunConfiguration::new(entry.clone(), ModuleRoots::empty());
+    let (_, artifacts) = compile_path_with_local_artifacts(config.clone()).unwrap();
+    let producer_id = CanonicalModuleId::CanonicalPath(producer.clone());
+    let artifact = dir.path().join("producer.ashm");
+    artifacts
+        .artifact(&producer_id)
+        .unwrap()
+        .publish(&artifact)
+        .unwrap();
+    fs::remove_file(producer).unwrap();
+    fs::write(
+        entry,
+        "no prelude\nimport second (right)\nimport producer (answer)\nmain : Unit -> (Int, Int)\nmain () = answer(())\n",
+    ).unwrap();
+    let mut supplied = PrebuiltModuleProvider::new();
+    supplied.insert_independent_file(producer_id, artifact, None);
+
+    let compiled = compile_path_with_prebuilt_modules(config, &supplied).unwrap();
+    assert_eq!(execute(&compiled).unwrap().value_display(), "(20, 22)");
 }

@@ -389,7 +389,8 @@ main () = deep 0
         );
         let output = Command::new(output).output().unwrap();
         check_success(&output);
-        let core = Command::new(env!("CARGO_BIN_EXE_ash"))
+        let core = fixture
+            .ash_command()
             .arg("--cache-dir")
             .arg(&cache)
             .arg(caller)
@@ -1264,8 +1265,16 @@ impl Fixture {
         command
     }
 
-    fn build_options(&self, output: &Path, standalone: bool, std: &Path) -> Command {
+    fn ash_command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ash"));
+        command
+            .env_remove("ASH_CACHE_DIR")
+            .env("XDG_CACHE_HOME", self.0.join("xdg-cache"));
+        command
+    }
+
+    fn build_options(&self, output: &Path, standalone: bool, std: &Path) -> Command {
+        let mut command = self.ash_command();
         let cache = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
@@ -1301,10 +1310,7 @@ impl Fixture {
                 .unwrap(),
         );
         let native = Command::new(output).output().unwrap();
-        let core = Command::new(env!("CARGO_BIN_EXE_ash"))
-            .arg(entry)
-            .output()
-            .unwrap();
+        let core = self.ash_command().arg(entry).output().unwrap();
         check_success(&native);
         check_success(&core);
         assert_eq!(native.stdout, core.stdout);
@@ -1423,7 +1429,8 @@ os.execv(os.environ['ASH_REAL_CLANG'], [os.environ['ASH_REAL_CLANG'], *sys.argv[
         for (name, source) in imports {
             fs::write(self.0.join(name), source).unwrap();
         }
-        let core = Command::new(env!("CARGO_BIN_EXE_ash"))
+        let core = self
+            .ash_command()
             .arg("--root")
             .arg(concat!(
                 "std=",
@@ -1960,7 +1967,7 @@ fn cached_standalone_float_literals_match_core() {
         for mode in ["off", "cold", "warm"] {
             let _cold = (mode == "off").then(|| warm_runtime::ColdRuntime::allow(&fixture.0));
             let native = fixture.0.join(format!("{scalar}-{mode}"));
-            let mut core = Command::new(env!("CARGO_BIN_EXE_ash"));
+            let mut core = fixture.ash_command();
             let mut standalone = fixture.build_options(
                 &native,
                 true,
@@ -1969,7 +1976,10 @@ fn cached_standalone_float_literals_match_core() {
             for command in [&mut core, &mut standalone] {
                 command.env_remove("ASH_CACHE_DIR");
             }
-            if mode != "off" {
+            if mode == "off" {
+                core.arg("--no-cache");
+                standalone.arg("--no-cache");
+            } else {
                 core.arg("--cache-dir").arg(&core_cache);
                 standalone.arg("--cache-dir").arg(&standalone_cache);
             }
@@ -2903,7 +2913,7 @@ main () = (F.is_null(foreign_start(())), F.is_null(foreign_eq(())), 20 + 22)
 
 #[test]
 #[ignore = "requires the qualified LLVM toolchain"]
-fn standalone_default_build_without_cache_dir_writes_nothing_outside_build_dir() {
+fn standalone_no_cache_writes_nothing_outside_build_dir() {
     let fixture = Fixture::new();
     let out_dir = fixture.0.join("out");
     let unused_cache = fixture.0.join("unused-cache");
@@ -2915,13 +2925,20 @@ fn standalone_default_build_without_cache_dir_writes_nothing_outside_build_dir()
     let output = {
         let _cold = warm_runtime::ColdRuntime::allow(&out_dir);
         fixture
-            .build_command(&entry, &binary, true)
-            .env_remove("ASH_CACHE_DIR")
+            .build_options(
+                &binary,
+                true,
+                Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/libraries/std")),
+            )
+            .env("ASH_CACHE_DIR", &unused_cache)
+            .arg("--no-cache")
+            .arg(&entry)
             .output()
             .unwrap()
     };
     check_success(&output);
     assert!(!unused_cache.exists());
+    assert!(!fixture.0.join("xdg-cache").exists());
 
     let mut entries: Vec<_> = fs::read_dir(&out_dir)
         .unwrap()
@@ -2933,4 +2950,92 @@ fn standalone_default_build_without_cache_dir_writes_nothing_outside_build_dir()
     let run = Command::new(&binary).env_clear().output().unwrap();
     check_success(&run);
     assert_eq!(run.stdout, b"true : Bool\n");
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain"]
+fn standalone_default_cache_reuses_core_and_native_outputs() {
+    use ash::build::module_cache::ModuleCache;
+
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("entry.ash");
+    let binary = fixture.0.join("program");
+    fs::write(&entry, SCALAR).unwrap();
+    let cache = ModuleCache::new(fixture.0.join("xdg-cache/ash"));
+    let build = |expected_log: &str| {
+        let output = fixture
+            .build_command(&entry, &binary, true)
+            .env_remove("ASH_CACHE_DIR")
+            .output()
+            .unwrap();
+        check_success(&output);
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let run = Command::new(&binary).output().unwrap();
+        check_success(&run);
+        assert_eq!(run.stdout, b"true : Bool\n");
+        assert!(run.stderr.is_empty(), "{run:?}");
+        assert!(
+            fs::read_dir(fixture.0.join(".ash-build"))
+                .unwrap()
+                .any(|project| {
+                    fs::read_to_string(project.unwrap().path().join("native-build.log"))
+                        .is_ok_and(|log| log.contains(expected_log))
+                }),
+            "missing {expected_log}"
+        );
+    };
+    {
+        let _cold = warm_runtime::ColdRuntime::allow(&fixture.0);
+        build("standalone modules: hits=0 codegen=1");
+    }
+    let mut cached_files = fs::read_dir(cache.core_cache_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    assert!(!cached_files.is_empty());
+    cached_files.push(cache.native_cache_dir().join("libash_rt_v1.a"));
+    let marker_time = std::time::SystemTime::UNIX_EPOCH;
+    for path in &cached_files {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(marker_time)
+            .unwrap();
+    }
+    build("standalone modules: hits=1 codegen=0");
+    assert_eq!(
+        fs::read_dir(cache.core_cache_dir()).unwrap().count() + 1,
+        cached_files.len()
+    );
+    for path in cached_files {
+        assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), marker_time);
+    }
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain"]
+fn standalone_build_succeeds_when_default_cache_storage_is_unavailable() {
+    for blocked_path in ["xdg-cache/ash", "xdg-cache/ash/native"] {
+        let fixture = Fixture::new();
+        let entry = fixture.0.join("entry.ash");
+        let binary = fixture.0.join("program");
+        fs::write(&entry, SCALAR).unwrap();
+        let blocked = fixture.0.join(blocked_path);
+        fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+        fs::write(&blocked, b"not a directory").unwrap();
+
+        let _cold = warm_runtime::ColdRuntime::allow(&fixture.0);
+        let output = fixture
+            .build_command(&entry, &binary, true)
+            .env_remove("ASH_CACHE_DIR")
+            .output()
+            .unwrap();
+        check_success(&output);
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let run = Command::new(&binary).output().unwrap();
+        check_success(&run);
+        assert_eq!(run.stdout, b"true : Bool\n");
+        assert_eq!(fs::read(blocked).unwrap(), b"not a directory");
+    }
 }

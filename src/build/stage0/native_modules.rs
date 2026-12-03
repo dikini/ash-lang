@@ -108,14 +108,18 @@ impl PreparedModule {
         })?;
         // Each file is published atomically. During a racing publication a
         // reader can miss, but it can only admit a pair with a matching digest.
-        publish_bytes(&self.path, object)?;
-        publish_bytes(&self.path.with_extension("ashn"), &record)?;
+        // The build already owns the admitted object if cache storage fails.
+        if publish_bytes(&self.path, object).is_err()
+            || publish_bytes(&self.path.with_extension("ashn"), &record).is_err()
+        {
+            return Ok(());
+        }
         if let Some(index) = &self.code_index {
             let mut receipt = [0; 96];
             receipt[..32].copy_from_slice(&index.llvm);
             receipt[32..64].copy_from_slice(&hash_source_bytes(&self.binding.premise));
             receipt[64..].copy_from_slice(&record[record.len() - 32..]);
-            publish_bytes(&index.path, &receipt)?;
+            let _ = publish_bytes(&index.path, &receipt);
         }
         Ok(())
     }

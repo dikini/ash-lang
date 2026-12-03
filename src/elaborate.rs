@@ -1488,6 +1488,14 @@ impl SharedModuleLowering {
         &self.0
     }
 
+    pub(crate) fn discard_independent_evidence_catalog(&mut self) -> Option<&ModuleLowering> {
+        let lowering = Arc::get_mut(&mut self.0)?;
+        lowering.catalog = Some(Arc::new(
+            crate::core::dialect::MethodEvidenceCatalog::default(),
+        ));
+        Some(lowering)
+    }
+
     pub(crate) fn module(&self) -> crate::module::ModuleId {
         self.0.module
     }

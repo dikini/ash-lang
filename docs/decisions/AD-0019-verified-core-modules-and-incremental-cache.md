@@ -12,7 +12,7 @@
 ## Decision
 
 Establish a module-local Core verification boundary, one shared **Verified
-Module Summary**, and an opt-in same-toolchain private incremental cache for
+Module Summary**, and a same-toolchain private incremental cache for
 Ash modules. This decision changes compiler architecture and caching; it adds
 no source language syntax or runtime semantics.
 
@@ -129,18 +129,21 @@ Calibrate concrete integer coefficients from prototype measurements across the
 corpus using [AD-0013](AD-0013-generated-native-bridges-and-program-builds.md#native-preparation-and-startup-gas)'s
 25% reserve rule.
 
-Keep the private cache opt-in via `--cache-dir <DIR>` (or `ASH_CACHE_DIR`)
-during initial rollout so default invocations remain side-effect-free; default
-promotion to `XDG_CACHE_HOME/ash` (fallback `~/.cache/ash`) with `--no-cache`
-requires completed parity and corruption-recovery evidence. Publish every file
-by content-addressed name using a unique same-directory temp file and atomic
+The initial rollout required an explicit cache directory. Default selection
+requires the parity and corruption-recovery evidence recorded in
+[TASK-0087](../tasks/TASK-0087-default-cache-rollout.md). `ash` and `ash build`
+use `$XDG_CACHE_HOME/ash` when `XDG_CACHE_HOME` is absolute and
+`$HOME/.cache/ash` as the fallback when `HOME` is absolute. A nonempty
+`ASH_CACHE_DIR` overrides the default and `--cache-dir <DIR>` overrides both.
+`--no-cache` bypasses private cache reads and writes. Publish each file by
+content-addressed name using a unique same-directory temp file and atomic
 `rename()`.
 
 Source-absent reuse in this milestone starts with an artifact issued by this
 compiler after local producer verification against source. The compiler retains
 authority for the exact encoded bytes. A file copy must match that authority
 before graph discovery decodes its Summary. A private cache hit cannot issue
-this authority. The opt-in private cache directory remains in the caller's
+this authority. The private cache directory remains in the caller's
 local trust domain and its inputs must match the current source graph.
 Check recorded dependency contracts and selected syntax inputs before exposing
 the artifact's exports or running its transformers. A change to the selected

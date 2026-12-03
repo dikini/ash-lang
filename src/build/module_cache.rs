@@ -1,10 +1,10 @@
-//! Opt-in private incremental verified module cache and source-absent prebuilt
+//! Private incremental verified module cache and source-absent prebuilt
 //! module admission (`AD-0019` / `TASK-0078`).
 //!
 //! # Cache Directory Layout
 //!
-//! When a user opts in via `--cache-dir <DIR>` or `ASH_CACHE_DIR`, private
-//! verified Core containers are stored under:
+//! When the invocation selects a cache directory, private verified Core
+//! containers are stored under:
 //!
 //! ```text
 //! <cache_dir>/core/v<format_version>/<compiler_fp_16hex>/<key_64hex>.ashm
@@ -18,8 +18,8 @@
 //! <cache_dir>/native/v1/<compiler_fp_16hex>/
 //! ```
 //!
-//! so native backend caching shares `--cache-dir` without mutating any
-//! `DN-0078` Core container.
+//! Native and Core caching share the selected directory. Native artifacts
+//! leave the `DN-0078` Core container immutable.
 
 use std::{
     collections::HashMap,
@@ -48,6 +48,8 @@ use crate::{
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const CACHE_KEY_DOMAIN: &[u8] = b"ash.module.cache.key.v1\0";
+const INDEPENDENT_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const RECEIPT_SCHEME: &[u8] = b"ash-core-receipt-v1\0source-correspondence-external\0";
 
 /// Stable 256-bit lookup key for one cached verified module container.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -160,7 +162,7 @@ pub fn hash_source_bytes(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-/// Opt-in private on-disk incremental cache rooted at a user-supplied directory.
+/// Private on-disk incremental cache rooted at the selected directory.
 ///
 /// Publication uses lock-free unique same-directory temporary files followed by
 /// atomic `rename()`. Corrupt, truncated, or compiler-mismatched private entries
@@ -182,7 +184,7 @@ impl ModuleCache {
         }
     }
 
-    /// Root directory selected by `--cache-dir` or `ASH_CACHE_DIR`.
+    /// Root directory selected for this cache handle.
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
@@ -242,6 +244,10 @@ impl ModuleCache {
 
 #[derive(Clone, Debug)]
 enum PrebuiltModuleSource {
+    Independent {
+        path: PathBuf,
+        receipt_directory: Option<PathBuf>,
+    },
     File {
         path: PathBuf,
         len: usize,
@@ -264,6 +270,13 @@ pub enum PrebuiltModuleError {
         producer: CanonicalModuleId,
         /// Canonical identity of the dependency required by the producer.
         dependency: CanonicalModuleId,
+    },
+    /// The matching compiler could not validate the artifact against its claims.
+    IndependentValidation {
+        /// Canonical identity of the artifact.
+        canonical_id: CanonicalModuleId,
+        /// The failed verification obligation.
+        error: crate::core::validate::ValidationError,
     },
     /// Reading the registered `.ashm` file failed.
     Io {
@@ -294,6 +307,13 @@ impl fmt::Display for PrebuiltModuleError {
                 f,
                 "prebuilt module {producer} was verified against a different checking contract for {dependency}"
             ),
+            Self::IndependentValidation {
+                canonical_id,
+                error,
+            } => write!(
+                f,
+                "independent Core validation failed for {canonical_id}: {error}"
+            ),
             Self::Io {
                 canonical_id,
                 path,
@@ -316,7 +336,7 @@ impl fmt::Display for PrebuiltModuleError {
 
 impl Error for PrebuiltModuleError {}
 
-/// Registry of locally verified producer artifacts for source-absent reuse.
+/// Registry of explicit Core artifacts for source-absent reuse.
 ///
 /// Used for source-absent consumer admission (`AD-0019` / `TASK-0078`) and
 /// downstream native compilation (`TASK-0079`). Missing, corrupt, or tampered
@@ -354,12 +374,66 @@ impl PrebuiltModuleProvider {
         );
     }
 
+    /// Registers an independent artifact and a directory owned by the consumer
+    /// for admission receipts. The artifact has no local producer authority.
+    pub fn insert_independent_file(
+        &mut self,
+        canonical_id: CanonicalModuleId,
+        path: PathBuf,
+        receipt_directory: Option<PathBuf>,
+    ) {
+        self.entries.insert(
+            canonical_id,
+            PrebuiltModuleSource::Independent {
+                path,
+                receipt_directory,
+            },
+        );
+    }
+
+    pub(crate) fn is_independent(&self, canonical_id: &CanonicalModuleId) -> bool {
+        matches!(
+            self.entries.get(canonical_id),
+            Some(PrebuiltModuleSource::Independent { .. })
+        )
+    }
+
+    pub(crate) fn has_independent_input(&self) -> bool {
+        self.entries
+            .values()
+            .any(|entry| matches!(entry, PrebuiltModuleSource::Independent { .. }))
+    }
+
+    pub(crate) fn independent_receipt(
+        &self,
+        canonical_id: &CanonicalModuleId,
+        bytes: &[u8],
+    ) -> Option<IndependentReceipt> {
+        let PrebuiltModuleSource::Independent {
+            receipt_directory: Some(receipt_directory),
+            ..
+        } = self.entries.get(canonical_id)?
+        else {
+            return None;
+        };
+        let artifact_digest: [u8; 32] = Sha256::digest(bytes).into();
+        let compiler = super::runtime_fingerprint();
+        let mut contents = RECEIPT_SCHEME.to_vec();
+        contents.extend_from_slice(&artifact_digest);
+        contents.extend_from_slice(&compiler);
+        let key = encode_hex(&Sha256::digest(&contents));
+        Some(IndependentReceipt {
+            path: receipt_directory.join(format!("{key}.receipt")),
+            contents,
+        })
+    }
+
     /// Borrows an in-memory artifact issued by the local producer.
     #[must_use]
     pub fn artifact(&self, canonical_id: &CanonicalModuleId) -> Option<&ModuleContainer> {
         match self.entries.get(canonical_id)? {
             PrebuiltModuleSource::Local(artifact) => Some(artifact),
-            PrebuiltModuleSource::File { .. } => None,
+            PrebuiltModuleSource::File { .. } | PrebuiltModuleSource::Independent { .. } => None,
         }
     }
 
@@ -376,15 +450,16 @@ impl PrebuiltModuleProvider {
         match self.entries.get(canonical_id)? {
             PrebuiltModuleSource::Local(artifact) => artifact.producer_syntax.as_deref(),
             PrebuiltModuleSource::File { syntax, .. } => syntax.as_deref(),
+            PrebuiltModuleSource::Independent { .. } => None,
         }
     }
 
-    /// Loads the exact bytes issued by local producer verification.
+    /// Loads exact locally issued bytes or bounded bytes for independent admission.
     ///
     /// # Errors
     /// Returns [`PrebuiltModuleError`] if the container is missing, unreadable,
     /// or differs from the issued artifact.
-    pub(crate) fn load_verified_bytes(
+    pub(crate) fn load_bytes(
         &self,
         canonical_id: &CanonicalModuleId,
     ) -> Result<Arc<[u8]>, PrebuiltModuleError> {
@@ -394,6 +469,25 @@ impl PrebuiltModuleProvider {
             .ok_or_else(|| PrebuiltModuleError::Missing(canonical_id.clone()))?;
         match entry {
             PrebuiltModuleSource::Local(artifact) => Ok(artifact.clone().into_bytes()),
+            PrebuiltModuleSource::Independent { path, .. } => {
+                let io_failure = |err: io::Error| PrebuiltModuleError::Io {
+                    canonical_id: canonical_id.clone(),
+                    path: path.clone(),
+                    kind: err.kind(),
+                };
+                let file = fs::File::open(path).map_err(io_failure)?;
+                let mut bytes = Vec::new();
+                file.take(INDEPENDENT_MAX_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(io_failure)?;
+                if bytes.len() as u64 > INDEPENDENT_MAX_BYTES {
+                    return Err(PrebuiltModuleError::Corrupt {
+                        canonical_id: canonical_id.clone(),
+                        error: ContainerError::ResourceExhausted,
+                    });
+                }
+                Ok(bytes.into())
+            }
             PrebuiltModuleSource::File {
                 path, len, digest, ..
             } => {
@@ -420,7 +514,28 @@ impl PrebuiltModuleProvider {
     }
 }
 
-pub(super) fn publish_bytes(target: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) struct IndependentReceipt {
+    path: PathBuf,
+    contents: Vec<u8>,
+}
+
+impl IndependentReceipt {
+    pub(crate) fn matches(&self) -> bool {
+        let mut bytes = Vec::new();
+        fs::File::open(&self.path)
+            .and_then(|file| {
+                file.take(self.contents.len() as u64 + 1)
+                    .read_to_end(&mut bytes)
+            })
+            .is_ok_and(|_| bytes == self.contents)
+    }
+
+    pub(crate) fn publish(&self) -> io::Result<()> {
+        publish_bytes(&self.path, &self.contents)
+    }
+}
+
+pub(crate) fn publish_bytes(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(dir)?;
     let pid = std::process::id();

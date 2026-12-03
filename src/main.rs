@@ -1,16 +1,30 @@
 use std::{
     env,
     ffi::OsString,
+    fs,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use {
-    ash::build::BuildBackend, ash::build::BuildConfiguration, ash::build::NativeLinkInput,
-    ash::build::build_path, ash::driver::FileFailure, ash::driver::Observation,
-    ash::driver::PipelineFailure, ash::driver::RunConfiguration, ash::driver::run_path,
-    ash::module::LoadGraphError, ash::module::ModuleRoots, ash::render,
+    ash::build::BuildBackend,
+    ash::build::BuildConfiguration,
+    ash::build::NativeLinkInput,
+    ash::build::build_path,
+    ash::build::module_cache::PrebuiltModuleProvider,
+    ash::driver::FileFailure,
+    ash::driver::Observation,
+    ash::driver::PipelineFailure,
+    ash::driver::RunConfiguration,
+    ash::driver::run_path,
+    ash::driver::{
+        PrebuiltCompileError, compile_path_with_local_artifacts, compile_path_with_prebuilt_modules,
+    },
+    ash::module::CanonicalModuleId,
+    ash::module::LoadGraphError,
+    ash::module::ModuleRoots,
+    ash::render,
 };
 
 fn main() -> ExitCode {
@@ -88,19 +102,6 @@ where
             return 2;
         }
     };
-    let configuration = match invocation {
-        Invocation::Run(configuration) => configuration,
-        Invocation::Build(source, configuration) => {
-            return execute_build(
-                source,
-                configuration,
-                stdout,
-                stderr,
-                format,
-                catalogue.as_ref(),
-            );
-        }
-    };
     let runtime_messages = catalogue
         .as_ref()
         .and_then(|catalogue| render::PreparedRuntimeMessages::new(catalogue).ok());
@@ -113,7 +114,94 @@ where
         format,
         catalogue.as_ref(),
     );
-    match runner(configuration) {
+    let run_result = match invocation {
+        Invocation::Run(configuration) => runner(configuration),
+        Invocation::Build(source, configuration) => {
+            return execute_build(
+                source,
+                configuration,
+                stdout,
+                stderr,
+                format,
+                catalogue.as_ref(),
+            );
+        }
+        Invocation::ExportCore(source, module, output) => {
+            let artifacts = match compile_path_with_local_artifacts(source) {
+                Ok((_, artifacts)) => artifacts,
+                Err(failure) => {
+                    let status = if failure.is_source_rejection() { 1 } else { 2 };
+                    return if report_selected_failure(
+                        stderr,
+                        &failure,
+                        format,
+                        catalogue.as_ref(),
+                        None,
+                    )
+                    .is_ok()
+                    {
+                        status
+                    } else {
+                        2
+                    };
+                }
+            };
+            let result = canonical_core_input(&module)
+                .map_err(|error| error.to_string())
+                .and_then(|identity| {
+                    let artifact = artifacts
+                        .artifact(&identity)
+                        .ok_or_else(|| format!("{identity} is outside the checked source graph"))?;
+                    artifact
+                        .publish(&output)
+                        .map_err(|error| format!("{}: {error}", output.display()))
+                });
+            return match result {
+                Ok(()) => 0,
+                Err(detail) => {
+                    report_core_artifact_failure(stderr, &detail, format, catalogue.as_ref())
+                }
+            };
+        }
+        Invocation::AdmitCore(source, inputs, receipts) => {
+            let mut provider = PrebuiltModuleProvider::new();
+            for (module, artifact) in inputs {
+                let identity = match canonical_core_input(&module) {
+                    Ok(identity) => identity,
+                    Err(error) => {
+                        return report_core_artifact_failure(
+                            stderr,
+                            &error.to_string(),
+                            format,
+                            catalogue.as_ref(),
+                        );
+                    }
+                };
+                if provider.contains(&identity) {
+                    return report_core_artifact_failure(
+                        stderr,
+                        &format!("duplicate artifact for {identity}"),
+                        format,
+                        catalogue.as_ref(),
+                    );
+                }
+                provider.insert_independent_file(identity, artifact, receipts.clone());
+            }
+            match compile_path_with_prebuilt_modules(source, &provider) {
+                Ok(program) => ash::driver::execute(&program),
+                Err(PrebuiltCompileError::Compile(failure)) => Err(failure),
+                Err(PrebuiltCompileError::Prebuilt(failure)) => {
+                    return report_core_artifact_failure(
+                        stderr,
+                        &failure.to_string(),
+                        format,
+                        catalogue.as_ref(),
+                    );
+                }
+            }
+        }
+    };
+    match run_result {
         Ok(observation) => {
             if write_output(stdout, render::observation(&observation).as_bytes()).is_ok() {
                 0
@@ -139,6 +227,37 @@ where
             }
         }
     }
+}
+
+fn report_core_artifact_failure(
+    stderr: &mut impl Write,
+    detail: &str,
+    format: ash::diagnostic_options::MessageFormat,
+    catalogue: Option<&ash::message::Catalogue>,
+) -> u8 {
+    let _ = ash::presentation::write_compile_diagnostic(
+        stderr,
+        &ash::presentation::compile_core_artifact_diagnostic(detail),
+        format,
+        catalogue,
+    );
+    2
+}
+
+fn canonical_core_input(path: &Path) -> io::Result<CanonicalModuleId> {
+    let canonical = match fs::canonicalize(path) {
+        Ok(canonical) => canonical,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let file = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            fs::canonicalize(parent)?.join(file)
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(CanonicalModuleId::CanonicalPath(canonical))
 }
 
 fn execute_build(
@@ -235,28 +354,52 @@ enum ConfigurationFailure {
 enum Invocation {
     Run(RunConfiguration),
     Build(RunConfiguration, BuildConfiguration),
+    ExportCore(RunConfiguration, PathBuf, PathBuf),
+    AdmitCore(RunConfiguration, Vec<(PathBuf, PathBuf)>, Option<PathBuf>),
+}
+
+enum CacheSelection {
+    Default,
+    Directory(PathBuf),
+    Disabled,
+}
+
+impl CacheSelection {
+    fn resolve(self) -> Option<PathBuf> {
+        let absolute_path = |name| {
+            env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        match self {
+            Self::Default => env::var_os("ASH_CACHE_DIR")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| absolute_path("XDG_CACHE_HOME").map(|path| path.join("ash")))
+                .or_else(|| absolute_path("HOME").map(|path| path.join(".cache/ash"))),
+            Self::Directory(path) => Some(path),
+            Self::Disabled => None,
+        }
+    }
 }
 
 fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailure> {
-    let env_cache_dir = env::var_os("ASH_CACHE_DIR")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    invocation_with_env(arguments, env_cache_dir)
-}
-
-fn invocation_with_env(
-    arguments: Vec<OsString>,
-    env_cache_dir: Option<PathBuf>,
-) -> Result<Invocation, ConfigurationFailure> {
+    if let Some(command) = arguments.first().and_then(|argument| argument.to_str())
+        && matches!(command, "export-core" | "admit-core")
+    {
+        let export = command == "export-core";
+        return core_artifact_invocation(arguments.into_iter().skip(1), export);
+    }
     if arguments.first().is_none_or(|argument| argument != "build") {
-        return configuration_with_env(arguments, env_cache_dir).map(Invocation::Run);
+        let (mut source, cache) = source_configuration(arguments)?;
+        source.cache_dir = cache.resolve();
+        return Ok(Invocation::Run(source));
     }
     let mut arguments = arguments.into_iter().skip(1);
     let mut source_arguments = Vec::new();
     let mut output = None;
     let mut target = None;
     let mut cache = None;
-    let mut module_cache_dir: Option<PathBuf> = None;
     let mut backend = None;
     let mut native_inputs = Vec::new();
     let mut entry_seen = false;
@@ -297,12 +440,6 @@ fn invocation_with_env(
                     return Err(ConfigurationFailure::Usage);
                 }
             }
-            Some("--cache-dir") => {
-                let path = arguments.next().ok_or(ConfigurationFailure::Usage)?;
-                if path.is_empty() || module_cache_dir.replace(PathBuf::from(path)).is_some() {
-                    return Err(ConfigurationFailure::Usage);
-                }
-            }
             Some("--native-static" | "--native-shared") => {
                 let path = PathBuf::from(arguments.next().ok_or(ConfigurationFailure::Usage)?);
                 native_inputs.push(if argument == "--native-static" {
@@ -320,10 +457,11 @@ fn invocation_with_env(
                     NativeLinkInput::SharedProvider { library, path }
                 });
             }
-            Some("--root") => {
+            Some("--root" | "--cache-dir") => {
                 source_arguments.push(argument);
                 source_arguments.push(arguments.next().ok_or(ConfigurationFailure::Usage)?);
             }
+            Some("--no-cache") => source_arguments.push(argument),
             _ if argument.as_encoded_bytes().starts_with(b"--") => {
                 return Err(ConfigurationFailure::Usage);
             }
@@ -333,61 +471,111 @@ fn invocation_with_env(
             }
         }
     }
-    let resolved_cache_dir = module_cache_dir.or(env_cache_dir);
-    let mut source = configuration_with_env(source_arguments, None)?;
-    source.cache_dir = resolved_cache_dir.clone();
+    let (mut source, module_cache) = source_configuration(source_arguments)?;
     let mut build = BuildConfiguration::new(output.ok_or(ConfigurationFailure::Usage)?);
+    source.cache_dir = module_cache.resolve();
     if let Some(target) = target {
         build.target = target;
     }
     build.cargo_target_directory = cache;
-    build.cache_dir = resolved_cache_dir;
+    build.cache_dir = source.cache_dir.clone();
     build.backend = backend.unwrap_or_default();
     build.native_inputs = native_inputs;
     Ok(Invocation::Build(source, build))
 }
 
-fn configuration_with_env<I>(
-    arguments: I,
-    env_cache_dir: Option<PathBuf>,
-) -> Result<RunConfiguration, ConfigurationFailure>
-where
-    I: IntoIterator<Item = OsString>,
-{
+fn core_artifact_invocation(
+    mut arguments: impl Iterator<Item = OsString>,
+    export: bool,
+) -> Result<Invocation, ConfigurationFailure> {
+    let mut source = Vec::new();
+    let mut module = None;
+    let mut output = None;
+    let mut receipt_directory = None;
+    let mut inputs = Vec::new();
+    let mut entry_seen = false;
+    while let Some(argument) = arguments.next() {
+        if entry_seen {
+            return Err(ConfigurationFailure::Usage);
+        }
+        let mut path = || {
+            arguments
+                .next()
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .ok_or(ConfigurationFailure::Usage)
+        };
+        match argument.to_str() {
+            Some("--module") if export && module.is_none() => module = Some(path()?),
+            Some("--output") if export && output.is_none() => output = Some(path()?),
+            Some("--prebuilt") if !export => inputs.push((path()?, path()?)),
+            Some("--receipt-dir") if !export && receipt_directory.is_none() => {
+                receipt_directory = Some(path()?);
+            }
+            Some("--root") => {
+                source.push(argument);
+                source.push(path()?.into_os_string());
+            }
+            _ if argument.as_encoded_bytes().starts_with(b"--") => {
+                return Err(ConfigurationFailure::Usage);
+            }
+            _ => {
+                source.push(argument);
+                entry_seen = true;
+            }
+        }
+    }
+    let (source, _) = source_configuration(source)?;
+    if export {
+        Ok(Invocation::ExportCore(
+            source,
+            module.ok_or(ConfigurationFailure::Usage)?,
+            output.ok_or(ConfigurationFailure::Usage)?,
+        ))
+    } else if inputs.is_empty() {
+        Err(ConfigurationFailure::Usage)
+    } else {
+        Ok(Invocation::AdmitCore(source, inputs, receipt_directory))
+    }
+}
+
+fn source_configuration(
+    arguments: impl IntoIterator<Item = OsString>,
+) -> Result<(RunConfiguration, CacheSelection), ConfigurationFailure> {
     let mut arguments = arguments.into_iter();
     let mut roots = Vec::new();
-    let mut cache_dir = None;
+    let mut cache = CacheSelection::Default;
     let mut entry = None;
 
     while let Some(argument) = arguments.next() {
-        if argument == "--root" {
-            if entry.is_some() {
-                return Err(ConfigurationFailure::Usage);
-            }
-            let specification = arguments.next().ok_or(ConfigurationFailure::Usage)?;
-            roots.push(parse_named_path(specification)?);
-        } else if argument == "--cache-dir" {
-            if entry.is_some() {
-                return Err(ConfigurationFailure::Usage);
-            }
-            let path = arguments.next().ok_or(ConfigurationFailure::Usage)?;
-            if path.is_empty() || cache_dir.replace(PathBuf::from(path)).is_some() {
-                return Err(ConfigurationFailure::Usage);
-            }
-        } else if argument.to_string_lossy().starts_with("--") || entry.is_some() {
+        if entry.is_some() {
             return Err(ConfigurationFailure::Usage);
-        } else {
-            entry = Some(PathBuf::from(argument));
+        }
+        match argument.to_str() {
+            Some("--root") => {
+                let specification = arguments.next().ok_or(ConfigurationFailure::Usage)?;
+                roots.push(parse_named_path(specification)?);
+            }
+            Some("--cache-dir") if matches!(cache, CacheSelection::Default) => {
+                let path = arguments
+                    .next()
+                    .filter(|value| !value.is_empty())
+                    .ok_or(ConfigurationFailure::Usage)?;
+                cache = CacheSelection::Directory(PathBuf::from(path));
+            }
+            Some("--no-cache") if matches!(cache, CacheSelection::Default) => {
+                cache = CacheSelection::Disabled;
+            }
+            _ if argument.as_encoded_bytes().starts_with(b"--") => {
+                return Err(ConfigurationFailure::Usage);
+            }
+            _ => entry = Some(PathBuf::from(argument)),
         }
     }
 
     let entry = entry.ok_or(ConfigurationFailure::Usage)?;
     let roots = ModuleRoots::new(roots).map_err(ConfigurationFailure::Roots)?;
-    Ok(RunConfiguration {
-        entry,
-        roots,
-        cache_dir: cache_dir.or(env_cache_dir),
-    })
+    Ok((RunConfiguration::new(entry, roots), cache))
 }
 
 #[cfg(unix)]

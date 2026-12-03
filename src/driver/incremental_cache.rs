@@ -1,4 +1,4 @@
-//! Opt-in private incremental verified module cache and source-absent prebuilt
+//! Private incremental verified module cache and source-absent prebuilt
 //! compilation pipeline (`AD-0019` / `TASK-0078`).
 
 use std::{
@@ -59,7 +59,7 @@ use super::{
 
 /// Result error for source-absent prebuilt compilation.
 ///
-/// Unlike the opt-in private incremental cache (which discards corrupt entries
+/// Unlike the private incremental cache (which discards corrupt entries
 /// and rebuilds from source), source-absent prebuilt admission fails strictly
 /// with [`PrebuiltCompileError::Prebuilt`] when a required container is
 /// missing, unreadable, corrupt, or tampered.
@@ -95,6 +95,10 @@ pub struct IncrementalCacheStats {
     /// Number of corrupt/truncated/mismatched private cache entries quarantined
     /// and rebuilt from source.
     pub corrupt_quarantined: usize,
+    /// Independent artifacts validated against Core for this load.
+    pub independent_core_checks: usize,
+    /// Independent artifacts whose matching receipt supplied Core validation.
+    pub independent_receipt_hits: usize,
     /// Whether `@ash.prelude` was satisfied via a cache hit.
     pub prelude_hit: bool,
     /// Number of producer module bodies checked/validated from source.
@@ -118,6 +122,7 @@ struct ModuleSlot {
     canonical_id: CanonicalModuleId,
     source_id: SourceId,
     is_prebuilt: bool,
+    independent: bool,
     cache_key: Option<ModuleCacheKey>,
     summary: Arc<VerifiedModuleSummary>,
     summary_bytes: usize,
@@ -185,11 +190,17 @@ impl ModuleSlot {
                 .map_or(0, |entry| entry.len as usize);
             let mut core_work = match diagnostic_ceiling {
                 Some(ceiling) => TypeWorkBudget::with_limit(ceiling),
+                None if self.independent => {
+                    crate::core::module_container::independent_decode_work(core_len)?
+                }
                 None => {
                     section_decode_work(core_len).map_err(|()| ContainerError::ResourceExhausted)?
                 }
             };
-            let fragment = reader.read_core_ir_effect_with_budget(remapper, &mut core_work)?;
+            let mut fragment = reader.read_core_ir_effect_with_budget(remapper, &mut core_work)?;
+            if self.independent {
+                fragment.discard_independent_evidence_catalog();
+            }
             if let Some(stats) = stats.as_deref_mut() {
                 stats.decode_samples.push((core_work.used(), core_len));
             }
@@ -198,6 +209,9 @@ impl ModuleSlot {
                 .map_or(0, |entry| entry.len as usize);
             let mut meta_work = match diagnostic_ceiling {
                 Some(ceiling) => TypeWorkBudget::with_limit(ceiling),
+                None if self.independent => {
+                    crate::core::module_container::independent_decode_work(meta_len)?
+                }
                 None => {
                     section_decode_work(meta_len).map_err(|()| ContainerError::ResourceExhausted)?
                 }
@@ -357,7 +371,11 @@ fn compile_path_incremental_once(
     quarantined_keys: &HashSet<ModuleCacheKey>,
     mut producer_artifacts: Option<&mut PrebuiltModuleProvider>,
 ) -> Result<CompiledProgram, AttemptError> {
-    let cache = configuration.cache_dir.clone().map(ModuleCache::new);
+    let cache = configuration
+        .cache_dir
+        .clone()
+        .filter(|_| prebuilt.is_none_or(|provider| !provider.has_independent_input()))
+        .map(ModuleCache::new);
 
     let mut graph: HeaderGraph = match prebuilt {
         Some(provider) => {
@@ -442,56 +460,16 @@ fn compile_path_incremental_once(
             let imports =
                 producer_syntax.map_or(meta.imports.as_slice(), |syntax| syntax.imports.as_slice());
             let syntax_requests = collect_syntax_import_requests(imports, &meta.dependencies);
-            let mut selected_syntax_hashes: Vec<(CanonicalModuleId, String, [u8; 32])> = Vec::new();
-            for (dep_mod, syn_names) in &syntax_requests {
-                let &dep_idx = slot_by_module
-                    .get(dep_mod)
-                    .ok_or_else(|| PrebuiltCompileError::Compile(internal_file_failure()))?;
-                let dep_canonical = slots[dep_idx].canonical_id.clone();
-                if slots[dep_idx].exported_syntax_names.is_empty() {
-                    continue;
-                }
-                ensure_slot_syntax_and_imports_decoded(
-                    dep_idx,
-                    &mut slots,
-                    &mut syntax_terms_vec,
-                    &slot_by_module,
-                    &mut remapper,
-                    cache.as_ref(),
-                    stats.as_deref_mut(),
-                    diagnostic_ceiling,
-                )?;
-                let syntax_sec = slots[dep_idx]
-                    .syntax_section
-                    .as_ref()
-                    .ok_or_else(|| PrebuiltCompileError::Compile(internal_file_failure()))?;
-                let mut procedural_closure_hash: Option<[u8; 32]> = None;
-                for name in syn_names {
-                    if let Some(fp) = syntax_sec.fingerprints.iter().find(|fp| fp.name == *name) {
-                        let effective_hash = if fp.is_procedural {
-                            let closure_hash = *procedural_closure_hash.get_or_insert_with(|| {
-                                compute_procedural_closure_artifact_hash(
-                                    *dep_mod,
-                                    &slots,
-                                    &slot_by_module,
-                                )
-                            });
-                            let mut hasher = Sha256::new();
-                            hasher.update(b"ash.procedural_syntax_key.v1");
-                            hasher.update(fp.syntax_hash);
-                            hasher.update(closure_hash);
-                            hasher.finalize().into()
-                        } else {
-                            fp.syntax_hash
-                        };
-                        selected_syntax_hashes.push((
-                            dep_canonical.clone(),
-                            fp.name.clone(),
-                            effective_hash,
-                        ));
-                    }
-                }
-            }
+            let selected_syntax_hashes = compute_selected_syntax_hashes(
+                &syntax_requests,
+                &mut slots,
+                &mut syntax_terms_vec,
+                &slot_by_module,
+                &mut remapper,
+                cache.as_ref(),
+                stats.as_deref_mut(),
+                diagnostic_ceiling,
+            )?;
 
             // ---------------------------------------------------------------
             // 2. Source-absent prebuilt dependency admission
@@ -519,34 +497,55 @@ fn compile_path_incremental_once(
                         .into(),
                     );
                 }
-                let summary_len = reader
-                    .section_entry(SectionTag::Summary)
-                    .map_or(0, |entry| entry.len as usize);
+                let summary_len = reader.section_len(SectionTag::Summary);
+                let provider = prebuilt.expect("a prebuilt graph has an explicit provider");
+                let independent = provider.is_independent(&canonical_id);
+                let corrupt = |error| {
+                    PrebuiltCompileError::Prebuilt(PrebuiltModuleError::Corrupt {
+                        canonical_id: canonical_id.clone(),
+                        error,
+                    })
+                };
                 let mut decode_work = match diagnostic_ceiling {
                     Some(ceiling) => TypeWorkBudget::with_limit(ceiling),
-                    None => section_decode_work(summary_len).map_err(|()| {
-                        PrebuiltCompileError::Prebuilt(PrebuiltModuleError::Corrupt {
-                            canonical_id: canonical_id.clone(),
-                            error: ContainerError::ResourceExhausted,
-                        })
-                    })?,
+                    None if independent => {
+                        crate::core::module_container::independent_decode_work(summary_len)
+                            .map_err(corrupt)?
+                    }
+                    None => section_decode_work(summary_len)
+                        .map_err(|()| corrupt(ContainerError::ResourceExhausted))?,
                 };
-                let decoded = reader
-                    .read_summary_with_budget(&mut remapper, &mut decode_work)
-                    .map_err(|error| {
-                        PrebuiltCompileError::Prebuilt(PrebuiltModuleError::Corrupt {
-                            canonical_id: canonical_id.clone(),
-                            error,
-                        })
-                    })?;
+                let mut decode = |remapper: &mut ModuleRemapper| {
+                    reader.read_summary_with_budget(remapper, &mut decode_work)
+                };
+                let decoded = if independent {
+                    remapper.with_isolated_publications(decode)
+                } else {
+                    decode(&mut remapper)
+                }
+                .map_err(corrupt)?;
+                if independent
+                    && (decoded.summary.module_id() != mod_id
+                        || decoded.summary.checking_basis()
+                            != &crate::core::CheckingBasis::current(CoreDialectKind::Effect)
+                        || decoded.summary.premises().len() != dep_seen.len()
+                        || !decoded.exported_syntax_names.is_empty()
+                        || reader.has_syntax_section())
+                {
+                    return Err(corrupt(ContainerError::InvalidRecord).into());
+                }
+                let mut premise_modules = HashSet::new();
                 for premise in decoded.summary.premises() {
-                    let matches = slot_by_module
-                        .get(&premise.module_id)
-                        .is_some_and(|&index| {
-                            let provider = &slots[index].summary;
-                            provider.canonical_id() == &premise.canonical_id
-                                && premise.matches_checking_basis(provider)
-                        });
+                    let matches = (!independent
+                        || (dep_seen.contains(&premise.module_id)
+                            && premise_modules.insert(premise.module_id)))
+                        && slot_by_module
+                            .get(&premise.module_id)
+                            .is_some_and(|&index| {
+                                let provider = &slots[index].summary;
+                                provider.canonical_id() == &premise.canonical_id
+                                    && premise.matches_checking_basis(provider)
+                            });
                     if !matches {
                         return Err(PrebuiltCompileError::Prebuilt(
                             PrebuiltModuleError::PremiseMismatch {
@@ -574,36 +573,86 @@ fn compile_path_incremental_once(
                         .into(),
                     );
                 };
-                let export_summary = Arc::try_unwrap(export_summary_arc)
+                let mut export_summary = Arc::try_unwrap(export_summary_arc)
                     .map_err(|_| PrebuiltCompileError::Compile(internal_file_failure()))?;
                 let resolved_src_id = decoded
                     .summary
                     .provenance()
                     .source_id
                     .unwrap_or(meta.source_id);
-                let producer_syntax = producer_syntax.ok_or_else(|| {
-                    PrebuiltCompileError::Prebuilt(PrebuiltModuleError::Corrupt {
-                        canonical_id: canonical_id.clone(),
-                        error: ContainerError::InvalidRecord,
-                    })
-                })?;
-                let expected = &producer_syntax.selected_syntax_hashes;
-                if expected != &selected_syntax_hashes {
-                    let mismatch = expected
+                if independent {
+                    let direct_by_canonical: HashMap<_, _> = meta
+                        .dependencies
                         .iter()
-                        .zip(&selected_syntax_hashes)
-                        .find(|(old, current)| old != current)
-                        .map(|(old, _)| old)
-                        .or_else(|| expected.get(selected_syntax_hashes.len()))
-                        .or_else(|| selected_syntax_hashes.get(expected.len()))
-                        .expect("different selections supply a mismatched dependency");
-                    return Err(PrebuiltCompileError::Prebuilt(
-                        PrebuiltModuleError::PremiseMismatch {
-                            producer: canonical_id,
-                            dependency: mismatch.0.clone(),
-                        },
+                        .map(|edge| {
+                            (
+                                &slots[slot_by_module[&edge.target()]].canonical_id,
+                                edge.target(),
+                            )
+                        })
+                        .collect();
+                    let dependencies: Vec<_> = decoded
+                        .summary
+                        .premises()
+                        .iter()
+                        .map(|premise| slots[slot_by_module[&premise.module_id]].summary.as_ref())
+                        .collect();
+                    check_independent_graph_facts(&decoded.summary, &dependencies)
+                        .map_err(corrupt)?;
+                    crate::core::validate::check_independent_passive_facts(
+                        &decoded.summary,
+                        &dependencies,
+                        &mut decode_work,
                     )
-                    .into());
+                    .map_err(corrupt)?;
+                    for &(source, expected) in &decoded.summary.provenance().external_source_bounds
+                    {
+                        decode_work
+                            .charge(1)
+                            .map_err(|()| corrupt(ContainerError::ResourceExhausted))?;
+                        let (dependency, actual) = source_identities
+                            .get(&source)
+                            .ok_or_else(|| corrupt(ContainerError::InvalidRecord))?;
+                        if *actual != expected {
+                            return Err(PrebuiltCompileError::Prebuilt(
+                                PrebuiltModuleError::PremiseMismatch {
+                                    producer: canonical_id.clone(),
+                                    dependency: dependency.clone(),
+                                },
+                            )
+                            .into());
+                        }
+                    }
+                    check_independent_syntax_inputs(
+                        &canonical_id,
+                        &decoded.selected_syntax_hashes,
+                        &direct_by_canonical,
+                        &slots,
+                        &slot_by_module,
+                        &mut decode_work,
+                    )?;
+                } else {
+                    let syntax =
+                        producer_syntax.ok_or_else(|| corrupt(ContainerError::InvalidRecord))?;
+                    let expected = &syntax.selected_syntax_hashes;
+                    let observed = &selected_syntax_hashes;
+                    if expected != observed {
+                        let mismatch = expected
+                            .iter()
+                            .zip(observed)
+                            .find(|(old, current)| old != current)
+                            .map(|(old, _)| old)
+                            .or_else(|| expected.get(observed.len()))
+                            .or_else(|| observed.get(expected.len()))
+                            .expect("different selections supply a mismatched dependency");
+                        return Err(PrebuiltCompileError::Prebuilt(
+                            PrebuiltModuleError::PremiseMismatch {
+                                producer: canonical_id,
+                                dependency: mismatch.0.clone(),
+                            },
+                        )
+                        .into());
+                    }
                 }
                 source_identities.insert(
                     resolved_src_id,
@@ -612,6 +661,87 @@ fn compile_path_incremental_once(
                         decoded.summary.provenance().source_byte_len,
                     ),
                 );
+                let mut verified_module = None;
+                let receipt = provider.independent_receipt(&canonical_id, &prebuilt_bytes);
+                let has_receipt = receipt.as_ref().is_some_and(|receipt| receipt.matches());
+                if independent {
+                    export_summary
+                        .admit_independent_terms(&decoded.summary)
+                        .map_err(corrupt)?;
+                    if let Some(stats) = stats.as_deref_mut() {
+                        if has_receipt {
+                            stats.independent_receipt_hits += 1;
+                        } else {
+                            stats.independent_core_checks += 1;
+                        }
+                    }
+                    if !has_receipt {
+                        let decode_section = |tag| match diagnostic_ceiling {
+                            Some(ceiling) => Ok(TypeWorkBudget::with_limit(ceiling)),
+                            None => crate::core::module_container::independent_decode_work(
+                                reader.section_len(tag),
+                            )
+                            .map_err(corrupt),
+                        };
+                        reader
+                            .check_independent_provenance(
+                                &decoded.summary,
+                                &export_summary,
+                                &mut remapper,
+                                &mut decode_section(SectionTag::Provenance)?,
+                            )
+                            .map_err(corrupt)?;
+                        let mut core_work = decode_section(SectionTag::CoreIr)?;
+                        let fragment = remapper
+                            .with_isolated_publications(|remapper| {
+                                reader.read_core_ir_effect_with_budget(remapper, &mut core_work)
+                            })
+                            .map_err(corrupt)?;
+                        let dependencies: Vec<_> = decoded
+                            .summary
+                            .premises()
+                            .iter()
+                            .map(|premise| {
+                                slots[slot_by_module[&premise.module_id]].summary.as_ref()
+                            })
+                            .collect();
+                        let mut verification_work = match diagnostic_ceiling {
+                            Some(ceiling) => TypeWorkBudget::with_limit(ceiling),
+                            None => {
+                                modular_producer_core_work(
+                                    reader.section_len(SectionTag::CoreIr),
+                                    dep_summary_bytes_list.iter().copied(),
+                                )
+                                .map_err(|()| corrupt(ContainerError::ResourceExhausted))?
+                                .0
+                            }
+                        };
+                        let (fragment, metadata) =
+                            crate::core::validate::validate_independent_effect_fragment(
+                                fragment,
+                                &decoded.summary,
+                                &dependencies,
+                                &mut verification_work,
+                            )
+                            .map_err(|error| {
+                                PrebuiltCompileError::Prebuilt(
+                                    PrebuiltModuleError::IndependentValidation {
+                                        canonical_id: canonical_id.clone(),
+                                        error,
+                                    },
+                                )
+                            })?;
+                        reader
+                            .verify_independent_execution_metadata(&metadata, &module_identities)
+                            .map_err(corrupt)?;
+                        verified_module = Some(VerifiedCoreModule::new(
+                            Arc::clone(&decoded.summary),
+                            fragment,
+                            metadata,
+                            None,
+                        ));
+                    }
+                }
                 let dummy_span = Span::new(
                     resolved_src_id,
                     crate::source::ByteRange::new(0, 0).expect("empty range"),
@@ -634,6 +764,12 @@ fn compile_path_incremental_once(
                     )
                     .map_err(|_| PrebuiltCompileError::Compile(internal_file_failure()))?,
                 );
+                if independent {
+                    remapper.register_live_checked_module(&summary_view);
+                }
+                if let Some(receipt) = receipt.filter(|_| !has_receipt) {
+                    let _ = receipt.publish();
+                }
                 slot_by_module.insert(mod_id, slots.len());
                 syntax_terms_vec.push(SyntaxOwnerBindings::empty(mod_id));
                 slots.push(ModuleSlot {
@@ -641,22 +777,25 @@ fn compile_path_incremental_once(
                     canonical_id,
                     source_id: resolved_src_id,
                     is_prebuilt: true,
+                    independent,
                     cache_key: None,
                     summary: decoded.summary,
                     summary_bytes: decoded.encoded_bytes,
                     exported_syntax_names: decoded.exported_syntax_names,
                     artifact_hash: reader.header().artifact_hash,
                     source: None,
-                    prebuilt_syntax_source: producer_syntax.syntax_source.clone(),
+                    prebuilt_syntax_source: producer_syntax
+                        .and_then(|syntax| syntax.syntax_source.clone()),
                     container_bytes: prebuilt_bytes,
-                    staged_imports: producer_syntax.imports.clone(),
+                    staged_imports: producer_syntax
+                        .map_or_else(Vec::new, |syntax| syntax.imports.clone()),
                     staged_dependencies: meta.dependencies,
                     syntax_section: None,
                     syntax_imports: Vec::new(),
                     syntax_imports_resolved: false,
                     checked_module: None,
                     summary_view,
-                    verified_module: None,
+                    verified_module,
                 });
                 continue;
             }
@@ -671,7 +810,7 @@ fn compile_path_incremental_once(
             });
 
             // ---------------------------------------------------------------
-            // 3. Try opt-in private incremental cache HIT (Summary-only read!)
+            // 3. Try the private incremental cache with a summary-only read.
             // ---------------------------------------------------------------
             if let Some(cache) = cache.as_ref()
                 && !quarantined_keys.contains(&cache_key)
@@ -758,6 +897,7 @@ fn compile_path_incremental_once(
                                 canonical_id,
                                 source_id: meta.source_id,
                                 is_prebuilt: false,
+                                independent: false,
                                 cache_key: Some(cache_key),
                                 summary: decoded.summary,
                                 summary_bytes: decoded.encoded_bytes,
@@ -1773,6 +1913,7 @@ fn compile_path_incremental_once(
                 canonical_id: meta.canonical_id,
                 source_id: module_source_arc.id(),
                 is_prebuilt: false,
+                independent: false,
                 cache_key: None,
                 summary,
                 summary_bytes,
@@ -1981,15 +2122,172 @@ fn compile_path_incremental_once(
     }
 }
 
+fn check_independent_graph_facts(
+    summary: &VerifiedModuleSummary,
+    dependencies: &[&VerifiedModuleSummary],
+) -> Result<(), ContainerError> {
+    use crate::core::ExternalAssumption;
+    let valid_assumptions = summary
+        .assumptions()
+        .iter()
+        .all(|assumption| match assumption {
+            ExternalAssumption::ForeignSymbol { .. } => false,
+            ExternalAssumption::BuiltinModule { canonical_id } => {
+                matches!(canonical_id, CanonicalModuleId::Builtin(_))
+                    && dependencies
+                        .iter()
+                        .any(|provider| provider.canonical_id() == canonical_id)
+            }
+            // A selected syntax owner can carry private helper premises. Checking
+            // their existence does not make the binders callable from the artifact.
+            ExternalAssumption::ExternalDefinition {
+                binder,
+                defining_module,
+            } => dependencies
+                .iter()
+                .find(|provider| provider.canonical_id() == defining_module)
+                .is_some_and(|provider| provider.definition(*binder).is_some()),
+        });
+    if !valid_assumptions {
+        return Err(ContainerError::InvalidRecord);
+    }
+    if summary.available_implementations().is_empty() {
+        return Ok(());
+    }
+
+    // The automatic prelude's implementations are available internally but
+    // are not published by the artifact and confer no method evidence.
+    let prelude = dependencies
+        .iter()
+        .find(|provider| provider.canonical_id() == &CanonicalModuleId::Prelude)
+        .ok_or(ContainerError::IndependentProfile(
+            "implementation availability outside the prelude",
+        ))?;
+    let mut seen = HashSet::new();
+    if summary.available_implementations().iter().all(|available| {
+        let id = available.id();
+        let [hop] = available.authorization().hops() else {
+            return false;
+        };
+        hop.from == summary.module_id()
+            && hop.to == prelude.module_id()
+            && seen.insert(id)
+            && summary
+                .direct_dependencies()
+                .iter()
+                .any(|edge| edge.target() == hop.to && edge.import_span() == hop.import_span)
+            && prelude
+                .implementations()
+                .iter()
+                .any(|fact| fact.id == id && fact.is_local && fact.is_public)
+    }) {
+        Ok(())
+    } else {
+        Err(ContainerError::InvalidRecord)
+    }
+}
+
+fn check_independent_syntax_inputs(
+    producer: &CanonicalModuleId,
+    claims: &[(CanonicalModuleId, String, [u8; 32])],
+    direct_dependencies: &HashMap<&CanonicalModuleId, ModuleId>,
+    slots: &[ModuleSlot],
+    slot_by_module: &HashMap<ModuleId, usize>,
+    work: &mut TypeWorkBudget,
+) -> Result<(), PrebuiltCompileError> {
+    let corrupt = |error| {
+        PrebuiltCompileError::Prebuilt(PrebuiltModuleError::Corrupt {
+            canonical_id: producer.clone(),
+            error,
+        })
+    };
+    let resource = || corrupt(ContainerError::ResourceExhausted);
+    let mut seen = HashMap::new();
+    let mut fingerprints = HashMap::new();
+    let mut closure_hashes = HashMap::new();
+    for (provider, name, expected) in claims {
+        work.charge(1).map_err(|()| resource())?;
+        let mismatch = || {
+            PrebuiltCompileError::Prebuilt(PrebuiltModuleError::PremiseMismatch {
+                producer: producer.clone(),
+                dependency: provider.clone(),
+            })
+        };
+        if let Some(previous) = seen.insert((provider, name), expected) {
+            if previous != expected {
+                return Err(corrupt(ContainerError::InvalidRecord));
+            }
+            continue;
+        }
+        let module = *direct_dependencies.get(provider).ok_or_else(mismatch)?;
+        let slot = &slots[slot_by_module[&module]];
+        if slot.is_prebuilt {
+            return Err(corrupt(ContainerError::IndependentProfile(
+                "source-absent syntax providers",
+            )));
+        }
+        let section = slot.syntax_section.as_ref().ok_or_else(mismatch)?;
+        if let std::collections::hash_map::Entry::Vacant(entry) = fingerprints.entry(module) {
+            work.charge(section.fingerprints.len())
+                .map_err(|()| resource())?;
+            entry.insert(
+                section
+                    .fingerprints
+                    .iter()
+                    .map(|fingerprint| (fingerprint.name.as_str(), fingerprint))
+                    .collect::<HashMap<_, _>>(),
+            );
+        }
+        let fingerprint = fingerprints[&module]
+            .get(name.as_str())
+            .ok_or_else(mismatch)?;
+        let actual = if fingerprint.is_procedural {
+            let hash = match closure_hashes.entry(module) {
+                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::hash_map::Entry::Vacant(entry) => *entry.insert(
+                    compute_procedural_closure_artifact_hash(
+                        module,
+                        slots,
+                        slot_by_module,
+                        Some(work),
+                    )
+                    .map_err(|()| resource())?,
+                ),
+            };
+            hash_procedural_syntax(fingerprint.syntax_hash, hash)
+        } else {
+            fingerprint.syntax_hash
+        };
+        if &actual != expected {
+            return Err(mismatch());
+        }
+    }
+    Ok(())
+}
+
+fn hash_procedural_syntax(syntax_hash: [u8; 32], closure_hash: [u8; 32]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"ash.procedural_syntax_key.v1");
+    hasher.update(syntax_hash);
+    hasher.update(closure_hash);
+    hasher.finalize().into()
+}
+
 fn compute_procedural_closure_artifact_hash(
     owner: ModuleId,
     slots: &[ModuleSlot],
     slot_by_module: &HashMap<ModuleId, usize>,
-) -> [u8; 32] {
+    mut work: Option<&mut TypeWorkBudget>,
+) -> Result<[u8; 32], ()> {
+    let mut charge = |units| {
+        work.as_deref_mut()
+            .map_or(Ok(()), |work| work.charge(units))
+    };
     let mut visited = HashSet::new();
     let mut stack = vec![owner];
     let mut entries: Vec<(Vec<u8>, [u8; 32])> = Vec::new();
     while let Some(mod_id) = stack.pop() {
+        charge(1)?;
         if !visited.insert(mod_id) {
             continue;
         }
@@ -1998,14 +2296,23 @@ fn compute_procedural_closure_artifact_hash(
             // The compiler revision already fixes the builtins and prelude.
             // Rebuilding a packed builtin in a source-absent graph can change
             // its encoded Core without changing the toolchain premise.
-            if matches!(slot.canonical_id, CanonicalModuleId::CanonicalPath(_)) {
+            if let Some(path) = slot.canonical_id.canonical_path() {
+                charge(path.as_os_str().as_encoded_bytes().len())?;
                 entries.push((slot.canonical_id.canonical_bytes(), slot.artifact_hash));
             }
+            charge(slot.summary.direct_dependencies().len())?;
             for dep in slot.summary.direct_dependencies() {
                 stack.push(dep.target());
             }
         }
     }
+    let max_key = entries.iter().map(|(key, _)| key.len()).max().unwrap_or(0);
+    charge(
+        entries
+            .len()
+            .saturating_mul(max_key)
+            .saturating_mul(usize::BITS as usize - entries.len().leading_zeros() as usize),
+    )?;
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut hasher = Sha256::new();
     hasher.update(b"ash.procedural_closure_artifacts.v1");
@@ -2015,7 +2322,70 @@ fn compute_procedural_closure_artifact_hash(
         hasher.update(&canon_bytes);
         hasher.update(art_hash);
     }
-    hasher.finalize().into()
+    Ok(hasher.finalize().into())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_selected_syntax_hashes(
+    syntax_requests: &[(ModuleId, Vec<String>)],
+    slots: &mut [ModuleSlot],
+    syntax_terms_vec: &mut [SyntaxOwnerBindings],
+    slot_by_module: &HashMap<ModuleId, usize>,
+    remapper: &mut ModuleRemapper,
+    cache: Option<&ModuleCache>,
+    mut stats: Option<&mut IncrementalCacheStats>,
+    diagnostic_ceiling: Option<usize>,
+) -> Result<Vec<(CanonicalModuleId, String, [u8; 32])>, AttemptError> {
+    let mut selected_syntax_hashes: Vec<(CanonicalModuleId, String, [u8; 32])> = Vec::new();
+    for (dep_mod, syn_names) in syntax_requests {
+        let &dep_idx = slot_by_module
+            .get(dep_mod)
+            .ok_or_else(|| PrebuiltCompileError::Compile(internal_file_failure()))?;
+        let dep_canonical = slots[dep_idx].canonical_id.clone();
+        if slots[dep_idx].exported_syntax_names.is_empty() {
+            continue;
+        }
+        ensure_slot_syntax_and_imports_decoded(
+            dep_idx,
+            slots,
+            syntax_terms_vec,
+            slot_by_module,
+            remapper,
+            cache,
+            stats.as_deref_mut(),
+            diagnostic_ceiling,
+        )?;
+        let syntax_sec = slots[dep_idx]
+            .syntax_section
+            .as_ref()
+            .ok_or_else(|| PrebuiltCompileError::Compile(internal_file_failure()))?;
+        let mut procedural_closure_hash: Option<[u8; 32]> = None;
+        for name in syn_names {
+            if let Some(fp) = syntax_sec.fingerprints.iter().find(|fp| fp.name == *name) {
+                let effective_hash = if fp.is_procedural {
+                    let closure_hash = *procedural_closure_hash.get_or_insert_with(|| {
+                        compute_procedural_closure_artifact_hash(
+                            *dep_mod,
+                            slots,
+                            slot_by_module,
+                            None,
+                        )
+                        .expect("closure hashing without a work limit cannot exhaust work")
+                    });
+                    hash_procedural_syntax(fp.syntax_hash, closure_hash)
+                } else {
+                    fp.syntax_hash
+                };
+                selected_syntax_hashes.push((
+                    dep_canonical.clone(),
+                    fp.name.clone(),
+                    effective_hash,
+                ));
+            }
+        }
+    }
+
+    Ok(selected_syntax_hashes)
 }
 
 fn collect_syntax_import_requests(
