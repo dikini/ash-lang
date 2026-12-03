@@ -3,12 +3,30 @@
 `ash` loads and runs one modular Ash program:
 
 ```text
-ash [--message-format human|short|json] [--locale NAME] [--root name=path]... <entry-file>
+ash [--message-format human|short|json] [--locale NAME] [--cache-dir DIR] [--root name=path]... <entry-file>
 ```
 
-The invocation requires exactly one entry path. Every `--root` option must
-precede that path. The executable reads UTF-8 Ash source files and does not read
-a program from standard input.
+The invocation requires exactly one entry path. Every `--root` and `--cache-dir`
+option must precede that path. The executable reads UTF-8 Ash source files and
+does not read a program from standard input.
+
+## Incremental module cache
+
+Incremental caching of verified Core modules is opt-in. Default invocations
+without `--cache-dir` or `ASH_CACHE_DIR` write nothing to disk.
+
+Pass `--cache-dir <DIR>` on `ash` or `ash build`, or set the `ASH_CACHE_DIR`
+environment variable, to enable the private incremental cache. An explicit
+`--cache-dir` overrides `ASH_CACHE_DIR`; an empty `ASH_CACHE_DIR` is ignored.
+Supply `--cache-dir` at most once and before `<entry-file>`.
+
+Cached containers are private to the exact compiler revision and keyed by
+canonical module identity, source text, resolved dependency graph, dependency
+semantic hashes, and selected syntax hashes (including procedural transformer
+helper closures). The shipped `@ash.prelude` module is cached through the same
+path. Entries are published via unique same-directory temporary files and atomic
+`rename()`. Corrupt, truncated, or mismatched private cache entries are
+discarded and rebuilt cleanly from source.
 
 ## Building an executable
 
@@ -19,7 +37,7 @@ Address-pair results, Unit as C void, and by-value machine scalars.
 
 ```text
 ash build --output ./program [--backend evaluator|standalone] \
-    [--target TARGET] [--cargo-target-dir PATH] \
+    [--target TARGET] [--cargo-target-dir PATH] [--cache-dir DIR] \
     [--native-static-for LIBRARY=PATH]... \
     [--native-shared-for LIBRARY=PATH]... \
     [--native-static PATH]... [--native-shared PATH]... entry.ash
@@ -217,6 +235,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = RunConfiguration {
         entry: "entry.ash".into(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     };
     let program = build_path(source, build)?;
     println!("{}", program.executable().display());

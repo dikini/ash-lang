@@ -77,11 +77,28 @@ pub(crate) struct SurfaceTemplateEscape {
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct SurfaceTemplateGenerator {
     pub(crate) name: SurfaceName,
-    pub(crate) seed: SurfaceExpr,
+    pub(crate) seed: SurfaceGeneratorSeed,
     /// The defining source packet for ordinary seed instantiation.
     pub(crate) seed_contents: Arc<[crate::syntax::MacroOutputNode]>,
     pub(crate) step: SurfaceReference,
     pub(crate) span: Span,
+}
+
+/// A seed's directly checked cases, or the span of a packet materialized at invocation.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum SurfaceGeneratorSeed {
+    Capture(SurfaceName, Span),
+    Literal(SurfaceExpr),
+    Packet(Span),
+}
+
+impl SurfaceGeneratorSeed {
+    pub(crate) const fn span(&self) -> Span {
+        match self {
+            Self::Capture(_, span) | Self::Packet(span) => *span,
+            Self::Literal(expression) => expression.span,
+        }
+    }
 }
 
 /// A source syntax definition's output category.

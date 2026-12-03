@@ -139,6 +139,7 @@ fn assert_private_names(fixture: &Fixture, module: &str, names: &[&str]) {
         let failure = ash::driver::compile_path(ash::driver::RunConfiguration {
             entry: entry.clone(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("retained hidden metadata must not publish a source name");
         assert!(

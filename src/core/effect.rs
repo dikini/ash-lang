@@ -50,7 +50,7 @@ impl NativeInterpretation {
 
 impl PartialEq for NativeInterpretation {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.symbol, &other.symbol) && self.effect == other.effect
+        self.symbol.same_contract(&other.symbol) && self.effect == other.effect
     }
 }
 impl Eq for NativeInterpretation {}

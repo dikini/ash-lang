@@ -3459,7 +3459,7 @@ pub(crate) fn generator_adapter_definition(
         let expression = crate::parser::parse_macro_expression_budgeted(
             source,
             frame.invocation,
-            Some((generator.seed.span, introduction)),
+            Some((generator.seed.span(), introduction)),
             contents,
             contexts,
             Some(frame),
@@ -3583,8 +3583,8 @@ pub(crate) fn generator_adapter_definition(
         // Its body is never applied, including for a zero-count repetition.
         let generator = &generators[*binding];
         let mut owned_capture = None;
-        let candidate = match &generator.seed.kind {
-            SurfaceExprKind::TemplateSplice(name) => {
+        let candidate = match &generator.seed {
+            crate::surface::SurfaceGeneratorSeed::Capture(name, _) => {
                 charge_matcher_lookup(matcher, name, 0, budget).map_err(resource)?;
                 match capture_by_name_with_depth(name, matcher, captures, &[]) {
                     Ok((SurfaceSyntaxCapture::Expression(capture), 0))
@@ -3600,11 +3600,8 @@ pub(crate) fn generator_adapter_definition(
                     _ => return Err(MacroParseFailure::Invalid),
                 }
             }
-            SurfaceExprKind::Integer(_)
-            | SurfaceExprKind::FloatLiteral(_)
-            | SurfaceExprKind::Boolean(_)
-            | SurfaceExprKind::Unit => Some(&generator.seed),
-            _ => None,
+            crate::surface::SurfaceGeneratorSeed::Literal(expression) => Some(expression),
+            crate::surface::SurfaceGeneratorSeed::Packet(_) => None,
         };
         let seed = if let Some(candidate) = candidate {
             if charge_new_expression_copy(candidate, 0, false, budget)
@@ -3629,7 +3626,10 @@ pub(crate) fn generator_adapter_definition(
             )?;
             inherit_frame(&mut seed.diagnostic, seed.span, frame, budget)?;
             Some(seed)
-        } else if !matches!(generator.seed.kind, SurfaceExprKind::TemplateSplice(_)) {
+        } else if matches!(
+            generator.seed,
+            crate::surface::SurfaceGeneratorSeed::Packet(_)
+        ) {
             materialize_seed(
                 generator,
                 matcher,
@@ -3677,8 +3677,8 @@ pub(crate) fn generator_adapter_definition(
                 indices,
             } => {
                 let generator = &generators[*binding];
-                let mut seed = match &generator.seed.kind {
-                    SurfaceExprKind::TemplateSplice(name) => {
+                let mut seed = match &generator.seed {
+                    crate::surface::SurfaceGeneratorSeed::Capture(name, _) => {
                         charge_matcher_lookup(matcher, name, 0, budget).map_err(resource)?;
                         budget
                             .charge_units(indices.len().saturating_mul(3))
@@ -3699,19 +3699,16 @@ pub(crate) fn generator_adapter_definition(
                             budget,
                         )?
                     }
-                    SurfaceExprKind::Integer(_)
-                    | SurfaceExprKind::FloatLiteral(_)
-                    | SurfaceExprKind::Boolean(_)
-                    | SurfaceExprKind::Unit => {
-                        if charge_new_expression_copy(&generator.seed, 0, false, budget)
+                    crate::surface::SurfaceGeneratorSeed::Literal(expression) => {
+                        if charge_new_expression_copy(expression, 0, false, budget)
                             .map_err(resource)?
                             .is_none()
                         {
                             return Err(MacroParseFailure::Invalid);
                         }
-                        generator.seed.clone()
+                        expression.clone()
                     }
-                    _ => materialize_seed(
+                    crate::surface::SurfaceGeneratorSeed::Packet(_) => materialize_seed(
                         generator,
                         matcher,
                         captures,
@@ -4807,14 +4804,14 @@ impl<'a> SyntaxExpansion<'a> {
 /// Local checked term facts available only to an owner's selected syntax.
 pub(crate) struct SyntaxOwnerBindings {
     pub(crate) module: ModuleId,
-    complete_source: Option<SourceId>,
-    terms: HashMap<String, ExportedGlobal>,
-    constructors: HashMap<String, ExportedConstructor>,
-    qualified: HashMap<String, DirectDependencyRoute>,
-    targeted: HashMap<String, (DirectDependencyRoute, String, Span)>,
-    targeted_nominals: HashMap<String, (DirectDependencyRoute, String, Span)>,
-    targeted_interfaces: HashMap<String, (DirectDependencyRoute, String, Span)>,
-    targeted_effects: HashMap<String, (DirectDependencyRoute, String, Span)>,
+    pub(crate) complete_source: Option<SourceId>,
+    pub(crate) terms: HashMap<String, ExportedGlobal>,
+    pub(crate) constructors: HashMap<String, ExportedConstructor>,
+    pub(crate) qualified: HashMap<String, DirectDependencyRoute>,
+    pub(crate) targeted: HashMap<String, (DirectDependencyRoute, String, Span)>,
+    pub(crate) targeted_nominals: HashMap<String, (DirectDependencyRoute, String, Span)>,
+    pub(crate) targeted_interfaces: HashMap<String, (DirectDependencyRoute, String, Span)>,
+    pub(crate) targeted_effects: HashMap<String, (DirectDependencyRoute, String, Span)>,
 }
 
 impl SyntaxOwnerBindings {
@@ -8724,11 +8721,11 @@ mod tests {
         let member_span = span(56, 60);
         let generators: Arc<[SurfaceTemplateGenerator]> = Arc::from([SurfaceTemplateGenerator {
             name: name("number", span(43, 49), false),
-            seed: SurfaceExpr {
+            seed: crate::surface::SurfaceGeneratorSeed::Literal(SurfaceExpr {
                 kind: SurfaceExprKind::Integer(crate::integer::Integer::from_i64(7)),
                 span: seed_span,
                 diagnostic: location(seed_span, false),
-            },
+            }),
             seed_contents: Arc::from([]),
             step: SurfaceReference::Qualified(SurfaceQualifiedName {
                 qualifier: name("Tools", span(50, 55), false),

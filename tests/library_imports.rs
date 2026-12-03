@@ -369,6 +369,7 @@ fn unreferenced_private_constructor_families_do_not_invalidate_exports() {
     let output = run_path(RunConfiguration {
         entry: tree.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("unused private constructors must not invalidate the public API");
     assert_eq!(output.value_display(), "42");
@@ -977,6 +978,7 @@ fn public_implementation_selector_crosses_a_three_module_facade() {
     let output = run_path(RunConfiguration {
         entry: tree.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the linked validator should authenticate the complete facade route");
     assert_eq!(output.value_display(), "true");

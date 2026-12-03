@@ -28,12 +28,20 @@ struct Walk {
     pending: Vec<Task>,
 }
 
-pub(super) fn derive<F: CoreOperationFamily>(
+pub(super) fn derive_for_roots<F: CoreOperationFamily>(
     nodes: &[StoredNode<F>],
-    root: NodeId,
+    roots: &[NodeId],
     captures: &[Option<Box<[BinderId]>>],
+    instrumented_module: Option<crate::module::ModuleId>,
     work: &mut TypeWorkBudget,
 ) -> Result<Box<[u8]>, Failure> {
+    #[cfg(test)]
+    if let Some(module) = instrumented_module {
+        super::verified_module::record_lexical_slots_visit(module, nodes.len());
+    }
+    #[cfg(not(test))]
+    let _ = instrumented_module;
+
     pay(work, nodes.len())?;
     let mut slots = Vec::new();
     let mut seen = Vec::new();
@@ -48,7 +56,11 @@ pub(super) fn derive<F: CoreOperationFamily>(
         floor: 0,
         pending: Vec::new(),
     };
-    walk.body(nodes, root, work)?;
+    for &root in roots {
+        walk.binders.clear();
+        walk.floor = 0;
+        walk.body(nodes, root, work)?;
+    }
     for (node, captures) in nodes.iter().zip(captures) {
         let Some(captures) = captures else { continue };
         let (body, parameter) = match F::pure(&node.kind) {

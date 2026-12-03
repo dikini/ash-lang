@@ -22,13 +22,15 @@ use crate::{
     types::{IterativeTypeOwner, Type, discard_type_iteratively},
 };
 
-trait RebuildFields {
+pub(in crate::core) trait RebuildFields {
     fn ty(&self) -> &Type;
     fn effects(&self) -> &crate::types::EffectRow;
     fn origin(&self) -> Result<&Origin, TransformError>;
 }
 
-trait RebuildExpression<F: CoreOperationFamily>: RebuildFields {
+pub(in crate::core) trait RebuildExpression<F: CoreOperationFamily>:
+    RebuildFields
+{
     fn kind(&self) -> &F::Kind;
 }
 impl<F: CoreOperationFamily> RebuildFields for CoreTypedExpr<F> {
@@ -69,7 +71,7 @@ impl<F: CoreOperationFamily> RebuildExpression<F> for super::dialect::StoredNode
 /// State shared by the existing identity copier and checked-module relocation.
 /// Identity rebuilding uses the builder directly and retains its current work
 /// accounting; a fragment transfer will also supply explicit identity mappings.
-struct RebuildContext<'a, F: CoreOperationFamily> {
+pub(in crate::core) struct RebuildContext<'a, F: CoreOperationFamily> {
     builder: &'a mut CoreBuilder<F>,
     identities: Option<FragmentIdentityView<'a>>,
 }
@@ -433,7 +435,7 @@ impl<F: CoreOperationFamily> DerefMut for RebuildContext<'_, F> {
     }
 }
 
-trait TransformFamily: CoreOperationFamily {
+pub(in crate::core) trait TransformFamily: CoreOperationFamily {
     fn collect_operation_binders(
         kind: &Self::Kind,
         binders: &mut Vec<crate::resolved::BinderId>,
@@ -444,6 +446,114 @@ trait TransformFamily: CoreOperationFamily {
         remapped: &[Option<NodeId>],
         expression: &impl RebuildExpression<Self>,
     ) -> Result<NodeId, TransformError>;
+    fn push_native_interpret(
+        _builder: &mut CoreBuilder<Self>,
+        _body: NodeId,
+        _interpretations: Vec<super::effect::NativeInterpretation>,
+        _result_type: Type,
+        _effects: crate::types::EffectRow,
+        _origin: Origin,
+    ) -> Result<NodeId, BuildError> {
+        Err(BuildError::InvalidPayload)
+    }
+}
+
+/// Linearly relocates a pre-verified module-local Core node slice into
+/// `destination` without graph DFS, returning the base node offset.
+pub(in crate::core) fn relocate_verified_nodes<F: TransformFamily>(
+    source: &[CoreTypedExpr<F>],
+    destination: &mut CoreBuilder<F>,
+    identities: &FragmentIdentities,
+) -> Result<u32, TransformError> {
+    let base_offset =
+        u32::try_from(destination.nodes.len()).map_err(|_| BuildError::TypeWorkExceeded)?;
+    if source.is_empty() {
+        return Ok(base_offset);
+    }
+    destination.charge_rebuild_work(source.len())?;
+    let mut remapped: Vec<Option<NodeId>> = Vec::new();
+    remapped
+        .try_reserve_exact(source.len())
+        .map_err(|_| BuildError::TypeWorkExceeded)?;
+    remapped.resize(source.len(), None);
+    let view = FragmentIdentityView::completed(identities);
+    for (index, expression) in source.iter().enumerate() {
+        let mut context = RebuildContext {
+            builder: destination,
+            identities: Some(view),
+        };
+        let rebuilt = rebuild_nonfold_node(&mut context, &remapped, expression)?;
+        debug_assert_eq!(rebuilt.value(), base_offset + index as u32);
+        remapped[index] = Some(rebuilt);
+    }
+    Ok(base_offset)
+}
+
+/// Output of [`relocate_verified_nodes_filtered`].
+pub(in crate::core) struct FilteredNodeRelocation {
+    pub(in crate::core) base_offset: u32,
+    pub(in crate::core) compact_len: usize,
+    pub(in crate::core) old_to_compact: Vec<Option<u32>>,
+    pub(in crate::core) remapped_nodes: Vec<Option<NodeId>>,
+}
+
+/// Linearly relocates only the `reachable` subset of a pre-verified
+/// module-local Core node slice into `destination`.
+pub(in crate::core) fn relocate_verified_nodes_filtered<F: TransformFamily>(
+    source: &[CoreTypedExpr<F>],
+    reachable: &[bool],
+    destination: &mut CoreBuilder<F>,
+    identities: &FragmentIdentities,
+) -> Result<FilteredNodeRelocation, TransformError> {
+    if source.len() != reachable.len() {
+        return Err(BuildError::InvalidPayload.into());
+    }
+    let base_offset =
+        u32::try_from(destination.nodes.len()).map_err(|_| BuildError::TypeWorkExceeded)?;
+    if source.is_empty() {
+        return Ok(FilteredNodeRelocation {
+            base_offset,
+            compact_len: 0,
+            old_to_compact: Vec::new(),
+            remapped_nodes: Vec::new(),
+        });
+    }
+    destination.charge_rebuild_work(source.len())?;
+    let mut remapped: Vec<Option<NodeId>> = Vec::new();
+    remapped
+        .try_reserve_exact(source.len())
+        .map_err(|_| BuildError::TypeWorkExceeded)?;
+    remapped.resize(source.len(), None);
+    let mut old_to_compact: Vec<Option<u32>> = Vec::new();
+    old_to_compact
+        .try_reserve_exact(source.len())
+        .map_err(|_| BuildError::TypeWorkExceeded)?;
+    old_to_compact.resize(source.len(), None);
+
+    let view = FragmentIdentityView::completed(identities);
+    let mut compact_count = 0u32;
+    for (index, expression) in source.iter().enumerate() {
+        if !reachable[index] {
+            continue;
+        }
+        let mut context = RebuildContext {
+            builder: destination,
+            identities: Some(view),
+        };
+        let rebuilt = rebuild_nonfold_node(&mut context, &remapped, expression)?;
+        debug_assert_eq!(rebuilt.value(), base_offset + compact_count);
+        remapped[index] = Some(rebuilt);
+        old_to_compact[index] = Some(compact_count);
+        compact_count = compact_count
+            .checked_add(1)
+            .ok_or(BuildError::TypeWorkExceeded)?;
+    }
+    Ok(FilteredNodeRelocation {
+        base_offset,
+        compact_len: compact_count as usize,
+        old_to_compact,
+        remapped_nodes: remapped,
+    })
 }
 
 impl TransformFamily for PureOperationFamily {
@@ -470,6 +580,23 @@ impl TransformFamily for EffectOperationFamily {
         _builder: &mut CoreBuilder<Self>,
     ) -> Result<(), TransformError> {
         Ok(())
+    }
+
+    fn push_native_interpret(
+        builder: &mut CoreBuilder<Self>,
+        body: NodeId,
+        interpretations: Vec<super::effect::NativeInterpretation>,
+        result_type: Type,
+        effects: crate::types::EffectRow,
+        origin: Origin,
+    ) -> Result<NodeId, BuildError> {
+        builder.native_interpret(
+            body,
+            interpretations.into_boxed_slice(),
+            result_type,
+            effects,
+            origin,
+        )
     }
 
     fn rebuild_operation(

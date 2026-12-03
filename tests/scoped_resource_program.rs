@@ -66,6 +66,7 @@ fn opaque_scoped_resource_completes_and_closes_in_source_removed_native_program(
     let compiled = compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap();
     for name in ["entry.ash", "scoped_native.ash", "scoped_resource.ash"] {

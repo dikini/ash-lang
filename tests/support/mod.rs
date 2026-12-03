@@ -51,6 +51,7 @@ pub fn run_module(name: &str, source: &str) -> Result<Observation, PipelineFailu
     match run_path(RunConfiguration {
         entry: module.0.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }) {
         Ok(observation) => Ok(observation),
         Err(FileFailure::Pipeline(context)) => Err(context.into_failure()),

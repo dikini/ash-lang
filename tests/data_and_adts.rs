@@ -900,6 +900,7 @@ fn ten_thousand_member_cycle_evaluates_renders_and_drops_on_a_small_stack() {
             let result = ash::driver::run_path(ash::driver::RunConfiguration {
                 entry,
                 roots: ModuleRoots::empty(),
+                cache_dir: None,
             });
             let _ = fs::remove_dir_all(directory);
             let observation = result.unwrap_or_else(|failure| {

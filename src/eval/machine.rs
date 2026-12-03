@@ -4392,6 +4392,7 @@ mod tests {
             entry: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/procedural_declaration/main.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         super::machine_test_hooks::reset();
         let program = compile_path(configuration).expect("the fixed declaration graph compiles");
@@ -4426,6 +4427,7 @@ mod tests {
             entry: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/procedural_declaration/rejected.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         super::machine_test_hooks::reset();
         let failure = compile_path(configuration).expect_err("rejection publishes no program");
@@ -4508,6 +4510,7 @@ mod tests {
                 .join("docs/design/macros/fixtures/procedural_declaration")
                 .join(entry),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         hooks::reset();
         // The removed Region root has no close-failure premise.
@@ -4566,6 +4569,7 @@ mod tests {
             entry: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/surface-macros/entry_nested_copied_transformers.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         let compiled = compile_path(configuration).expect("copied nested syntax compiles");
         assert_eq!(super::machine_test_hooks::TRANSFORMER_DROPS.get(), 3);
@@ -4590,6 +4594,7 @@ mod tests {
             entry: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/surface-macros/entry_discard_captured_bomb.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         let compiled =
             compile_path(configuration).expect("the nested rejecting syntax is discarded");
@@ -4615,6 +4620,7 @@ mod tests {
                 .join("tests/fixtures/surface-macros")
                 .join(entry),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         super::machine_test_hooks::reset();
         let compiled = compile_path(configuration("entry_generated_parse_discard.ash"))
@@ -4644,6 +4650,7 @@ mod tests {
                 .join("tests/fixtures/surface-macros")
                 .join(entry),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         for (entry, has_requests, transfer) in [
             ("entry_diverge.ash", false, false),
@@ -4722,6 +4729,7 @@ mod tests {
                 .join("tests/fixtures/surface-macros")
                 .join(entry),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         let assert_presented = |failure: &crate::driver::FileFailure, expected: &str| {
             let diagnostics = compile_file_diagnostics(failure).unwrap();

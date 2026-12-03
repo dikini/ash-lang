@@ -15,6 +15,7 @@ fn fixture(name: &str) -> RunConfiguration {
             .join("docs/design/macros/fixtures/nested")
             .join(name),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }
 }
 
@@ -46,6 +47,7 @@ fn imported_renamed_declarations_coexist_with_expression_syntax() {
         let program = compile_path(RunConfiguration {
             entry: fixtures.join(name),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("the selected declaration syntax should reach ordinary collection");
         assert_eq!(execute(&program).unwrap().value_display(), "42");
@@ -87,6 +89,7 @@ fn generated_expression_syntax_uses_its_owner_after_declaration_introduction() {
     let program = compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the emitted expression syntax retains its definition owner");
     assert_eq!(execute(&program).unwrap().value_display(), "42");

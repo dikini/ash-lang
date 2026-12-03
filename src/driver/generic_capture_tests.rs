@@ -73,6 +73,7 @@ fn ordinary_projected_requirements_survive_both_supported_transforms_and_revalid
     let compiled = compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap();
     let (original, provenance) = compiled.effect_build_input().unwrap();
@@ -132,6 +133,7 @@ fn transformed_generic_coroutines_execute_with_actual_view_support_without_sourc
     let mut compiled = compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap();
     let (original, provenance) = compiled.effect_build_input().unwrap();

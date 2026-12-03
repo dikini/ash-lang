@@ -241,6 +241,7 @@ fn stored_closure_retains_selected_evidence_for_an_imported_opaque_receiver() {
     let configuration = || RunConfiguration {
         entry: entry.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     };
     let compiled = compile_path(configuration()).unwrap();
     let (program, sources) = compiled.effect_build_input().unwrap();

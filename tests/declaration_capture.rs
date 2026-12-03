@@ -16,6 +16,7 @@ fn imported_empty_template_captures_a_complete_declaration() {
     let program = compile_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the imported empty template accepts one complete source declaration");
     assert_eq!(execute(&program).unwrap().value_display(), "42");
@@ -37,6 +38,7 @@ fn captured_declaration_is_forwarded_to_the_module_consumer() {
     let program = compile_path(RunConfiguration {
         entry: fixture.0.join("main.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the captured declaration is collected between its neighbors");
     assert_eq!(execute(&program).unwrap().value_display(), "42");
@@ -78,6 +80,7 @@ fn declaration_capture_cannot_enter_other_syntax_positions_or_fuse_with_neighbor
         let failure = compile_path(RunConfiguration {
             entry: fixture.0.join("entry.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err(position);
         assert!(
@@ -117,6 +120,7 @@ impl Fixture {
         compile_path(RunConfiguration {
             entry: self.0.join("main.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
     }
 }
@@ -171,6 +175,7 @@ fn unused_template_reports_the_unknown_splice_in_human_and_json() {
     let failure = compile_path(RunConfiguration {
         entry: fixture.0.join("main.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("the unused definition contains an unknown splice");
     assert_eq!(failure.reason_code(), "parse.unknown-template-capture");
@@ -229,6 +234,7 @@ fn unknown_splice_inside_template_repetition_keeps_its_cause() {
     let failure = compile_path(RunConfiguration {
         entry: fixture.0.join("main.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("the repetition contains an unknown splice");
     assert_eq!(failure.reason_code(), "parse.unknown-template-capture");
@@ -250,6 +256,7 @@ fn expression_template_and_fixed_outer_quote_report_unknown_splices() {
     let failure = compile_path(RunConfiguration {
         entry: fixture.0.join("main.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("the unused expression template contains an unknown splice");
     assert_eq!(failure.reason_code(), "parse.unknown-template-capture");
@@ -258,6 +265,7 @@ fn expression_template_and_fixed_outer_quote_report_unknown_splices() {
         entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("docs/design/macros/fixtures/escapes/unbound_outer.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("the fixed outer quote contains an unknown outer splice");
     assert_eq!(failure.reason_code(), "parse.unknown-template-capture");
@@ -283,6 +291,7 @@ fn imported_literal_globals_preserve_expansion_origin() {
         let program = compile_path(RunConfiguration {
             entry: fixture.0.join("main.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("the introduced global reaches independent Core validation");
         assert_eq!(execute(&program).unwrap().value_display(), "42");
@@ -306,6 +315,7 @@ fn literal_template_output_is_checked_while_discarded_input_is_not() {
     let configuration = || RunConfiguration {
         entry: fixture.0.join("main.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     };
     let program = compile_path(configuration()).expect("discarded input is not resolved");
     assert_eq!(execute(&program).unwrap().value_display(), "43");
@@ -338,6 +348,7 @@ fn introduced_and_handwritten_duplicate_globals_keep_both_sources() {
         let failure = compile_path(RunConfiguration {
             entry: fixture.0.join("main.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("ordinary duplicate detection rejects the repeated global");
         assert_eq!(failure.reason_code(), "resolve.duplicate-global");
@@ -381,6 +392,7 @@ fn imported_literal_globals_preserve_public_and_private_access() {
         let program = compile_path(RunConfiguration {
             entry: fixture.0.join("main.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("an importer can use the public literal global");
         assert_eq!(execute(&program).unwrap().value_display(), "42");
@@ -393,6 +405,7 @@ fn imported_literal_globals_preserve_public_and_private_access() {
         let failure = compile_path(RunConfiguration {
             entry: fixture.0.join("main.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("an importer cannot access the private literal global");
         assert_eq!(failure.reason_code(), "resolve.unavailable-export");

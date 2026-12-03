@@ -3185,6 +3185,7 @@ mod tests {
             entry: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/indexed/integrated.ash"),
             roots: crate::module::ModuleRoots::empty(),
+            cache_dir: None,
         }
     }
 
@@ -10275,6 +10276,7 @@ mod tests {
                 .join("tests/fixtures/surface-macros/s3-transfer")
                 .join(entry),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("over-depth structured output must not be published")
     }

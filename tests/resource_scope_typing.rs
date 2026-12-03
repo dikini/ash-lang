@@ -49,6 +49,7 @@ fn pure_imported_data_summaries_preserve_erased_execution() {
     let observation = ash::driver::run_path(ash::driver::RunConfiguration {
         entry: tree.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap();
     assert_eq!(observation.value_display(), "42");

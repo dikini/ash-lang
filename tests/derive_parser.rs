@@ -165,6 +165,7 @@ impl Fixture {
         RunConfiguration {
             entry: self.entry(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         }
     }
 }

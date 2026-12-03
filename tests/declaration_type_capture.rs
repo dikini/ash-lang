@@ -15,6 +15,7 @@ fn declaration_fixture(name: &str) -> RunConfiguration {
             .join("docs/design/macros/fixtures/declarations")
             .join(name),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }
 }
 
@@ -25,6 +26,7 @@ fn type_parameter_fixture(case: &str, name: &str) -> RunConfiguration {
             .join(case)
             .join(name),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }
 }
 
@@ -50,6 +52,7 @@ impl Fixture {
         RunConfiguration {
             entry: self.0.join("entry.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         }
     }
 }
@@ -78,6 +81,7 @@ fn introduced_implementation_heads_reach_method_only_and_nested_derive() {
                     .join(directory)
                     .join(name),
                 roots: ModuleRoots::empty(),
+                cache_dir: None,
             };
             let program = compile_path(configuration)
                 .unwrap_or_else(|error| panic!("{directory}/{name} should compile: {error:?}"));

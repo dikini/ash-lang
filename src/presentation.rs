@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    diagnostic::{Diagnostic, compare_source_spans},
+    diagnostic::{Diagnostic, SourceLabel, compare_source_spans},
     lexer::LexReason,
     message::{Catalogue, CatalogueError, Message},
     module::{GraphDiagnostic, LoadGraphError, ModuleSyntaxFailure, io_kind_name},
@@ -14,7 +14,10 @@ use crate::{
         FoundToken, ParseContext, ParseDiagnostic, ParseReason, ResourceFailure,
         SynchronizationBoundary,
     },
-    source::{SourceError, SourceFile, Span},
+    source::{
+        ByteRange, DeclarationProvenance, SourceError, SourceFile, SourceLocation, Span,
+        line_column_in_text,
+    },
 };
 
 /// A missing fact, missing source or unsupported compile-time diagnostic.
@@ -28,13 +31,177 @@ pub enum PresentationError {
     MissingSource,
 }
 
-/// A causal label resolved against an admitted source.
+#[derive(Clone, Copy)]
+enum LabelLocation<'a> {
+    Source {
+        source: &'a SourceFile,
+        span: Span,
+        show_excerpt: bool,
+    },
+    Provenance(&'a DeclarationProvenance),
+}
+
+/// A causal label resolved against an admitted source or compact declaration
+/// provenance coordinates.
 pub struct Label<'a> {
-    source: &'a SourceFile,
-    span: Span,
+    location: LabelLocation<'a>,
     message: Message<'a>,
     relationship: &'static str,
     facts: Vec<Fact<'a>>,
+}
+
+impl<'a> Label<'a> {
+    fn from_source(
+        source: &'a SourceFile,
+        span: Span,
+        message: Message<'a>,
+        relationship: &'static str,
+        facts: Vec<Fact<'a>>,
+    ) -> Self {
+        Self {
+            location: LabelLocation::Source {
+                source,
+                span,
+                show_excerpt: true,
+            },
+            message,
+            relationship,
+            facts,
+        }
+    }
+
+    fn from_provenance(
+        provenance: &'a DeclarationProvenance,
+        message: Message<'a>,
+        relationship: &'static str,
+        facts: Vec<Fact<'a>>,
+    ) -> Self {
+        Self {
+            location: LabelLocation::Provenance(provenance),
+            message,
+            relationship,
+            facts,
+        }
+    }
+
+    fn display_path(&self) -> &str {
+        match self.location {
+            LabelLocation::Source { source, .. } => source.display_path(),
+            LabelLocation::Provenance(provenance) => provenance.display_path(),
+        }
+    }
+
+    fn byte_range(&self) -> ByteRange {
+        match self.location {
+            LabelLocation::Source { span, .. } => span.range(),
+            LabelLocation::Provenance(provenance) => provenance.byte_range(),
+        }
+    }
+
+    fn location(&self) -> SourceLocation {
+        match self.location {
+            LabelLocation::Source { source, span, .. } => {
+                source.location(span).expect("validated diagnostic span")
+            }
+            LabelLocation::Provenance(provenance) => provenance.location(),
+        }
+    }
+}
+
+fn resolve_source_label<'a>(
+    span: Span,
+    sources: &[&'a SourceFile],
+    message: Message<'a>,
+    relationship: &'static str,
+    facts: Vec<Fact<'a>>,
+) -> Result<Label<'a>, PresentationError> {
+    let source = sources
+        .iter()
+        .copied()
+        .find(|source| source.id() == span.source())
+        .ok_or(PresentationError::MissingSource)?;
+    source
+        .location(span)
+        .map_err(|_| PresentationError::MissingSource)?;
+    Ok(Label::from_source(
+        source,
+        span,
+        message,
+        relationship,
+        facts,
+    ))
+}
+
+type ProvenanceFallbacks = [(
+    crate::source::SourceId,
+    crate::core::module_container::DecodedProvenanceSection,
+)];
+
+fn resolve_related_label<'a>(
+    original: &'a SourceLabel,
+    sources: &[&'a SourceFile],
+    provenance_fallbacks: &'a ProvenanceFallbacks,
+    message: Message<'a>,
+    relationship: &'static str,
+    facts: Vec<Fact<'a>>,
+) -> Result<Label<'a>, PresentationError> {
+    resolve_label_with_provenance(
+        original.span(),
+        original.provenance(),
+        sources,
+        provenance_fallbacks,
+        message,
+        relationship,
+        facts,
+    )
+}
+
+fn resolve_label_with_provenance<'a>(
+    span: Span,
+    original: Option<&'a DeclarationProvenance>,
+    sources: &[&'a SourceFile],
+    provenance_fallbacks: &'a ProvenanceFallbacks,
+    message: Message<'a>,
+    relationship: &'static str,
+    facts: Vec<Fact<'a>>,
+) -> Result<Label<'a>, PresentationError> {
+    if let Some(source) = sources
+        .iter()
+        .copied()
+        .find(|source| source.id() == span.source())
+    {
+        source
+            .location(span)
+            .map_err(|_| PresentationError::MissingSource)?;
+        return Ok(Label::from_source(
+            source,
+            span,
+            message,
+            relationship,
+            facts,
+        ));
+    }
+    if let Some(provenance) = original {
+        return Ok(Label::from_provenance(
+            provenance,
+            message,
+            relationship,
+            facts,
+        ));
+    }
+    if let Some(provenance) = provenance_fallbacks
+        .iter()
+        .find(|(source_id, _)| *source_id == span.source())
+        .and_then(|(_, section)| section.find_by_byte_range(span.range()))
+    {
+        return Ok(Label::from_provenance(
+            provenance,
+            message,
+            relationship,
+            facts,
+        ));
+    }
+    Err(PresentationError::MissingSource)
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +257,24 @@ pub struct CompileDiagnostic<'a> {
     facts: Vec<Fact<'a>>,
 }
 
+impl<'a> CompileDiagnostic<'a> {
+    /// Appends a source-optional `related` label backed by compact declaration
+    /// provenance coordinates.
+    pub fn push_related_provenance(
+        &mut self,
+        provenance: &'a DeclarationProvenance,
+        message: Message<'a>,
+        relationship: &'static str,
+    ) {
+        self.related.push(Label::from_provenance(
+            provenance,
+            message,
+            relationship,
+            Vec::new(),
+        ));
+    }
+}
+
 /// Exposes the general checking rule's retained source type spellings.
 ///
 /// # Errors
@@ -133,13 +318,13 @@ fn compile_type_mismatch_diagnostic_inner<'a>(
         reason: "type.mismatch".into(),
         responsibility: "source",
         message: mismatch.message(),
-        primary: Some(Label {
+        primary: Some(Label::from_source(
             source,
             span,
-            message: Message::type_found(found),
-            relationship: "expression",
-            facts: vec![found_fact],
-        }),
+            Message::type_found(found),
+            "expression",
+            vec![found_fact],
+        )),
         related: Vec::new(),
         facts: vec![
             Fact {
@@ -160,7 +345,15 @@ pub fn compile_type_diagnostic<'a>(
     diagnostic: &'a crate::elaborate::TypeDiagnostic,
     sources: &[&'a SourceFile],
 ) -> Result<CompileDiagnostic<'a>, PresentationError> {
-    let mut result = compile_type_diagnostic_inner(diagnostic, sources)?;
+    compile_type_diagnostic_with_provenance(diagnostic, sources, &[])
+}
+
+fn compile_type_diagnostic_with_provenance<'a>(
+    diagnostic: &'a crate::elaborate::TypeDiagnostic,
+    sources: &[&'a SourceFile],
+    provenance_fallbacks: &'a ProvenanceFallbacks,
+) -> Result<CompileDiagnostic<'a>, PresentationError> {
+    let mut result = compile_type_diagnostic_inner(diagnostic, sources, provenance_fallbacks)?;
     append_diagnostic_locations(
         &mut result,
         std::iter::once(&diagnostic.primary)
@@ -178,6 +371,7 @@ pub fn compile_type_diagnostic<'a>(
 fn compile_type_diagnostic_inner<'a>(
     diagnostic: &'a crate::elaborate::TypeDiagnostic,
     sources: &[&'a SourceFile],
+    provenance_fallbacks: &'a ProvenanceFallbacks,
 ) -> Result<CompileDiagnostic<'a>, PresentationError> {
     if let Some(crate::elaborate::TypeSourceMessage {
         message,
@@ -222,41 +416,33 @@ fn compile_type_diagnostic_inner<'a>(
             let (message, relationship) = diagnostic
                 .source_related_message(index)
                 .ok_or(PresentationError::Unsupported)?;
-            let span = original.span();
-            let source = sources
-                .iter()
-                .copied()
-                .find(|source| source.id() == span.source())
-                .ok_or(PresentationError::MissingSource)?;
-            source
-                .location(span)
-                .map_err(|_| PresentationError::MissingSource)?;
-            related.push(Label {
-                source,
-                span,
+            related.push(resolve_related_label(
+                original,
+                sources,
+                provenance_fallbacks,
                 message,
                 relationship,
-                facts: if primary_message.is_some() && index == 0 {
+                if primary_message.is_some() && index == 0 {
                     facts.clone()
                 } else {
                     Vec::new()
                 },
-            });
+            )?);
         }
         return Ok(CompileDiagnostic {
             reason: diagnostic.reason.to_string(),
             responsibility: "source",
-            primary: Some(Label {
+            primary: Some(Label::from_source(
                 source,
                 span,
-                message: primary_message.clone().unwrap_or_else(|| message.clone()),
+                primary_message.clone().unwrap_or_else(|| message.clone()),
                 relationship,
-                facts: if primary_message.is_some() {
+                if primary_message.is_some() {
                     Vec::new()
                 } else {
                     facts.clone()
                 },
-            }),
+            )),
             message,
             related,
             facts,
@@ -293,30 +479,15 @@ fn compile_type_diagnostic_inner<'a>(
         kind: "code",
         value: FactValue::Text(found),
     };
-    let label = |span: Span, message, relationship, facts| {
-        let source = sources
-            .iter()
-            .copied()
-            .find(|source| source.id() == span.source())
-            .ok_or(PresentationError::MissingSource)?;
-        source
-            .location(span)
-            .map_err(|_| PresentationError::MissingSource)?;
-        Ok(Label {
-            source,
-            span,
-            message,
-            relationship,
-            facts,
-        })
-    };
     let mut related = Vec::with_capacity(diagnostic.related.len());
     for (index, original) in diagnostic.related.iter().enumerate() {
         let (message, relationship, expected) = diagnostic
             .comparison_related_message(index, expected)
             .ok_or(PresentationError::Unsupported)?;
-        related.push(label(
-            original.span(),
+        related.push(resolve_related_label(
+            original,
+            sources,
+            provenance_fallbacks,
             message,
             relationship,
             expected.map(|_| expected_fact).into_iter().collect(),
@@ -326,8 +497,9 @@ fn compile_type_diagnostic_inner<'a>(
         reason: diagnostic.reason.to_string(),
         responsibility: "source",
         message,
-        primary: Some(label(
+        primary: Some(resolve_source_label(
             diagnostic.primary.span(),
+            sources,
             primary_message,
             primary_relationship,
             vec![found_fact],
@@ -364,21 +536,13 @@ fn append_diagnostic_locations<'a>(
                             continue;
                         }
                         first = false;
-                        let source = sources
-                            .iter()
-                            .copied()
-                            .find(|source| source.id() == span.source())
-                            .ok_or(PresentationError::MissingSource)?;
-                        source
-                            .location(span)
-                            .map_err(|_| PresentationError::MissingSource)?;
-                        diagnostic.related.push(Label {
-                            source,
+                        diagnostic.related.push(resolve_source_label(
                             span,
-                            message: Message::syntax_rejection_cause(),
-                            relationship: "syntax_cause",
-                            facts: Vec::new(),
-                        });
+                            sources,
+                            Message::syntax_rejection_cause(),
+                            "syntax_cause",
+                            Vec::new(),
+                        )?);
                     }
                     crate::syntax::MacroOriginPart::Frame(frame) => {
                         if !frames
@@ -405,21 +569,13 @@ fn append_diagnostic_locations<'a>(
                 Message::syntax_definition_frame(),
             ),
         ] {
-            let source = sources
-                .iter()
-                .copied()
-                .find(|source| source.id() == span.source())
-                .ok_or(PresentationError::MissingSource)?;
-            source
-                .location(span)
-                .map_err(|_| PresentationError::MissingSource)?;
-            diagnostic.related.push(Label {
-                source,
+            diagnostic.related.push(resolve_source_label(
                 span,
+                sources,
                 message,
                 relationship,
-                facts: Vec::new(),
-            });
+                Vec::new(),
+            )?);
         }
     }
     Ok(())
@@ -433,7 +589,15 @@ pub fn compile_interface_diagnostic<'a>(
     error: &'a crate::interface::InterfaceDiagnostic,
     sources: &[&'a SourceFile],
 ) -> Result<CompileDiagnostic<'a>, PresentationError> {
-    let mut result = compile_interface_diagnostic_inner(error, sources)?;
+    compile_interface_diagnostic_with_provenance(error, sources, &[])
+}
+
+fn compile_interface_diagnostic_with_provenance<'a>(
+    error: &'a crate::interface::InterfaceDiagnostic,
+    sources: &[&'a SourceFile],
+    provenance_fallbacks: &'a ProvenanceFallbacks,
+) -> Result<CompileDiagnostic<'a>, PresentationError> {
+    let mut result = compile_interface_diagnostic_inner(error, sources, provenance_fallbacks)?;
     append_diagnostic_locations(
         &mut result,
         std::iter::once(&error.primary)
@@ -451,6 +615,7 @@ pub fn compile_interface_diagnostic<'a>(
 fn compile_interface_diagnostic_inner<'a>(
     error: &'a crate::interface::InterfaceDiagnostic,
     sources: &[&'a SourceFile],
+    provenance_fallbacks: &'a ProvenanceFallbacks,
 ) -> Result<CompileDiagnostic<'a>, PresentationError> {
     let (message, relationship) = error.message().ok_or(PresentationError::Unsupported)?;
     let comparison = error.determination_comparison();
@@ -503,34 +668,30 @@ fn compile_interface_diagnostic_inner<'a>(
             value: FactValue::Text(cause),
         });
     }
-    let label = |span: Span, message, relationship| {
-        let source = sources
-            .iter()
-            .copied()
-            .find(|source| source.id() == span.source())
-            .ok_or(PresentationError::MissingSource)?;
-        source
-            .location(span)
-            .map_err(|_| PresentationError::MissingSource)?;
-        Ok(Label {
-            source,
-            span,
-            message,
-            relationship,
-            facts: Vec::new(),
-        })
-    };
     let mut related = Vec::with_capacity(error.related.len());
     for (index, original) in error.related.iter().enumerate() {
         let (message, relationship) = error
             .related_message(index)
             .ok_or(PresentationError::Unsupported)?;
-        related.push(label(original.span(), message, relationship)?);
+        related.push(resolve_related_label(
+            original,
+            sources,
+            provenance_fallbacks,
+            message,
+            relationship,
+            Vec::new(),
+        )?);
     }
     Ok(CompileDiagnostic {
         reason: error.reason.to_string(),
         responsibility: "source",
-        primary: Some(label(error.primary.span(), message.clone(), relationship)?),
+        primary: Some(resolve_source_label(
+            error.primary.span(),
+            sources,
+            message.clone(),
+            relationship,
+            Vec::new(),
+        )?),
         message,
         related,
         facts,
@@ -557,29 +718,21 @@ pub fn compile_elaboration_failure<'a>(
             if !is_primary && location == primary_span {
                 continue;
             }
-            let source = sources
-                .iter()
-                .copied()
-                .find(|source| source.id() == location.source())
-                .ok_or(PresentationError::MissingSource)?;
-            source
-                .location(location)
-                .map_err(|_| PresentationError::MissingSource)?;
-            let label = Label {
-                source,
-                span: location,
-                message: if is_primary && primary_span != origin {
+            let label = resolve_source_label(
+                location,
+                sources,
+                if is_primary && primary_span != origin {
                     Message::elaboration_kind_use()
                 } else {
                     context.message()
                 },
-                relationship: if is_primary {
+                if is_primary {
                     "elaboration_site"
                 } else {
                     "kind_failure_origin"
                 },
-                facts: Vec::new(),
-            };
+                Vec::new(),
+            )?;
             if is_primary {
                 primary = Some(label);
             } else {
@@ -643,34 +796,26 @@ pub fn compile_evidence_failure<'a>(
             value: FactValue::Text(cause.name()),
         });
         if origin != span {
-            let origin_source = sources
-                .iter()
-                .copied()
-                .find(|source| source.id() == origin.source())
-                .ok_or(PresentationError::MissingSource)?;
-            origin_source
-                .location(origin)
-                .map_err(|_| PresentationError::MissingSource)?;
             primary_message = Message::evidence_kind_use();
-            related.push(Label {
-                source: origin_source,
-                span: origin,
-                message: cause.message(),
-                relationship: "kind_failure_origin",
-                facts: Vec::new(),
-            });
+            related.push(resolve_source_label(
+                origin,
+                sources,
+                cause.message(),
+                "kind_failure_origin",
+                Vec::new(),
+            )?);
         }
     }
     Ok(CompileDiagnostic {
         reason: error.reason().to_string(),
         responsibility: "compiler",
-        primary: Some(Label {
+        primary: Some(Label::from_source(
             source,
             span,
-            message: primary_message,
+            primary_message,
             relationship,
-            facts: Vec::new(),
-        }),
+            Vec::new(),
+        )),
         message,
         related,
         facts,
@@ -779,13 +924,13 @@ pub fn compile_entry_diagnostic<'a>(
         reason: error.reason().to_string(),
         responsibility: "source",
         message: error.message(),
-        primary: Some(Label {
+        primary: Some(Label::from_source(
             source,
             span,
             message,
             relationship,
-            facts: Vec::new(),
-        }),
+            Vec::new(),
+        )),
         related: Vec::new(),
         facts: Vec::new(),
     })
@@ -799,8 +944,16 @@ pub fn compile_kind_failure<'a>(
     error: &'a crate::kind::KindFailure,
     sources: &[&'a SourceFile],
 ) -> Result<CompileDiagnostic<'a>, PresentationError> {
+    compile_kind_failure_with_provenance(error, sources, &[])
+}
+
+fn compile_kind_failure_with_provenance<'a>(
+    error: &'a crate::kind::KindFailure,
+    sources: &[&'a SourceFile],
+    provenance_fallbacks: &'a ProvenanceFallbacks,
+) -> Result<CompileDiagnostic<'a>, PresentationError> {
     if let crate::kind::KindFailure::Source(error) = error {
-        return compile_kind_diagnostic(error, sources);
+        return compile_kind_diagnostic_with_provenance(error, sources, provenance_fallbacks);
     }
     let (span, message, fact) = if let Some((span, message)) = error.resource_presentation() {
         (
@@ -836,13 +989,13 @@ pub fn compile_kind_failure<'a>(
     Ok(CompileDiagnostic {
         reason: error.reason_code(),
         responsibility: "compiler",
-        primary: Some(Label {
+        primary: Some(Label::from_source(
             source,
             span,
-            message: message.clone(),
-            relationship: "kind_checking_site",
-            facts: Vec::new(),
-        }),
+            message.clone(),
+            "kind_checking_site",
+            Vec::new(),
+        )),
         message,
         related: Vec::new(),
         facts: vec![
@@ -864,24 +1017,15 @@ pub fn compile_kind_diagnostic<'a>(
     error: &'a crate::kind::KindError,
     sources: &[&'a SourceFile],
 ) -> Result<CompileDiagnostic<'a>, PresentationError> {
+    compile_kind_diagnostic_with_provenance(error, sources, &[])
+}
+
+fn compile_kind_diagnostic_with_provenance<'a>(
+    error: &'a crate::kind::KindError,
+    sources: &[&'a SourceFile],
+    provenance_fallbacks: &'a ProvenanceFallbacks,
+) -> Result<CompileDiagnostic<'a>, PresentationError> {
     if let Some((expected, supplied)) = error.argument_counts() {
-        let label = |span: Span, message, relationship| {
-            let source = sources
-                .iter()
-                .copied()
-                .find(|source| source.id() == span.source())
-                .ok_or(PresentationError::MissingSource)?;
-            source
-                .location(span)
-                .map_err(|_| PresentationError::MissingSource)?;
-            Ok(Label {
-                source,
-                span,
-                message,
-                relationship,
-                facts: Vec::new(),
-            })
-        };
         let [declaration] = error.related.as_slice() else {
             return Err(PresentationError::MissingFact);
         };
@@ -889,15 +1033,20 @@ pub fn compile_kind_diagnostic<'a>(
             reason: error.reason.to_string(),
             responsibility: "source",
             message: Message::effect_argument_count(expected, supplied),
-            primary: Some(label(
+            primary: Some(resolve_source_label(
                 error.primary.span(),
+                sources,
                 Message::effect_application(),
                 "effect_application",
+                Vec::new(),
             )?),
-            related: vec![label(
-                declaration.span(),
+            related: vec![resolve_related_label(
+                declaration,
+                sources,
+                provenance_fallbacks,
                 Message::effect_parameters(),
                 "effect_parameters",
+                Vec::new(),
             )?],
             facts: vec![
                 Fact {
@@ -940,48 +1089,34 @@ pub fn compile_kind_diagnostic<'a>(
         kind: "kind",
         value: FactValue::Text(found),
     };
-    let label = |span: Span, message, relationship, fact| {
-        let source = sources
-            .iter()
-            .copied()
-            .find(|source| source.id() == span.source())
-            .ok_or(PresentationError::MissingSource)?;
-        source
-            .location(span)
-            .map_err(|_| PresentationError::MissingSource)?;
-        Ok(Label {
-            source,
-            span,
-            message,
-            relationship,
-            facts: vec![fact],
-        })
-    };
     let mut related = Vec::with_capacity(error.related.len());
     for original in &error.related {
         let (message, relationship, kind) = error
             .related_message()
             .ok_or(PresentationError::MissingFact)?;
-        related.push(label(
-            original.span(),
+        related.push(resolve_related_label(
+            original,
+            sources,
+            provenance_fallbacks,
             message,
             relationship,
-            Fact {
+            vec![Fact {
                 name: "kind",
                 kind: "kind",
                 value: FactValue::Text(kind),
-            },
+            }],
         )?);
     }
     Ok(CompileDiagnostic {
         reason: error.reason.to_string(),
         responsibility: "source",
         message: error.message().ok_or(PresentationError::MissingFact)?,
-        primary: Some(label(
+        primary: Some(resolve_source_label(
             error.primary.span(),
+            sources,
             Message::kind_found(found),
             "kind_mismatch",
-            found_fact,
+            vec![found_fact],
         )?),
         related,
         facts: vec![
@@ -1080,7 +1215,15 @@ pub fn compile_resolve_diagnostic<'a>(
     error: &'a crate::resolve::ResolveError,
     sources: &[&'a SourceFile],
 ) -> Result<CompileDiagnostic<'a>, PresentationError> {
-    let mut result = compile_resolve_diagnostic_inner(error, sources)?;
+    compile_resolve_diagnostic_with_provenance(error, sources, &[])
+}
+
+fn compile_resolve_diagnostic_with_provenance<'a>(
+    error: &'a crate::resolve::ResolveError,
+    sources: &[&'a SourceFile],
+    provenance_fallbacks: &'a ProvenanceFallbacks,
+) -> Result<CompileDiagnostic<'a>, PresentationError> {
+    let mut result = compile_resolve_diagnostic_inner(error, sources, provenance_fallbacks)?;
     append_diagnostic_locations(
         &mut result,
         std::iter::once(&error.primary)
@@ -1098,6 +1241,7 @@ pub fn compile_resolve_diagnostic<'a>(
 fn compile_resolve_diagnostic_inner<'a>(
     error: &'a crate::resolve::ResolveError,
     sources: &[&'a SourceFile],
+    provenance_fallbacks: &'a ProvenanceFallbacks,
 ) -> Result<CompileDiagnostic<'a>, PresentationError> {
     let message = error.message().ok_or(PresentationError::Unsupported)?;
     let subject = error.subject_fact().map(|(name, kind, value)| Fact {
@@ -1122,42 +1266,26 @@ fn compile_resolve_diagnostic_inner<'a>(
     if let Some(context) = error.kind_context() {
         let origin = context.span();
         if origin != span {
-            let source = sources
-                .iter()
-                .copied()
-                .find(|source| source.id() == origin.source())
-                .ok_or(PresentationError::MissingSource)?;
-            source
-                .location(origin)
-                .map_err(|_| PresentationError::MissingSource)?;
-            related.push(Label {
-                source,
-                span: origin,
-                message: context.message(),
-                relationship: "kind_failure_origin",
-                facts: Vec::new(),
-            });
+            related.push(resolve_source_label(
+                origin,
+                sources,
+                context.message(),
+                "kind_failure_origin",
+                Vec::new(),
+            )?);
         }
     }
     for (index, label) in error.related.iter().enumerate() {
         let (message, relationship) = error
             .related_message(index)
             .ok_or(PresentationError::Unsupported)?;
-        let span = label.span();
-        let source = sources
-            .iter()
-            .copied()
-            .find(|source| source.id() == span.source())
-            .ok_or(PresentationError::MissingSource)?;
-        source
-            .location(span)
-            .map_err(|_| PresentationError::MissingSource)?;
-        related.push(Label {
-            source,
-            span,
+        related.push(resolve_related_label(
+            label,
+            sources,
+            provenance_fallbacks,
             message,
             relationship,
-            facts: error
+            error
                 .related_name()
                 .map(|value| Fact {
                     value: FactValue::Text(value),
@@ -1166,7 +1294,7 @@ fn compile_resolve_diagnostic_inner<'a>(
                 })
                 .into_iter()
                 .collect(),
-        });
+        )?);
     }
     Ok(CompileDiagnostic {
         reason: error.reason.to_string(),
@@ -1176,13 +1304,13 @@ fn compile_resolve_diagnostic_inner<'a>(
             "compiler"
         },
         message,
-        primary: Some(Label {
+        primary: Some(Label::from_source(
             source,
             span,
-            message: primary_message,
-            relationship: primary_relationship,
-            facts: subject.into_iter().collect(),
-        }),
+            primary_message,
+            primary_relationship,
+            subject.into_iter().collect(),
+        )),
         related,
         facts,
     })
@@ -1218,13 +1346,13 @@ pub fn compile_lex_diagnostic<'a>(
         reason: diagnostic.reason.to_string(),
         responsibility: "source",
         message: diagnostic.reason.message(),
-        primary: Some(Label {
+        primary: Some(Label::from_source(
             source,
             span,
-            message: diagnostic.reason.message(),
-            relationship: "invalid_token",
-            facts: vec![fact],
-        }),
+            diagnostic.reason.message(),
+            "invalid_token",
+            vec![fact],
+        )),
         related: Vec::new(),
         facts: vec![fact],
     })
@@ -1271,21 +1399,7 @@ pub fn compile_parse_diagnostic<'a>(
         });
     }
     let label = |span: Span, message, relationship, facts| {
-        let source = sources
-            .iter()
-            .copied()
-            .find(|source| source.id() == span.source())
-            .ok_or(PresentationError::MissingSource)?;
-        source
-            .location(span)
-            .map_err(|_| PresentationError::MissingSource)?;
-        Ok(Label {
-            source,
-            span,
-            message,
-            relationship,
-            facts,
-        })
+        resolve_source_label(span, sources, message, relationship, facts)
     };
     let primary = label(
         diagnostic.primary.span(),
@@ -1355,11 +1469,39 @@ pub fn compile_parse_diagnostic<'a>(
 pub fn compile_file_diagnostics(
     failure: &crate::driver::FileFailure,
 ) -> Result<Vec<CompileDiagnostic<'_>>, PresentationError> {
+    let mut sources: Vec<_> = failure.sources().iter().collect();
+    let prebuilt = match failure {
+        crate::driver::FileFailure::Pipeline(context) => context.prebuilt_syntax_sources(),
+        _ => &[],
+    };
+    sources.extend(prebuilt.iter().map(std::sync::Arc::as_ref));
+    let mut diagnostics = compile_file_diagnostics_with_sources(failure, &sources)?;
+    if !prebuilt.is_empty() {
+        for diagnostic in &mut diagnostics {
+            for label in diagnostic.primary.iter_mut().chain(&mut diagnostic.related) {
+                if let LabelLocation::Source {
+                    source,
+                    show_excerpt,
+                    ..
+                } = &mut label.location
+                    && prebuilt.iter().any(|snapshot| snapshot.id() == source.id())
+                {
+                    *show_excerpt = false;
+                }
+            }
+        }
+    }
+    Ok(diagnostics)
+}
+
+fn compile_file_diagnostics_with_sources<'a>(
+    failure: &'a crate::driver::FileFailure,
+    sources: &[&'a SourceFile],
+) -> Result<Vec<CompileDiagnostic<'a>>, PresentationError> {
     use crate::{
         driver::{FileFailure, PipelineFailure},
         elaborate::TypeError,
     };
-    let sources: Vec<_> = failure.sources().iter().collect();
     let diagnostic = match failure {
         FileFailure::Graph(context) => return compile_graph_diagnostics(context),
         FileFailure::Read { path, kind } => compile_input_diagnostic(path, Some(*kind)),
@@ -1372,17 +1514,17 @@ pub fn compile_file_diagnostics(
         ),
         FileFailure::Pipeline(context) => match context.failure() {
             PipelineFailure::SyntaxExpansion(error) => {
-                compile_syntax_expansion_failure(error, &sources)?
+                compile_syntax_expansion_failure(error, sources)?
             }
             PipelineFailure::SyntaxRuntime(error) => {
-                compile_syntax_runtime_failure(error, &sources)?
+                compile_syntax_runtime_failure(error, sources, context.provenance_fallbacks())?
             }
             PipelineFailure::SyntaxParse(error) => {
                 let mut diagnostics = compile_syntax_diagnostics(
                     &[],
                     &error.diagnostics,
                     error.resource,
-                    &sources,
+                    sources,
                     None,
                 )?;
                 for diagnostic in &mut diagnostics {
@@ -1398,21 +1540,8 @@ pub fn compile_file_diagnostics(
                             Message::syntax_definition_frame(),
                         ),
                     ] {
-                        let source = sources
-                            .iter()
-                            .copied()
-                            .find(|source| source.id() == span.source())
-                            .ok_or(PresentationError::MissingSource)?;
-                        source
-                            .location(span)
-                            .map_err(|_| PresentationError::MissingSource)?;
-                        let label = Label {
-                            source,
-                            span,
-                            message,
-                            relationship,
-                            facts: Vec::new(),
-                        };
+                        let label =
+                            resolve_source_label(span, sources, message, relationship, Vec::new())?;
                         if diagnostic.primary.is_none() && relationship == "syntax_invocation" {
                             diagnostic.primary = Some(label);
                         } else {
@@ -1421,29 +1550,43 @@ pub fn compile_file_diagnostics(
                     }
                 }
                 if let Some(diagnostic) = diagnostics.first_mut() {
-                    add_syntax_teardown(diagnostic, error.teardown(), error.invocation, &sources)?;
+                    add_syntax_teardown(diagnostic, error.teardown(), error.invocation, sources)?;
                 }
                 return Ok(diagnostics);
             }
-            PipelineFailure::Resolution(error) => compile_resolve_diagnostic(error, &sources)?,
-            PipelineFailure::Kind(error) => compile_kind_failure(error, &sources)?,
+            PipelineFailure::Resolution(error) => compile_resolve_diagnostic_with_provenance(
+                error,
+                sources,
+                context.provenance_fallbacks(),
+            )?,
+            PipelineFailure::Kind(error) => compile_kind_failure_with_provenance(
+                error,
+                sources,
+                context.provenance_fallbacks(),
+            )?,
             PipelineFailure::Typing(TypeError::Source(error)) => {
-                compile_type_diagnostic(error, &sources)?
+                compile_type_diagnostic_with_provenance(
+                    error,
+                    sources,
+                    context.provenance_fallbacks(),
+                )?
             }
             PipelineFailure::Typing(TypeError::Interface(error)) => {
-                compile_interface_diagnostic(error, &sources)?
+                compile_interface_diagnostic_with_provenance(
+                    error,
+                    sources,
+                    context.provenance_fallbacks(),
+                )?
             }
             PipelineFailure::Typing(TypeError::Mismatch(error)) => {
-                compile_type_mismatch_diagnostic(error, &sources)?
+                compile_type_mismatch_diagnostic(error, sources)?
             }
             PipelineFailure::Typing(TypeError::Internal(error)) => {
-                compile_elaboration_failure(error, &sources)?
+                compile_elaboration_failure(error, sources)?
             }
-            PipelineFailure::Entry(error) => compile_entry_diagnostic(error, &sources)?,
-            PipelineFailure::EvidenceValidation(error) => {
-                compile_evidence_failure(error, &sources)?
-            }
-            PipelineFailure::Validation(error) => compile_core_validation_failure(error, &sources)?,
+            PipelineFailure::Entry(error) => compile_entry_diagnostic(error, sources)?,
+            PipelineFailure::EvidenceValidation(error) => compile_evidence_failure(error, sources)?,
+            PipelineFailure::Validation(error) => compile_core_validation_failure(error, sources)?,
             PipelineFailure::Runtime(_) => return Err(PresentationError::Unsupported),
             PipelineFailure::SourceModel(error) => compile_source_model_error(
                 error,
@@ -1457,7 +1600,7 @@ pub fn compile_file_diagnostics(
                     &error.lexical,
                     &error.parser,
                     error.resource,
-                    &sources,
+                    sources,
                     None,
                 );
             }
@@ -1475,21 +1618,13 @@ fn add_syntax_teardown<'a>(
     let Some(teardown) = teardown else {
         return Ok(());
     };
-    let source = sources
-        .iter()
-        .copied()
-        .find(|source| source.id() == invocation.source())
-        .ok_or(PresentationError::MissingSource)?;
-    source
-        .location(invocation)
-        .map_err(|_| PresentationError::MissingSource)?;
-    diagnostic.related.push(Label {
-        source,
-        span: invocation,
-        message: Message::syntax_teardown_failed(teardown.cause.reason_code()),
-        relationship: "syntax_teardown",
-        facts: Vec::new(),
-    });
+    diagnostic.related.push(resolve_source_label(
+        invocation,
+        sources,
+        Message::syntax_teardown_failed(teardown.cause.reason_code()),
+        "syntax_teardown",
+        Vec::new(),
+    )?);
     for (name, kind, value) in [
         ("teardown_cause", "reason", teardown.cause.reason_code()),
         ("teardown_phase", "runtime-phase", teardown.phase.label()),
@@ -1526,21 +1661,7 @@ fn compile_syntax_expansion_failure<'a>(
     sources: &[&'a SourceFile],
 ) -> Result<CompileDiagnostic<'a>, PresentationError> {
     let label = |span: Span, relationship, message| {
-        let source = sources
-            .iter()
-            .copied()
-            .find(|source| source.id() == span.source())
-            .ok_or(PresentationError::MissingSource)?;
-        source
-            .location(span)
-            .map_err(|_| PresentationError::MissingSource)?;
-        Ok(Label {
-            source,
-            span,
-            message,
-            relationship,
-            facts: Vec::new(),
-        })
+        resolve_source_label(span, sources, message, relationship, Vec::new())
     };
     let primary = label(
         failure.primary_span(),
@@ -1587,23 +1708,18 @@ fn compile_syntax_expansion_failure<'a>(
 fn compile_syntax_runtime_failure<'a>(
     failure: &'a crate::driver::SyntaxRuntimeFailure,
     sources: &[&'a SourceFile],
+    provenance_fallbacks: &'a ProvenanceFallbacks,
 ) -> Result<CompileDiagnostic<'a>, PresentationError> {
     let label = |span: Span, relationship, message| {
-        let source = sources
-            .iter()
-            .copied()
-            .find(|source| source.id() == span.source())
-            .ok_or(PresentationError::MissingSource)?;
-        source
-            .location(span)
-            .map_err(|_| PresentationError::MissingSource)?;
-        Ok(Label {
-            source,
+        resolve_label_with_provenance(
             span,
+            None,
+            sources,
+            provenance_fallbacks,
             message,
             relationship,
-            facts: Vec::new(),
-        })
+            Vec::new(),
+        )
     };
     let cause = failure.cause().reason_code();
     let mut diagnostic = CompileDiagnostic {
@@ -2004,6 +2120,14 @@ fn import_label<'a>(
     context: &'a GraphDiagnostic,
     relationship: &'static str,
 ) -> Result<Option<Label<'a>>, PresentationError> {
+    if let Some(provenance) = context.import_provenance() {
+        return Ok(Some(Label::from_provenance(
+            provenance,
+            Message::import_target(),
+            relationship,
+            Vec::new(),
+        )));
+    }
     context
         .failure()
         .import_span()
@@ -2015,13 +2139,13 @@ fn import_label<'a>(
             source
                 .location(span)
                 .map_err(|_| PresentationError::MissingSource)?;
-            Ok(Label {
+            Ok(Label::from_source(
                 source,
                 span,
-                message: Message::import_target(),
+                Message::import_target(),
                 relationship,
-                facts: Vec::new(),
-            })
+                Vec::new(),
+            ))
         })
         .transpose()
 }
@@ -2181,54 +2305,121 @@ pub fn write_human(
         .chain(&diagnostic.related)
         .zip(label_messages)
     {
-        // Sources and spans were checked by the adapter above.
-        let location = label
-            .source
-            .location(label.span)
-            .expect("validated diagnostic span");
+        let location = label.location();
         let line = location.start().line();
         let column = location.start().column();
-        writeln!(
-            writer,
-            "  --> {}:{line}:{column}",
-            label.source.display_path()
-        )?;
-        let mut last_line = location.end().line();
-        if last_line > line && location.end().column() == 1 {
-            last_line -= 1; // The span excludes the beginning of this line.
-        }
-        for (offset, excerpt) in label
-            .source
-            .text()
-            .split('\n')
-            .skip((line - 1) as usize)
-            .take((last_line - line + 1) as usize)
-            .enumerate()
-        {
-            let excerpt = excerpt.strip_suffix('\r').unwrap_or(excerpt);
-            let prefix: String = excerpt
-                .chars()
-                .take(if offset == 0 {
-                    (column - 1) as usize
+        writeln!(writer, "  --> {}:{line}:{column}", label.display_path())?;
+        match label.location {
+            LabelLocation::Source {
+                source,
+                show_excerpt: true,
+                ..
+            } => {
+                write_human_excerpt(writer, source.text(), location, &message)?;
+            }
+            LabelLocation::Source {
+                show_excerpt: false,
+                ..
+            } => writeln!(writer, "   | {message}")?,
+            LabelLocation::Provenance(provenance) => {
+                if let Some(text) = lazy_load_source_text(provenance) {
+                    write_human_excerpt(writer, &text, location, &message)?;
                 } else {
-                    0
-                })
-                .collect();
-            let indent = unicode_width::UnicodeWidthStr::width(expand_tabs(&prefix).as_str());
-            let excerpt = expand_tabs(excerpt);
-            let displayed_line = line as usize + offset;
-            let gutter = displayed_line.to_string().len();
-            writeln!(writer, "{displayed_line} | {excerpt}")?;
-            writeln!(
-                writer,
-                "{} | {}^ {}",
-                " ".repeat(gutter),
-                " ".repeat(indent),
-                message
-            )?;
+                    writeln!(writer, "   | {message}")?;
+                }
+            }
         }
     }
     writeln!(writer, "reason: {}", diagnostic.reason)?;
+    Ok(())
+}
+
+const MAX_LAZY_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+
+fn lazy_load_source_text(provenance: &DeclarationProvenance) -> Option<String> {
+    use std::io::Read;
+
+    let path = provenance.canonical_module().canonical_path()?;
+    let range = provenance.byte_range();
+    if !path.is_absolute() || usize::try_from(range.end()).ok()? > MAX_LAZY_SOURCE_BYTES {
+        return None;
+    }
+    let max_bytes = MAX_LAZY_SOURCE_BYTES as u64;
+    let link_meta = std::fs::symlink_metadata(path).ok()?;
+    if !link_meta.file_type().is_file() || link_meta.len() > max_bytes {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let open_meta = file.metadata().ok()?;
+    if !open_meta.file_type().is_file() || open_meta.len() > max_bytes {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if open_meta.dev() != link_meta.dev() || open_meta.ino() != link_meta.ino() {
+            return None;
+        }
+    }
+    let reserve_len = usize::try_from(open_meta.len())
+        .ok()?
+        .min(MAX_LAZY_SOURCE_BYTES);
+    let mut bytes = Vec::new();
+    bytes.try_reserve(reserve_len).ok()?;
+    file.take(max_bytes + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > MAX_LAZY_SOURCE_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    let expected = provenance.location();
+    let start = line_column_in_text(&text, range.start())?;
+    let end = line_column_in_text(&text, range.end())?;
+    if start != expected.start() || end != expected.end() {
+        return None;
+    }
+    Some(text)
+}
+
+fn write_human_excerpt(
+    writer: &mut impl Write,
+    text: &str,
+    location: SourceLocation,
+    message: &str,
+) -> io::Result<()> {
+    let line = location.start().line();
+    let column = location.start().column();
+    let mut last_line = location.end().line();
+    if last_line > line && location.end().column() == 1 {
+        last_line -= 1; // The span excludes the beginning of this line.
+    }
+    for (offset, excerpt) in text
+        .split('\n')
+        .skip((line - 1) as usize)
+        .take((last_line - line + 1) as usize)
+        .enumerate()
+    {
+        let excerpt = excerpt.strip_suffix('\r').unwrap_or(excerpt);
+        let prefix: String = excerpt
+            .chars()
+            .take(if offset == 0 {
+                (column - 1) as usize
+            } else {
+                0
+            })
+            .collect();
+        let indent = unicode_width::UnicodeWidthStr::width(expand_tabs(&prefix).as_str());
+        let excerpt = expand_tabs(excerpt);
+        let displayed_line = line as usize + offset;
+        let gutter = displayed_line.to_string().len();
+        writeln!(writer, "{displayed_line} | {excerpt}")?;
+        writeln!(
+            writer,
+            "{} | {}^ {}",
+            " ".repeat(gutter),
+            " ".repeat(indent),
+            message
+        )?;
+    }
     Ok(())
 }
 
@@ -2265,14 +2456,11 @@ pub fn write_short(
         .transpose()?;
     let writer = &mut crate::render::DiagnosticWriter(writer);
     if let Some(label) = &diagnostic.primary {
-        let location = label
-            .source
-            .location(label.span)
-            .expect("validated diagnostic span");
+        let location = label.location();
         write!(
             writer,
             "{}:{}:{}: ",
-            label.source.display_path(),
+            label.display_path(),
             location.start().line(),
             location.start().column()
         )?;
@@ -2337,13 +2525,16 @@ pub fn write_json(
         .iter()
         .map(|label| ("primary", label))
         .chain(diagnostic.related.iter().map(|label| ("related", label)))
-        .map(|(role, label)| JsonLabel {
-            role,
-            relationship: label.relationship,
-            path: label.source.display_path(),
-            byte_start: label.span.range().start(),
-            byte_end: label.span.range().end(),
-            facts: facts(&label.facts),
+        .map(|(role, label)| {
+            let range = label.byte_range();
+            JsonLabel {
+                role,
+                relationship: label.relationship,
+                path: label.display_path(),
+                byte_start: range.start(),
+                byte_end: range.end(),
+                facts: facts(&label.facts),
+            }
         })
         .collect();
     let data = JsonDiagnostic {
@@ -2390,7 +2581,15 @@ pub fn write_compile_diagnostic(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{diagnostic::SourceLabel, elaborate::TypeReason, source::ByteRange};
+    use crate::{
+        diagnostic::SourceLabel,
+        elaborate::TypeReason,
+        message::Locale,
+        module::CanonicalModuleId,
+        resolve::{ResolveError, ResolveReason},
+        source::{ByteRange, DeclarationProvenance},
+    };
+    use std::path::PathBuf;
 
     #[test]
     fn changing_presentation_messages_cannot_change_json_facts() {
@@ -2417,5 +2616,391 @@ mod tests {
         let mut after = Vec::new();
         write_json(&mut after, &view).unwrap();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn source_absent_related_label_preserves_json_short_and_renders_human_coordinates() {
+        let entry = SourceFile::new("entry.ash", "main () = dep_fn(1)\n").unwrap();
+        let dep_text = "pub dep_fn : Bool -> Int\ndep_fn x = 0\n";
+        let dep = SourceFile::new("@builtin.integer", dep_text).unwrap();
+        let entry_span = entry.span(ByteRange::new(17, 18).unwrap()).unwrap();
+        let dep_span = dep.span(ByteRange::new(13, 17).unwrap()).unwrap();
+        let canonical = CanonicalModuleId::builtin("@builtin.integer");
+        let provenance = DeclarationProvenance::from_source(&canonical, &dep, dep_span).unwrap();
+
+        // Without provenance, omitting dep still fails with MissingSource.
+        let mut without_prov = Diagnostic::new(
+            TypeReason::BindingInitializer,
+            SourceLabel::new(entry_span, "ignored"),
+        );
+        without_prov
+            .related
+            .push(SourceLabel::new(dep_span, "ignored"));
+        without_prov.expected = Some("Bool".into());
+        without_prov.found = Some("Int".into());
+        let without_prov_diag = without_prov.into();
+        assert!(matches!(
+            compile_type_diagnostic(&without_prov_diag, &[&entry]),
+            Err(PresentationError::MissingSource)
+        ));
+
+        // With provenance, loaded-source and source-absent diagnostics match in JSON and short.
+        let mut with_prov = Diagnostic::new(
+            TypeReason::BindingInitializer,
+            SourceLabel::new(entry_span, "ignored"),
+        );
+        with_prov
+            .related
+            .push(SourceLabel::new(dep_span, "ignored").with_provenance(provenance));
+        with_prov.expected = Some("Bool".into());
+        with_prov.found = Some("Int".into());
+        let with_prov_diag = with_prov.into();
+
+        let loaded = compile_type_diagnostic(&with_prov_diag, &[&entry, &dep]).unwrap();
+        let absent = compile_type_diagnostic(&with_prov_diag, &[&entry]).unwrap();
+
+        let mut loaded_json = Vec::new();
+        let mut absent_json = Vec::new();
+        write_json(&mut loaded_json, &loaded).unwrap();
+        write_json(&mut absent_json, &absent).unwrap();
+        assert_eq!(loaded_json, absent_json);
+
+        let parsed: serde_json::Value = serde_json::from_slice(&absent_json).unwrap();
+        assert_eq!(parsed["labels"][1]["role"], "related");
+        assert_eq!(parsed["labels"][1]["relationship"], "binding_annotation");
+        assert_eq!(parsed["labels"][1]["path"], "@builtin.integer");
+        assert_eq!(parsed["labels"][1]["byte_start"], 13);
+        assert_eq!(parsed["labels"][1]["byte_end"], 17);
+        assert_eq!(
+            parsed["labels"][1]["facts"],
+            serde_json::json!([{"name": "expected", "kind": "code", "value": "Bool"}])
+        );
+
+        for locale in [Locale::English, Locale::Bulgarian] {
+            let catalogue = Catalogue::new(locale).unwrap();
+            let mut loaded_short = Vec::new();
+            let mut absent_short = Vec::new();
+            write_short(&mut loaded_short, &loaded, &catalogue).unwrap();
+            write_short(&mut absent_short, &absent, &catalogue).unwrap();
+            assert_eq!(loaded_short, absent_short);
+
+            let mut absent_human = Vec::new();
+            write_human(&mut absent_human, &absent, &catalogue).unwrap();
+            let rendered = String::from_utf8(absent_human).unwrap();
+            let expected_related_msg = catalogue
+                .format(&Message::binding_annotation("Bool"))
+                .unwrap();
+            assert!(
+                rendered.contains(&format!(
+                    "  --> @builtin.integer:1:14\n   | {expected_related_msg}\n"
+                )),
+                "unexpected human rendering:\n{rendered}"
+            );
+            assert!(
+                !rendered.contains("pub dep_fn : Bool -> Int"),
+                "source-absent builtin label must not print a source gutter excerpt:\n{rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_absent_related_labels_work_in_resolve_and_direct_push() {
+        let entry = SourceFile::new("entry.ash", "type T = Dep.Eff<Int>\n").unwrap();
+        let dep = SourceFile::new("@ash.prelude", "pub effect Eff<A, B> {}\n").unwrap();
+        let entry_span = entry.span(ByteRange::new(9, 21).unwrap()).unwrap();
+        let dep_span = dep.span(ByteRange::new(14, 20).unwrap()).unwrap();
+        let provenance =
+            DeclarationProvenance::from_source(&CanonicalModuleId::Prelude, &dep, dep_span)
+                .unwrap();
+
+        // Resolve diagnostic with source-absent related label.
+        let mut resolve_diag = Diagnostic::new(
+            ResolveReason::DuplicateType,
+            SourceLabel::new(entry_span, "ignored"),
+        );
+        resolve_diag.found = Some("Eff".into());
+        resolve_diag
+            .related
+            .push(SourceLabel::new(dep_span, "ignored").with_provenance(provenance.clone()));
+        let resolve_error = ResolveError::from(resolve_diag);
+        let resolve_loaded = compile_resolve_diagnostic(&resolve_error, &[&entry, &dep]).unwrap();
+        let resolve_absent = compile_resolve_diagnostic(&resolve_error, &[&entry]).unwrap();
+        let mut loaded_json = Vec::new();
+        let mut absent_json = Vec::new();
+        write_json(&mut loaded_json, &resolve_loaded).unwrap();
+        write_json(&mut absent_json, &resolve_absent).unwrap();
+        assert_eq!(loaded_json, absent_json);
+
+        let catalogue = Catalogue::new(Locale::English).unwrap();
+        let mut loaded_short = Vec::new();
+        let mut absent_short = Vec::new();
+        write_short(&mut loaded_short, &resolve_loaded, &catalogue).unwrap();
+        write_short(&mut absent_short, &resolve_absent, &catalogue).unwrap();
+        assert_eq!(loaded_short, absent_short);
+
+        // Direct push_related_provenance helper on CompileDiagnostic.
+        let mut direct = compile_usage_diagnostic();
+        direct.push_related_provenance(
+            &provenance,
+            Message::effect_parameters(),
+            "effect_parameters",
+        );
+        let mut direct_human = Vec::new();
+        write_human(&mut direct_human, &direct, &catalogue).unwrap();
+        let direct_text = String::from_utf8(direct_human).unwrap();
+        assert!(direct_text.contains("  --> @ash.prelude:1:15\n   | "));
+    }
+
+    #[test]
+    fn write_human_lazy_disk_fallback_and_safe_degradation_on_disk_changes() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static IDS: AtomicU64 = AtomicU64::new(0);
+        let dir = loop {
+            let id = IDS.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "ash-presentation-lazy-disk-{}-{id}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => break path,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("temp dir creation failed: {error}"),
+            }
+        };
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+
+        let dep_path = dir.join("dep.ash");
+        let dep_text = "pub first : Int -> Int\npub second : Bool -> Int\n";
+        std::fs::write(&dep_path, dep_text).unwrap();
+        let canonical_dep = std::fs::canonicalize(&dep_path).unwrap();
+        let display_dep = canonical_dep.to_string_lossy().into_owned();
+
+        let entry = SourceFile::new("entry.ash", "main () = second(1)\n").unwrap();
+        let dep = SourceFile::new(display_dep.clone(), dep_text).unwrap();
+        let entry_span = entry.span(ByteRange::new(17, 18).unwrap()).unwrap();
+        let bool_offset = u32::try_from(dep_text.find("Bool").unwrap()).unwrap();
+        let dep_span = dep
+            .span(ByteRange::new(bool_offset, bool_offset + 4).unwrap())
+            .unwrap();
+        let canonical = CanonicalModuleId::CanonicalPath(canonical_dep);
+        let provenance = DeclarationProvenance::from_source(&canonical, &dep, dep_span).unwrap();
+
+        let mut diag = Diagnostic::new(
+            TypeReason::BindingInitializer,
+            SourceLabel::new(entry_span, "ignored"),
+        );
+        diag.related
+            .push(SourceLabel::new(dep_span, "ignored").with_provenance(provenance));
+        diag.expected = Some("Bool".into());
+        diag.found = Some("Int".into());
+        let diag = diag.into();
+
+        let loaded = compile_type_diagnostic(&diag, &[&entry, &dep]).unwrap();
+        let absent = compile_type_diagnostic(&diag, &[&entry]).unwrap();
+        let catalogue = Catalogue::new(Locale::English).unwrap();
+
+        let mut loaded_human = Vec::new();
+        write_human(&mut loaded_human, &loaded, &catalogue).unwrap();
+        let mut loaded_json = Vec::new();
+        write_json(&mut loaded_json, &loaded).unwrap();
+        let mut loaded_short = Vec::new();
+        write_short(&mut loaded_short, &loaded, &catalogue).unwrap();
+
+        // 1. File present and matching on disk: lazy disk read matches loaded-source human output byte-for-byte.
+        let mut lazy_human = Vec::new();
+        write_human(&mut lazy_human, &absent, &catalogue).unwrap();
+        assert_eq!(lazy_human, loaded_human);
+
+        let expected_related_msg = catalogue
+            .format(&Message::binding_annotation("Bool"))
+            .unwrap();
+        let expected_coordinate_only =
+            format!("  --> {display_dep}:2:14\n   | {expected_related_msg}\n");
+
+        // 2. File modified so lines shift before the span: degrades cleanly to coordinate-only.
+        std::fs::write(
+            &dep_path,
+            "a\nb\nc\npub first : Int -> Int\npub second : Bool -> Int\n",
+        )
+        .unwrap();
+        let mut shifted_human = Vec::new();
+        write_human(&mut shifted_human, &absent, &catalogue).unwrap();
+        let shifted_text = String::from_utf8(shifted_human).unwrap();
+        assert!(
+            shifted_text.contains(&expected_coordinate_only),
+            "expected coordinate-only fallback on modified file:\n{shifted_text}"
+        );
+
+        // 3. File truncated shorter than byte_range.end(): degrades cleanly to coordinate-only.
+        std::fs::write(&dep_path, "short").unwrap();
+        let mut short_file_human = Vec::new();
+        write_human(&mut short_file_human, &absent, &catalogue).unwrap();
+        let short_file_text = String::from_utf8(short_file_human).unwrap();
+        assert!(
+            short_file_text.contains(&expected_coordinate_only),
+            "expected coordinate-only fallback on truncated file:\n{short_file_text}"
+        );
+
+        // 4. File deleted from disk: degrades cleanly to coordinate-only.
+        std::fs::remove_file(&dep_path).unwrap();
+        let mut deleted_human = Vec::new();
+        write_human(&mut deleted_human, &absent, &catalogue).unwrap();
+        let deleted_text = String::from_utf8(deleted_human).unwrap();
+        assert!(
+            deleted_text.contains(&expected_coordinate_only),
+            "expected coordinate-only fallback on missing file:\n{deleted_text}"
+        );
+
+        // JSON and short remain byte-identical even after disk file deletion.
+        let mut absent_json = Vec::new();
+        write_json(&mut absent_json, &absent).unwrap();
+        assert_eq!(absent_json, loaded_json);
+        let mut absent_short = Vec::new();
+        write_short(&mut absent_short, &absent, &catalogue).unwrap();
+        assert_eq!(absent_short, loaded_short);
+    }
+
+    #[test]
+    fn lazy_load_source_text_rejects_oversized_invalid_utf8_directory_symlink_and_relative_paths() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static IDS: AtomicU64 = AtomicU64::new(0);
+        let dir = loop {
+            let id = IDS.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "ash-presentation-lazy-neg-{}-{id}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => break path,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("temp dir creation failed: {error}"),
+            }
+        };
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let canonical_dir = std::fs::canonicalize(&dir).unwrap();
+        let catalogue = Catalogue::new(Locale::English).unwrap();
+
+        let render_coordinate_only_check = |provenance: &DeclarationProvenance| {
+            assert!(
+                lazy_load_source_text(provenance).is_none(),
+                "lazy_load_source_text should refuse {}",
+                provenance.display_path()
+            );
+            let mut diag = compile_usage_diagnostic();
+            diag.push_related_provenance(
+                provenance,
+                Message::binding_annotation("Bool"),
+                "binding_annotation",
+            );
+            let mut out = Vec::new();
+            write_human(&mut out, &diag, &catalogue).unwrap();
+            let rendered = String::from_utf8(out).unwrap();
+            let expected_msg = catalogue
+                .format(&Message::binding_annotation("Bool"))
+                .unwrap();
+            assert!(
+                rendered.contains(&format!(
+                    "  --> {}:{}:{}\n   | {expected_msg}\n",
+                    provenance.display_path(),
+                    provenance.start_line(),
+                    provenance.start_column(),
+                )),
+                "expected coordinate-only fallback:\n{rendered}"
+            );
+        };
+
+        // 1. File exceeding MAX_LAZY_SOURCE_BYTES.
+        let big_path = canonical_dir.join("oversized.ash");
+        let big_file = std::fs::File::create(&big_path).unwrap();
+        big_file
+            .set_len((MAX_LAZY_SOURCE_BYTES as u64) + 1)
+            .unwrap();
+        drop(big_file);
+        let big_prov = DeclarationProvenance::new(
+            CanonicalModuleId::CanonicalPath(big_path.clone()),
+            big_path.to_string_lossy(),
+            1,
+            1,
+            1,
+            5,
+            ByteRange::new(0, 4).unwrap(),
+        )
+        .unwrap();
+        render_coordinate_only_check(&big_prov);
+
+        // 2. Invalid UTF-8 bytes on disk.
+        let invalid_utf8_path = canonical_dir.join("invalid_utf8.ash");
+        std::fs::write(&invalid_utf8_path, b"pub \xff\xfe : Bool\n").unwrap();
+        let invalid_utf8_prov = DeclarationProvenance::new(
+            CanonicalModuleId::CanonicalPath(invalid_utf8_path.clone()),
+            invalid_utf8_path.to_string_lossy(),
+            1,
+            1,
+            1,
+            4,
+            ByteRange::new(0, 3).unwrap(),
+        )
+        .unwrap();
+        render_coordinate_only_check(&invalid_utf8_prov);
+
+        // 3. Directory at path.
+        let dir_prov = DeclarationProvenance::new(
+            CanonicalModuleId::CanonicalPath(canonical_dir.clone()),
+            canonical_dir.to_string_lossy(),
+            1,
+            1,
+            1,
+            4,
+            ByteRange::new(0, 3).unwrap(),
+        )
+        .unwrap();
+        render_coordinate_only_check(&dir_prov);
+
+        // 4. Symlink at path pointing to a valid matching file.
+        #[cfg(unix)]
+        {
+            let target_path = canonical_dir.join("real.ash");
+            std::fs::write(&target_path, "pub x : Bool\n").unwrap();
+            let link_path = canonical_dir.join("link.ash");
+            std::os::unix::fs::symlink(&target_path, &link_path).unwrap();
+            let link_prov = DeclarationProvenance::new(
+                CanonicalModuleId::CanonicalPath(link_path.clone()),
+                link_path.to_string_lossy(),
+                1,
+                9,
+                1,
+                13,
+                ByteRange::new(8, 12).unwrap(),
+            )
+            .unwrap();
+            render_coordinate_only_check(&link_prov);
+        }
+
+        // 5. Relative CanonicalPath (even when the relative file exists on disk).
+        let rel_prov = DeclarationProvenance::new(
+            CanonicalModuleId::CanonicalPath(PathBuf::from("Cargo.toml")),
+            "Cargo.toml",
+            1,
+            1,
+            1,
+            5,
+            ByteRange::new(0, 4).unwrap(),
+        )
+        .unwrap();
+        render_coordinate_only_check(&rel_prov);
     }
 }

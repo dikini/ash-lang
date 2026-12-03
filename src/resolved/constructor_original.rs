@@ -48,6 +48,15 @@ impl ConstructorOriginal {
         Ok(Self(Arc::clone(registry)))
     }
 
+    /// Reconstructs a constructor-original reference from a verified container's
+    /// decoded defining registry.
+    pub(crate) fn from_container_registry(
+        registry: &Arc<ResolvedRegistry>,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, ResolvedBuildFailure> {
+        Self::from_checked(registry, work)
+    }
+
     /// Forward the original reference without replacing its defining registry.
     pub(crate) fn retain(&self, work: &mut TypeWorkBudget) -> Result<Self, ResolvedBuildFailure> {
         Self::from_checked(&self.0, work)

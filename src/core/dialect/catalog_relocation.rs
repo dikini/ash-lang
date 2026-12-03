@@ -1,6 +1,9 @@
 //! Structural assembly of completed, compiler-owned module evidence.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use super::{
     BuildError, IterativeArgumentBuffer, MethodEvidenceAdapter, MethodEvidenceAdapterEdge,
@@ -756,4 +759,567 @@ pub(crate) fn compose_completed_catalogs(
     result.set_lexical_owners(lexical_owners);
     result.retain_defining_catalogs(defining);
     Ok((result, offsets))
+}
+
+/// Compacts one module's [`MethodEvidenceCatalog`] and live
+/// [`MethodEvidenceAnchor`]s to retain only entries reachable from
+/// `runtime_safe` bindings and anchors (removing dead `!runtime_safe`
+/// compiler-host metadata before [`compose_completed_catalogs`]).
+pub(crate) fn compact_catalog_and_anchors_for_runtime(
+    module: ModuleId,
+    catalog: &MethodEvidenceCatalog,
+    live_anchors: &[&MethodEvidenceAnchor],
+    live_local_binders: &HashSet<BinderId>,
+    work: &mut TypeWorkBudget,
+) -> Result<(Arc<MethodEvidenceCatalog>, Vec<MethodEvidenceAnchor>), BuildError> {
+    work.charge(
+        catalog
+            .lookup_work()
+            .and_then(|base| base.checked_add(live_anchors.len()))
+            .ok_or_else(resource)?,
+    )
+    .map_err(|()| resource())?;
+
+    let mut keep_expectation = Vec::new();
+    keep_expectation
+        .try_reserve_exact(catalog.expectations.len())
+        .map_err(|_| resource())?;
+    keep_expectation.resize(catalog.expectations.len(), false);
+
+    let mut keep_lexical = Vec::new();
+    keep_lexical
+        .try_reserve_exact(catalog.lexical_owners.len())
+        .map_err(|_| resource())?;
+    keep_lexical.resize(catalog.lexical_owners.len(), false);
+
+    let mut keep_adapter = Vec::new();
+    keep_adapter
+        .try_reserve_exact(catalog.adapters.len())
+        .map_err(|_| resource())?;
+    keep_adapter.resize(catalog.adapters.len(), false);
+
+    let mut keep_owner = Vec::new();
+    keep_owner
+        .try_reserve_exact(catalog.implementation_owners.len())
+        .map_err(|_| resource())?;
+    keep_owner.resize(catalog.implementation_owners.len(), false);
+
+    let mut keep_domain = Vec::new();
+    keep_domain
+        .try_reserve_exact(catalog.domains.len())
+        .map_err(|_| resource())?;
+    keep_domain.resize(catalog.domains.len(), false);
+
+    let mut keep_occurrences: HashSet<usize> = HashSet::new();
+    let mut exp_queue: Vec<usize> = Vec::new();
+
+    for anchor in live_anchors {
+        work.charge(1).map_err(|()| resource())?;
+        if anchor.expectation >= catalog.expectations.len() {
+            return Err(BuildError::InvalidPayload);
+        }
+        if !keep_expectation[anchor.expectation] {
+            keep_expectation[anchor.expectation] = true;
+            exp_queue.try_reserve(1).map_err(|_| resource())?;
+            exp_queue.push(anchor.expectation);
+        }
+        if let Some(occ) = anchor.occurrence {
+            keep_occurrences.try_reserve(1).map_err(|_| resource())?;
+            keep_occurrences.insert(occ);
+        }
+        if let MethodEvidenceAnchorRole::LexicalCaptureUse { owner, .. } = anchor.role {
+            if owner >= catalog.lexical_owners.len() {
+                return Err(BuildError::InvalidPayload);
+            }
+            keep_lexical[owner] = true;
+        }
+    }
+
+    while let Some(exp_idx) = exp_queue.pop() {
+        work.charge(1).map_err(|()| resource())?;
+        let exp = catalog
+            .expectations
+            .get(exp_idx)
+            .ok_or(BuildError::InvalidPayload)?;
+        if let Some(occ) = exp.occurrence {
+            keep_occurrences.try_reserve(1).map_err(|_| resource())?;
+            keep_occurrences.insert(occ);
+        }
+        match exp.role {
+            MethodEvidenceExpectedRole::LexicalCaptureUse { owner, .. }
+            | MethodEvidenceExpectedRole::LexicalOwner { owner }
+            | MethodEvidenceExpectedRole::LexicalUse { owner, .. } => {
+                if owner >= catalog.lexical_owners.len() {
+                    return Err(BuildError::InvalidPayload);
+                }
+                keep_lexical[owner] = true;
+            }
+            MethodEvidenceExpectedRole::ImplementationOwner { owner } => {
+                if owner >= catalog.implementation_owners.len() {
+                    return Err(BuildError::InvalidPayload);
+                }
+                keep_owner[owner] = true;
+            }
+            MethodEvidenceExpectedRole::Domain { domain } => {
+                if domain >= catalog.domains.len() {
+                    return Err(BuildError::InvalidPayload);
+                }
+                keep_domain[domain] = true;
+            }
+            MethodEvidenceExpectedRole::Application { domain, producer } => {
+                if domain >= catalog.domains.len() || producer >= catalog.expectations.len() {
+                    return Err(BuildError::InvalidPayload);
+                }
+                keep_domain[domain] = true;
+                if !keep_expectation[producer] {
+                    keep_expectation[producer] = true;
+                    exp_queue.try_reserve(1).map_err(|_| resource())?;
+                    exp_queue.push(producer);
+                }
+            }
+            MethodEvidenceExpectedRole::Instantiation { producer } => {
+                if producer >= catalog.expectations.len() {
+                    return Err(BuildError::InvalidPayload);
+                }
+                if !keep_expectation[producer] {
+                    keep_expectation[producer] = true;
+                    exp_queue.try_reserve(1).map_err(|_| resource())?;
+                    exp_queue.push(producer);
+                }
+            }
+            MethodEvidenceExpectedRole::Adapter { adapter }
+            | MethodEvidenceExpectedRole::AdapterEdge { adapter, .. } => {
+                if adapter >= catalog.adapters.len() {
+                    return Err(BuildError::InvalidPayload);
+                }
+                if !keep_adapter[adapter] {
+                    keep_adapter[adapter] = true;
+                    for edge in catalog.adapters[adapter].prerequisites.iter() {
+                        work.charge(1).map_err(|()| resource())?;
+                        if let MethodEvidenceExpectedProducer::Authenticated(prod) = edge.producer {
+                            if prod >= catalog.expectations.len() {
+                                return Err(BuildError::InvalidPayload);
+                            }
+                            if !keep_expectation[prod] {
+                                keep_expectation[prod] = true;
+                                exp_queue.try_reserve(1).map_err(|_| resource())?;
+                                exp_queue.push(prod);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Keep all implementation owners for live runtime-safe local bindings.
+    let mut live_impl_methods: HashSet<ImplMethodId> = HashSet::new();
+    for (idx, row) in catalog.implementation_owners.iter().enumerate() {
+        work.charge(1).map_err(|()| resource())?;
+        if row.implementation.implementation().module() == module
+            && live_local_binders.contains(&row.binder)
+        {
+            keep_owner[idx] = true;
+            live_impl_methods.try_reserve(1).map_err(|_| resource())?;
+            live_impl_methods.insert(row.implementation);
+        }
+    }
+    // Keep domains belonging to live local owners (drop dead `!runtime_safe` local owners).
+    for (idx, row) in catalog.domains.iter().enumerate() {
+        work.charge(1).map_err(|()| resource())?;
+        if owner_module(row.owner) == Some(module) {
+            let is_live = match row.owner {
+                MethodEvidenceOwner::Global(b) => live_local_binders.contains(&b),
+                MethodEvidenceOwner::Implementation(im) => live_impl_methods.contains(&im),
+            };
+            if is_live {
+                keep_domain[idx] = true;
+            }
+        }
+    }
+
+    let build_remap =
+        |flags: &[bool], work: &mut TypeWorkBudget| -> Result<Vec<Option<usize>>, BuildError> {
+            work.charge(flags.len()).map_err(|()| resource())?;
+            let mut map = Vec::new();
+            map.try_reserve_exact(flags.len()).map_err(|_| resource())?;
+            let mut next = 0usize;
+            for &keep in flags {
+                if keep {
+                    map.push(Some(next));
+                    next += 1;
+                } else {
+                    map.push(None);
+                }
+            }
+            Ok(map)
+        };
+
+    let exp_map = build_remap(&keep_expectation, work)?;
+    let lex_map = build_remap(&keep_lexical, work)?;
+    let adp_map = build_remap(&keep_adapter, work)?;
+    let owner_map = build_remap(&keep_owner, work)?;
+    let domain_map = build_remap(&keep_domain, work)?;
+
+    let clone_types =
+        |values: &[Type], work: &mut TypeWorkBudget| -> Result<Box<[Type]>, BuildError> {
+            work.charge(values.len()).map_err(|()| resource())?;
+            let mut copied = TypeBuffer(Vec::new());
+            copied
+                .0
+                .try_reserve_exact(values.len())
+                .map_err(|_| resource())?;
+            for value in values {
+                copied
+                    .0
+                    .push(clone_type_with_budget(value, work).map_err(|()| resource())?);
+            }
+            Ok(copied.into_boxed_slice())
+        };
+
+    let mut methods = Vec::new();
+    for method in catalog
+        .methods
+        .iter()
+        .filter(|row| row.id.interface().module() == module)
+    {
+        methods.try_reserve(1).map_err(|_| resource())?;
+        work.charge(method.spelling.len())
+            .map_err(|()| resource())?;
+        let mut spelling = String::new();
+        spelling
+            .try_reserve_exact(method.spelling.len())
+            .map_err(|_| resource())?;
+        spelling.push_str(&method.spelling);
+        methods.push(MethodEvidenceMethod {
+            id: method.id,
+            spelling: spelling.into_boxed_str(),
+            interface_parameters: slice(&method.interface_parameters, work)?,
+            inherited_parameters: slice(&method.inherited_parameters, work)?,
+            parameters: clone_kinded_type_parameters_with_budget(&method.parameters, work)
+                .map_err(|()| resource())?
+                .into_boxed_slice(),
+            value_type: clone_type_with_budget(&method.value_type, work)
+                .map_err(|()| resource())?,
+        });
+    }
+
+    let mut owners = Vec::new();
+    for (idx, value) in catalog.implementation_owners.iter().enumerate() {
+        if !keep_owner[idx] {
+            continue;
+        }
+        owners.try_reserve(1).map_err(|_| resource())?;
+        owners.push(MethodEvidenceImplementationOwner {
+            implementation: value.implementation,
+            binder: value.binder,
+            head_type_parameter_count: value.head_type_parameter_count,
+            source_parameters: clone_kinded_type_parameters_with_budget(
+                &value.source_parameters,
+                work,
+            )
+            .map_err(|()| resource())?
+            .into_boxed_slice(),
+            application: value
+                .application
+                .clone_with_budget(work)
+                .map_err(|()| resource())?,
+        });
+    }
+
+    let mut domains = Vec::new();
+    for (idx, value) in catalog.domains.iter().enumerate() {
+        if !keep_domain[idx] {
+            continue;
+        }
+        domains.try_reserve(1).map_err(|_| resource())?;
+        domains.push(MethodEvidenceDomain {
+            source_parameters: clone_kinded_type_parameters_with_budget(
+                &value.source_parameters,
+                work,
+            )
+            .map_err(|()| resource())?
+            .into_boxed_slice(),
+            owner: value.owner,
+            requirement: value.requirement,
+            requirement_position: value.requirement_position,
+            method: value.method,
+            method_position: value.method_position,
+            application: value
+                .application
+                .clone_with_budget(work)
+                .map_err(|()| resource())?,
+        });
+    }
+
+    let mut lexical_owners = Vec::new();
+    for (idx, value) in catalog.lexical_owners.iter().enumerate() {
+        if !keep_lexical[idx] {
+            continue;
+        }
+        lexical_owners.try_reserve(1).map_err(|_| resource())?;
+        lexical_owners.push(MethodEvidenceLexicalOwner {
+            source_parameters: slice(&value.source_parameters, work)?,
+            source: value.source,
+            method: value.method,
+            binder: value.binder,
+            application: value
+                .application
+                .clone_with_budget(work)
+                .map_err(|()| resource())?,
+            captures: slice(&value.captures, work)?,
+        });
+    }
+
+    let mut occurrences = Vec::new();
+    for value in &catalog.occurrences {
+        if !keep_occurrences.contains(&value.slot) {
+            continue;
+        }
+        occurrences.try_reserve(1).map_err(|_| resource())?;
+        occurrences.push(MethodEvidenceOccurrence {
+            slot: value.slot,
+            scope: value.scope,
+            scope_binder: value.scope_binder,
+            target_owner: value.target_owner,
+            target_requirement: value.target_requirement,
+            checked_method: value.checked_method,
+            checked_application: value
+                .checked_application
+                .clone_with_budget(work)
+                .map_err(|()| resource())?,
+            method_arguments: clone_types(&value.method_arguments, work)?,
+            checked_value_type: value
+                .checked_value_type
+                .as_ref()
+                .map(|v| clone_type_with_budget(v, work).map_err(|()| resource()))
+                .transpose()?,
+            selection: value.selection.clone(),
+        });
+    }
+
+    let mut adapters = Vec::new();
+    for (idx, value) in catalog.adapters.iter().enumerate() {
+        if !keep_adapter[idx] {
+            continue;
+        }
+        work.charge(value.prerequisites.len())
+            .map_err(|()| resource())?;
+        let mut prerequisites = AdapterEdges(Vec::new());
+        prerequisites
+            .0
+            .try_reserve_exact(value.prerequisites.len())
+            .map_err(|_| resource())?;
+        for edge in value.prerequisites.iter() {
+            let producer = match edge.producer {
+                MethodEvidenceExpectedProducer::Authenticated(prod) => {
+                    MethodEvidenceExpectedProducer::Authenticated(
+                        exp_map
+                            .get(prod)
+                            .copied()
+                            .flatten()
+                            .ok_or(BuildError::InvalidPayload)?,
+                    )
+                }
+                other => other,
+            };
+            prerequisites.0.push(MethodEvidenceAdapterEdge {
+                owner: edge.owner,
+                requirement: edge.requirement,
+                method: edge.method,
+                application: edge
+                    .application
+                    .clone_with_budget(work)
+                    .map_err(|()| resource())?,
+                interface_parameters: slice(&edge.interface_parameters, work)?,
+                method_parameters: clone_kinded_type_parameters_with_budget(
+                    &edge.method_parameters,
+                    work,
+                )
+                .map_err(|()| resource())?
+                .into_boxed_slice(),
+                value_type: clone_type_with_budget(&edge.value_type, work)
+                    .map_err(|()| resource())?,
+                producer,
+            });
+        }
+        adapters.try_reserve(1).map_err(|_| resource())?;
+        adapters.push(MethodEvidenceAdapter {
+            selection_node: value.selection_node,
+            implementation: value.implementation,
+            binder: value.binder,
+            source_parameters: slice(&value.source_parameters, work)?,
+            head_arguments: clone_types(&value.head_arguments, work)?,
+            prerequisites: prerequisites.into_boxed_slice(),
+        });
+    }
+
+    let mut concrete_sources = Vec::new();
+    for value in &catalog.concrete_sources {
+        if !keep_occurrences.contains(&value.occurrence) {
+            continue;
+        }
+        concrete_sources.try_reserve(1).map_err(|_| resource())?;
+        concrete_sources.push(MethodEvidenceConcreteSource {
+            occurrence: value.occurrence,
+            selection_node: value.selection_node,
+            implementation: value.implementation,
+            binder: value.binder,
+            head_arguments: clone_types(&value.head_arguments, work)?,
+            prerequisites: slice(&value.prerequisites, work)?,
+        });
+    }
+
+    let mut expectations = Vec::new();
+    for (idx, value) in catalog.expectations.iter().enumerate() {
+        if !keep_expectation[idx] {
+            continue;
+        }
+        let role = match value.role {
+            MethodEvidenceExpectedRole::LexicalCaptureUse { owner, ordinal } => {
+                MethodEvidenceExpectedRole::LexicalCaptureUse {
+                    owner: lex_map
+                        .get(owner)
+                        .copied()
+                        .flatten()
+                        .ok_or(BuildError::InvalidPayload)?,
+                    ordinal,
+                }
+            }
+            MethodEvidenceExpectedRole::LexicalOwner { owner } => {
+                MethodEvidenceExpectedRole::LexicalOwner {
+                    owner: lex_map
+                        .get(owner)
+                        .copied()
+                        .flatten()
+                        .ok_or(BuildError::InvalidPayload)?,
+                }
+            }
+            MethodEvidenceExpectedRole::LexicalUse {
+                owner,
+                selection_node,
+            } => MethodEvidenceExpectedRole::LexicalUse {
+                owner: lex_map
+                    .get(owner)
+                    .copied()
+                    .flatten()
+                    .ok_or(BuildError::InvalidPayload)?,
+                selection_node,
+            },
+            MethodEvidenceExpectedRole::ImplementationOwner { owner } => {
+                MethodEvidenceExpectedRole::ImplementationOwner {
+                    owner: owner_map
+                        .get(owner)
+                        .copied()
+                        .flatten()
+                        .ok_or(BuildError::InvalidPayload)?,
+                }
+            }
+            MethodEvidenceExpectedRole::Domain { domain } => MethodEvidenceExpectedRole::Domain {
+                domain: domain_map
+                    .get(domain)
+                    .copied()
+                    .flatten()
+                    .ok_or(BuildError::InvalidPayload)?,
+            },
+            MethodEvidenceExpectedRole::Application { domain, producer } => {
+                MethodEvidenceExpectedRole::Application {
+                    domain: domain_map
+                        .get(domain)
+                        .copied()
+                        .flatten()
+                        .ok_or(BuildError::InvalidPayload)?,
+                    producer: exp_map
+                        .get(producer)
+                        .copied()
+                        .flatten()
+                        .ok_or(BuildError::InvalidPayload)?,
+                }
+            }
+            MethodEvidenceExpectedRole::Instantiation { producer } => {
+                MethodEvidenceExpectedRole::Instantiation {
+                    producer: exp_map
+                        .get(producer)
+                        .copied()
+                        .flatten()
+                        .ok_or(BuildError::InvalidPayload)?,
+                }
+            }
+            MethodEvidenceExpectedRole::Adapter { adapter } => {
+                MethodEvidenceExpectedRole::Adapter {
+                    adapter: adp_map
+                        .get(adapter)
+                        .copied()
+                        .flatten()
+                        .ok_or(BuildError::InvalidPayload)?,
+                }
+            }
+            MethodEvidenceExpectedRole::AdapterEdge { adapter, ordinal } => {
+                MethodEvidenceExpectedRole::AdapterEdge {
+                    adapter: adp_map
+                        .get(adapter)
+                        .copied()
+                        .flatten()
+                        .ok_or(BuildError::InvalidPayload)?,
+                    ordinal,
+                }
+            }
+        };
+        expectations.try_reserve(1).map_err(|_| resource())?;
+        expectations.push(MethodEvidenceExpectation {
+            occurrence: value.occurrence,
+            method: value.method,
+            role,
+        });
+    }
+
+    let mut remapped_anchors = Vec::new();
+    remapped_anchors
+        .try_reserve_exact(live_anchors.len())
+        .map_err(|_| resource())?;
+    for anchor in live_anchors {
+        let new_expectation = exp_map
+            .get(anchor.expectation)
+            .copied()
+            .flatten()
+            .ok_or(BuildError::InvalidPayload)?;
+        let new_role = match anchor.role {
+            MethodEvidenceAnchorRole::LexicalCaptureUse { owner, ordinal } => {
+                MethodEvidenceAnchorRole::LexicalCaptureUse {
+                    owner: lex_map
+                        .get(owner)
+                        .copied()
+                        .flatten()
+                        .ok_or(BuildError::InvalidPayload)?,
+                    ordinal,
+                }
+            }
+            other => other,
+        };
+        remapped_anchors.push(MethodEvidenceAnchor {
+            node: anchor.node,
+            owner: anchor.owner,
+            requirement: anchor.requirement,
+            method: anchor.method,
+            application: anchor
+                .application
+                .clone_with_budget(work)
+                .map_err(|()| resource())?,
+            role: new_role,
+            occurrence: anchor.occurrence,
+            expectation: new_expectation,
+        });
+    }
+
+    let mut compacted = MethodEvidenceCatalog::new(
+        methods,
+        owners,
+        domains,
+        occurrences,
+        adapters,
+        concrete_sources,
+        expectations,
+    );
+    compacted.set_lexical_owners(lexical_owners);
+    Ok((Arc::new(compacted), remapped_anchors))
 }

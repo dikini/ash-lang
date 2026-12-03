@@ -311,6 +311,7 @@ fn syntax_failure_reason_and_rendering_follow_source_order_across_stages() {
     let file_error = run_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("the module should retain both independent syntax failures");
     let Some(LoadGraphError::Syntax(syntax)) = file_error.graph_failure() else {
@@ -1186,6 +1187,7 @@ fn remaining_lookup_scopes_render_from_driver_retained_facts() {
         let failure = run_path(RunConfiguration {
             entry: fixture.loaded().canonical_path().to_path_buf(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_err();
         let Some(PipelineFailure::Resolution(error)) = failure.pipeline_failure() else {
@@ -1245,6 +1247,7 @@ fn declaration_name_requirements_render_retained_facts() {
         let failure = run_path(RunConfiguration {
             entry: fixture.loaded().canonical_path().to_path_buf(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_err();
         let Some(PipelineFailure::Resolution(error)) = failure.pipeline_failure() else {
@@ -1327,6 +1330,7 @@ fn resolver_name_roles_have_distinct_messages_and_machine_facts() {
         let failure = run_path(RunConfiguration {
             entry: fixture.loaded().canonical_path().to_path_buf(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_err();
         let Some(PipelineFailure::Resolution(error)) = failure.pipeline_failure() else {
@@ -1403,6 +1407,7 @@ fn common_type_failures_render_expected_and_found_types() {
         let failure = run_path(RunConfiguration {
             entry: fixture.loaded().canonical_path().to_path_buf(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_err();
         let Some(PipelineFailure::Typing(TypeError::Source(error))) = failure.pipeline_failure()
@@ -1719,6 +1724,7 @@ fn orphan_implementation_message_explains_selection_key_ownership() {
     let failure = run_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap_err();
     let Some(PipelineFailure::Typing(TypeError::Interface(error))) = failure.pipeline_failure()
@@ -2250,6 +2256,7 @@ fn assert_public_kind_diagnostic(case: &KindDiagnosticCase) {
     let failure = run_path(RunConfiguration {
         entry: fixture.loaded().canonical_path().to_path_buf(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap_err();
     let Some(PipelineFailure::Kind(KindFailure::Source(error))) = failure.pipeline_failure() else {
@@ -2745,6 +2752,7 @@ fn t002_reports_the_operator_invocation_in_an_argument_diagnostic() {
     let failure = run_path(RunConfiguration {
         entry: fixture.loaded().canonical_path().to_path_buf(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap_err();
     let diagnostics = compile_file_diagnostics(&failure).unwrap();

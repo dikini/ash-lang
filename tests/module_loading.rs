@@ -134,6 +134,7 @@ fn driver_checks_dependencies_before_parsing_importer_bodies() {
     let failure = compile_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap_err();
     assert!(
@@ -165,6 +166,7 @@ fn staged_body_syntax_failure_preserves_graph_context_and_partial_work() {
         let failure = compile_path(RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_err();
         let Some(LoadGraphError::Syntax(syntax)) = failure.graph_failure() else {
@@ -234,6 +236,7 @@ fn header_failure_precedes_source_census() {
     let failure = compile_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap_err();
     assert!(matches!(
@@ -277,6 +280,7 @@ fn syntax_selector_requires_a_checked_export_before_importer_body() {
     let failure = compile_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap_err();
     assert_eq!(
@@ -329,6 +333,7 @@ fn ordinary_global_named_syntax_value_remains_importable() {
     let compiled = compile_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap();
     assert_eq!(execute(&compiled).unwrap().value_display(), "42");
@@ -358,6 +363,7 @@ fn generated_caller_binder_may_share_syntax_spelling() {
     let compiled = compile_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("an unused generated caller-context binder is not source-authored");
     assert_eq!(execute(&compiled).unwrap().value_display(), "42");
@@ -1154,5 +1160,87 @@ fn module_source_errors_render_retained_imports_and_target_facts() {
         } else if reason == "module.not-found" || reason == "module.import-cycle" {
             assert_eq!(json["facts"][0]["kind"], "path");
         }
+    }
+}
+
+#[test]
+fn canonical_module_ids_deduplicate_relative_symlink_and_overlapping_root_routes() {
+    use ash::module::CanonicalModuleId;
+
+    let tree = TempTree::create();
+    let shared = tree.write(
+        "nested/shared.ash",
+        "pub value : Unit -> Int\nvalue () = 7\n",
+    );
+    #[cfg(unix)]
+    let symlink_line = {
+        std::os::unix::fs::symlink(&shared, tree.path("alias_shared.ash"))
+            .expect("symlink fixture should be creatable");
+        "import alias_shared as SymlinkShared\n"
+    };
+    #[cfg(not(unix))]
+    let symlink_line = "";
+
+    let entry = tree.write(
+        "entry.ash",
+        &format!(
+            "import nested.shared as RelShared\n\
+             {symlink_line}\
+             import @inner.shared as InnerShared\n\
+             import @outer.nested.shared as OuterShared\n\
+             import @ash.prelude as Prelude\n\
+             import @builtin.integer as Integer\n\
+             import @builtin.bytes as BytesMod\n\
+             import @builtin.string as StringMod\n\
+             import @builtin.foreign as Foreign\n\
+             import @builtin.machine as Machine\n\
+             import @builtin.compiler.syntax as Syntax\n"
+        ),
+    );
+    let roots = ModuleRoots::new([("inner", tree.path("nested")), ("outer", tree.0.clone())])
+        .expect("overlapping roots should validate");
+    let graph = load_module_graph(&entry, &roots).expect("graph should load");
+
+    let canonical_shared =
+        CanonicalModuleId::CanonicalPath(fs::canonicalize(&shared).expect("canonical shared"));
+    let canonical_entry =
+        CanonicalModuleId::CanonicalPath(fs::canonicalize(&entry).expect("canonical entry"));
+
+    let shared_module = graph
+        .module_by_canonical_id(&canonical_shared)
+        .expect("shared module should be indexed by canonical id");
+    assert_eq!(
+        graph
+            .modules()
+            .iter()
+            .filter(|module| module.canonical_id() == &canonical_shared)
+            .count(),
+        1
+    );
+    assert_eq!(
+        graph.canonical_id(shared_module.id()),
+        Some(&canonical_shared)
+    );
+    assert_eq!(graph.module_id(&canonical_shared), Some(shared_module.id()));
+    assert_eq!(graph.canonical_id(graph.entry()), Some(&canonical_entry));
+
+    assert!(
+        graph
+            .module_by_canonical_id(&CanonicalModuleId::Prelude)
+            .is_some()
+    );
+    for builtin in [
+        "@builtin.integer",
+        "@builtin.bytes",
+        "@builtin.string",
+        "@builtin.foreign",
+        "@builtin.machine",
+        "@builtin.compiler.syntax",
+    ] {
+        let id = CanonicalModuleId::builtin(builtin);
+        assert!(
+            graph.module_by_canonical_id(&id).is_some(),
+            "missing builtin canonical identity {builtin}"
+        );
     }
 }

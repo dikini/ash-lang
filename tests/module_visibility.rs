@@ -129,6 +129,7 @@ fn public_generic_impl_composes_over_an_unnameable_hidden_carrier() {
     let observation = run_path(RunConfiguration {
         entry: fixture.0.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("hidden generic implementation facts should remain usable without exported names");
     assert_eq!(observation.value_display(), "42");

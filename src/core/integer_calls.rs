@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use super::{
     NodeId, Primitive, PureComputation, PureExprKind, PureValue,
     capture::Failure,
-    dialect::{CoreOperationFamily, StoredNode},
+    dialect::{CoreOperationFamily, CoreTypedExpr, StoredNode},
     packed::Intrinsic,
     primitive::PrimitiveNode,
+    verified_module::DirectIntrinsicOp,
 };
 use crate::{
     machine_scalar::{MachineOperation, ScalarKind},
@@ -22,6 +23,24 @@ enum Operation {
     CheckedI32(ModuleId, MachineOperation),
 }
 
+impl From<DirectIntrinsicOp> for Operation {
+    fn from(value: DirectIntrinsicOp) -> Self {
+        match value {
+            DirectIntrinsicOp::Integer(primitive) => Self::Integer(primitive),
+            DirectIntrinsicOp::CheckedI32 { module, kernel } => Self::CheckedI32(module, kernel),
+        }
+    }
+}
+
+impl From<Operation> for DirectIntrinsicOp {
+    fn from(value: Operation) -> Self {
+        match value {
+            Operation::Integer(primitive) => Self::Integer(primitive),
+            Operation::CheckedI32(module, kernel) => Self::CheckedI32 { module, kernel },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum LoweredCall {
     Integer(PrimitiveNode),
@@ -31,13 +50,22 @@ pub(crate) enum LoweredCall {
     },
 }
 
-/// Keep the checked calls and their evidence intact. Both source evaluation and
-/// restored images derive the same private execution metadata from that Core.
-pub(super) fn derive<F: CoreOperationFamily>(
+/// Derives direct integer call lowerings using pre-verified external
+/// [`DirectIntrinsicOp`] facts instead of inspecting dependency Core bodies.
+pub(super) fn derive_with_external<F: CoreOperationFamily>(
     nodes: &[StoredNode<F>],
     root: NodeId,
+    external_ops: &HashMap<BinderId, DirectIntrinsicOp>,
+    instrumented_module: Option<ModuleId>,
     work: &mut TypeWorkBudget,
 ) -> Result<Box<[Option<LoweredCall>]>, Failure> {
+    #[cfg(test)]
+    if let Some(module) = instrumented_module {
+        super::verified_module::record_integer_calls_visit(module, nodes.len());
+    }
+    #[cfg(not(test))]
+    let _ = instrumented_module;
+
     let kind = |id: NodeId| {
         if id.arena() != root.arena() {
             return None;
@@ -45,6 +73,16 @@ pub(super) fn derive<F: CoreOperationFamily>(
         F::pure(&nodes.get(id.index().ok()?)?.kind)
     };
     let mut operations = HashMap::new();
+    if !external_ops.is_empty() {
+        work.charge(external_ops.len())
+            .map_err(|()| Failure::Resource)?;
+        operations
+            .try_reserve(external_ops.len())
+            .map_err(|_| Failure::Resource)?;
+        for (&binder, &op) in external_ops {
+            operations.insert(binder, Operation::from(op));
+        }
+    }
     let mut current = root;
     // The immutable module groups surround the entry. A direct reference to
     // an authenticated function in an earlier group has no evaluation effect.
@@ -57,41 +95,9 @@ pub(super) fn derive<F: CoreOperationFamily>(
         for member in group.members() {
             work.charge(1).map_err(|()| Failure::Resource)?;
             let binder = member.binder().id();
-            let operation = match kind(member.initializer()) {
-                Some(PureExprKind::Value(PureValue::Intrinsic(intrinsic)))
-                    if intrinsic.authentic_module()
-                        && binder.module() == Some(intrinsic.module()) =>
-                {
-                    match intrinsic.operation() {
-                        Intrinsic::IntegerArithmetic(operation) => {
-                            Some(Operation::Integer(operation))
-                        }
-                        Intrinsic::Machine(ScalarKind::I32, MachineOperation::CheckedAdd) => Some(
-                            Operation::CheckedI32(intrinsic.module(), MachineOperation::Add),
-                        ),
-                        Intrinsic::Machine(ScalarKind::I32, MachineOperation::CheckedMul) => Some(
-                            Operation::CheckedI32(intrinsic.module(), MachineOperation::Mul),
-                        ),
-                        _ => None,
-                    }
-                }
-                Some(PureExprKind::Value(PureValue::Function(function))) => {
-                    let Some(PureExprKind::Computation(PureComputation::Apply(call))) =
-                        kind(function.body())
-                    else {
-                        continue;
-                    };
-                    if !matches!(kind(call.argument()), Some(PureExprKind::Variable(argument))
-                        if argument.binder() == function.parameter().id())
-                    {
-                        continue;
-                    }
-                    bound_operation(kind(call.function()), &operations)
-                        .filter(|operation| matches!(operation, Operation::Integer(_)))
-                }
-                _ => None,
-            };
-            if let Some(operation) = operation {
+            if let Some(operation) =
+                classify_member_operation(&kind, binder, member.initializer(), &operations)
+            {
                 operations.try_reserve(1).map_err(|_| Failure::Resource)?;
                 operations.insert(binder, operation);
             }
@@ -134,6 +140,109 @@ pub(super) fn derive<F: CoreOperationFamily>(
         });
     }
     Ok(lowered.into_boxed_slice())
+}
+
+/// Extracts and authenticates every local direct-intrinsic or direct-forwarder
+/// binding in a validated module's Core fragment.
+pub(crate) fn extract_local_direct_intrinsics<F: CoreOperationFamily>(
+    nodes: &[CoreTypedExpr<F>],
+    arena: super::dialect::ArenaId,
+    bindings: &[(BinderId, NodeId)],
+    external_ops: &HashMap<BinderId, DirectIntrinsicOp>,
+    work: &mut TypeWorkBudget,
+) -> Result<Vec<(BinderId, DirectIntrinsicOp)>, Failure> {
+    let kind = |id: NodeId| {
+        if id.arena() != arena {
+            return None;
+        }
+        F::pure(&nodes.get(id.index().ok()?)?.kind)
+    };
+    let mut operations = HashMap::new();
+    if !external_ops.is_empty() {
+        work.charge(external_ops.len())
+            .map_err(|()| Failure::Resource)?;
+        operations
+            .try_reserve(external_ops.len())
+            .map_err(|_| Failure::Resource)?;
+        for (&binder, &op) in external_ops {
+            operations.insert(binder, Operation::from(op));
+        }
+    }
+    let mut local = Vec::new();
+    for &(binder, initializer) in bindings {
+        work.charge(1).map_err(|()| Failure::Resource)?;
+        if let Some(operation) = classify_member_operation(&kind, binder, initializer, &operations)
+        {
+            operations.try_reserve(1).map_err(|_| Failure::Resource)?;
+            operations.insert(binder, operation);
+            local.try_reserve(1).map_err(|_| Failure::Resource)?;
+            local.push((binder, DirectIntrinsicOp::from(operation)));
+        }
+    }
+    Ok(local)
+}
+
+/// Verifies a claimed [`DirectIntrinsicOp`] for a local binder directly against
+/// its validated Core initializer and admitted external/local intrinsic table.
+pub(crate) fn verify_local_direct_intrinsic_claim<F: CoreOperationFamily>(
+    nodes: &[CoreTypedExpr<F>],
+    arena: super::dialect::ArenaId,
+    binder: BinderId,
+    initializer: NodeId,
+    claimed: DirectIntrinsicOp,
+    known_ops: &HashMap<BinderId, DirectIntrinsicOp>,
+) -> bool {
+    let kind = |id: NodeId| {
+        if id.arena() != arena {
+            return None;
+        }
+        F::pure(&nodes.get(id.index().ok()?)?.kind)
+    };
+    let operations: HashMap<BinderId, Operation> = known_ops
+        .iter()
+        .map(|(&id, &op)| (id, Operation::from(op)))
+        .collect();
+    classify_member_operation(&kind, binder, initializer, &operations).map(DirectIntrinsicOp::from)
+        == Some(claimed)
+}
+
+fn classify_member_operation<'a>(
+    kind: &impl Fn(NodeId) -> Option<&'a PureExprKind>,
+    binder: BinderId,
+    initializer: NodeId,
+    operations: &HashMap<BinderId, Operation>,
+) -> Option<Operation> {
+    match kind(initializer) {
+        Some(PureExprKind::Value(PureValue::Intrinsic(intrinsic)))
+            if intrinsic.authentic_module() && binder.module() == Some(intrinsic.module()) =>
+        {
+            match intrinsic.operation() {
+                Intrinsic::IntegerArithmetic(operation) => Some(Operation::Integer(operation)),
+                Intrinsic::Machine(ScalarKind::I32, MachineOperation::CheckedAdd) => Some(
+                    Operation::CheckedI32(intrinsic.module(), MachineOperation::Add),
+                ),
+                Intrinsic::Machine(ScalarKind::I32, MachineOperation::CheckedMul) => Some(
+                    Operation::CheckedI32(intrinsic.module(), MachineOperation::Mul),
+                ),
+                _ => None,
+            }
+        }
+        Some(PureExprKind::Value(PureValue::Function(function))) => {
+            let Some(PureExprKind::Computation(PureComputation::Apply(call))) =
+                kind(function.body())
+            else {
+                return None;
+            };
+            if !matches!(kind(call.argument()), Some(PureExprKind::Variable(argument))
+                if argument.binder() == function.parameter().id())
+            {
+                return None;
+            }
+            bound_operation(kind(call.function()), operations)
+                .filter(|operation| matches!(operation, Operation::Integer(_)))
+        }
+        _ => None,
+    }
 }
 
 fn bound_operation(

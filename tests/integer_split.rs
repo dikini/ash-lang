@@ -19,6 +19,7 @@ fn run(source: &str) -> String {
     let result = run_path(RunConfiguration {
         entry: path.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     });
     let _ = fs::remove_file(path);
     result
@@ -134,6 +135,7 @@ main () = match F.cut 257 {
     let result = run_path(RunConfiguration {
         entry: directory.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     });
     fs::remove_dir_all(directory).unwrap();
     assert_eq!(

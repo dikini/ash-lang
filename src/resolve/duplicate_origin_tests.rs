@@ -50,6 +50,7 @@ fn check(
     let failure = compile_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("the duplicate must reject");
     let Some(PipelineFailure::Resolution(error)) = failure.pipeline_failure() else {
@@ -237,6 +238,7 @@ fn duplicate_globals_carry_each_real_origin() {
     let failure = compile_path(RunConfiguration {
         entry: fixture.write("entry.ash", source),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap_err();
     let Some(PipelineFailure::Resolution(error)) = failure.pipeline_failure() else {
@@ -299,6 +301,7 @@ fn duplicate_nominals_carry_each_real_origin() {
         let failure = compile_path(RunConfiguration {
             entry: fixture.write("entry.ash", text),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_err();
         let Some(PipelineFailure::Resolution(error)) = failure.pipeline_failure() else {

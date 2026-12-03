@@ -1112,6 +1112,7 @@ fn compile(entry: PathBuf) -> CompiledProgram {
     compile_path(RunConfiguration {
         entry,
         roots: Default::default(),
+        cache_dir: None,
     })
     .expect("compile validated Core")
 }
@@ -1302,6 +1303,7 @@ fn checked_core_admission() {
         let compiled = compile_path_to_pure_for_test(RunConfiguration {
             entry: entry.clone(),
             roots: Default::default(),
+            cache_dir: None,
         })
         .unwrap();
         let (core, _) = compiled.pure_build_input().unwrap();
@@ -2161,7 +2163,7 @@ fn shared_callables() {
     let restricted = directory.join("restricted.ash");
     fs::copy(effects.join("coalesced_restricted.ash"), &restricted).unwrap();
     assert!(matches!(
-        compile_path(RunConfiguration { entry: restricted, roots: roots.clone() }),
+        compile_path(RunConfiguration { entry: restricted, roots: roots.clone(), cache_dir: None }),
         Err(failure) if matches!(failure.pipeline_failure(), Some(crate::driver::PipelineFailure::Typing(_)))
     ));
     for (name, entry) in [
@@ -2192,6 +2194,7 @@ fn shared_callables() {
         let compiled = compile_path(RunConfiguration {
             entry,
             roots: roots.clone(),
+            cache_dir: None,
         })
         .expect("compile validated Core");
         let expected = crate::driver::execute(&compiled).unwrap();
@@ -3092,6 +3095,7 @@ main () = match M.i32_from_int 42 {
         let compiled = compile_path(RunConfiguration {
             entry,
             roots: roots.clone(),
+            cache_dir: None,
         })
         .unwrap();
         let expected = crate::driver::execute(&compiled).unwrap();

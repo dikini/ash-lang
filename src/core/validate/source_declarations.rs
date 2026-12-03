@@ -737,6 +737,7 @@ impl ForeignAbstractCoordinate {
         source: &SourceFile,
         sources: &HashMap<SourceId, &SourceFile>,
         modules: &HashMap<ModuleId, SourceId>,
+        admitted_foreign_builtin: Option<ModuleId>,
         work: &mut TypeWorkBudget,
     ) -> Result<(), ValidationError> {
         use crate::{
@@ -829,12 +830,15 @@ impl ForeignAbstractCoordinate {
                 {
                     return Err(registry_error());
                 }
-                let defining_source = modules
+                if let Some(defining_source) = modules
                     .get(&address.module())
                     .and_then(|id| sources.get(id))
-                    .ok_or_else(registry_error)?;
-                charge(work, defining_source.text().len())?;
-                if defining_source.text() != crate::module::foreign_builtin_source_text() {
+                {
+                    charge(work, defining_source.text().len())?;
+                    if defining_source.text() != crate::module::foreign_builtin_source_text() {
+                        return Err(registry_error());
+                    }
+                } else if !admitted_foreign_builtin.is_some_and(|id| id == address.module()) {
                     return Err(registry_error());
                 }
                 let mut route = false;
@@ -1559,6 +1563,7 @@ pub(crate) fn authenticate_foreign_abstract_source(
                 source,
                 &sources,
                 &modules,
+                None,
                 work,
             )?;
     }
@@ -1878,8 +1883,21 @@ fn authenticate_with_coordinates(
     work: &mut TypeWorkBudget,
     loan: Option<&DeclarationCoordinateLoan<'_>>,
 ) -> Result<OriginalDeclarationProvenance, ValidationError> {
+    authenticate_with_coordinates_and_foreign(registry, sources, modules, None, work, loan)
+}
+
+fn authenticate_with_coordinates_and_foreign(
+    registry: &ResolvedRegistry,
+    sources: &HashMap<SourceId, &SourceFile>,
+    modules: &HashMap<ModuleId, SourceId>,
+    admitted_foreign_builtin: Option<ModuleId>,
+    work: &mut TypeWorkBudget,
+    loan: Option<&DeclarationCoordinateLoan<'_>>,
+) -> Result<OriginalDeclarationProvenance, ValidationError> {
     let mut original = OriginalDeclarationProvenance::default();
     for (module, source) in modules {
+        #[cfg(test)]
+        crate::core::verified_module::record_source_declaration_visit(*module);
         charge(work, 1)?;
         let source = *sources.get(source).ok_or_else(registry_error)?;
         let shared = loan
@@ -1904,6 +1922,7 @@ fn authenticate_with_coordinates(
             source,
             sources,
             modules,
+            admitted_foreign_builtin,
             coordinates,
             work,
             &mut original,
@@ -1923,6 +1942,7 @@ fn authenticate_module(
     source: &SourceFile,
     sources: &HashMap<SourceId, &SourceFile>,
     modules: &HashMap<ModuleId, SourceId>,
+    admitted_foreign_builtin: Option<ModuleId>,
     coordinates: &DeclarationCoordinates,
     work: &mut TypeWorkBudget,
     original: &mut OriginalDeclarationProvenance,
@@ -1974,6 +1994,7 @@ fn authenticate_module(
                         source,
                         sources,
                         modules,
+                        admitted_foreign_builtin,
                         work,
                     )?;
             }
@@ -2135,6 +2156,35 @@ pub(super) fn authenticate_usage(
     modules: Option<&HashMap<ModuleId, SourceId>>,
     work: &mut TypeWorkBudget,
 ) -> Result<Option<OriginalDeclarationProvenance>, ValidationError> {
+    authenticate_usage_with_scope(registry, sources, modules, None, None, work)
+}
+
+pub(super) fn authenticate_usage_for_module(
+    registry: &ResolvedRegistry,
+    sources: &HashMap<SourceId, &SourceFile>,
+    modules: &HashMap<ModuleId, SourceId>,
+    local_module: ModuleId,
+    admitted_foreign_builtin: Option<ModuleId>,
+    work: &mut TypeWorkBudget,
+) -> Result<Option<OriginalDeclarationProvenance>, ValidationError> {
+    authenticate_usage_with_scope(
+        registry,
+        sources,
+        Some(modules),
+        Some(local_module),
+        admitted_foreign_builtin,
+        work,
+    )
+}
+
+fn authenticate_usage_with_scope(
+    registry: &ResolvedRegistry,
+    sources: &HashMap<SourceId, &SourceFile>,
+    modules: Option<&HashMap<ModuleId, SourceId>>,
+    local_module: Option<ModuleId>,
+    admitted_foreign_builtin: Option<ModuleId>,
+    work: &mut TypeWorkBudget,
+) -> Result<Option<OriginalDeclarationProvenance>, ValidationError> {
     let nominal_count = registry
         .nominals()
         .len()
@@ -2145,6 +2195,7 @@ pub(super) fn authenticate_usage(
         .nominals()
         .iter()
         .chain(registry.lexical_nominals())
+        .filter(|nominal| local_module.is_none_or(|local| nominal.id.module() == local))
         .any(|nominal| {
             nominal.usage != crate::types::ValueUsage::Unrestricted
                 || matches!(
@@ -2173,7 +2224,14 @@ pub(super) fn authenticate_usage(
         return Ok(None);
     }
     let original = if let Some(modules) = modules {
-        authenticate(registry, sources, modules, work)?
+        authenticate_with_coordinates_and_foreign(
+            registry,
+            sources,
+            modules,
+            admitted_foreign_builtin,
+            work,
+            None,
+        )?
     } else {
         let mut relation = HashMap::new();
         charge(work, nominal_count)?;

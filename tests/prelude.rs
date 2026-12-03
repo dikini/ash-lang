@@ -30,6 +30,7 @@ impl Tree {
         run_path(RunConfiguration {
             entry: self.0.join("main.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
     }
 }

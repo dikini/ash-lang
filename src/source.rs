@@ -24,6 +24,12 @@ impl SourceId {
     pub const fn value(self) -> u32 {
         self.0
     }
+
+    /// Allocates a unique `SourceId` for a cached or source-absent module so
+    /// its remapped spans never collide with resident `SourceFile`s.
+    pub(crate) fn allocate_synthetic() -> Result<Self, SourceError> {
+        SOURCE_IDS.allocate()
+    }
 }
 
 static SOURCE_IDS: SourceIdAllocator = SourceIdAllocator::with_next(0);
@@ -126,6 +132,10 @@ pub struct Span {
 }
 
 impl Span {
+    pub(crate) const fn new(source: SourceId, range: ByteRange) -> Self {
+        Self { source, range }
+    }
+
     #[cfg(test)]
     pub(crate) const fn unchecked_for_test(source: SourceId, range: ByteRange) -> Self {
         Self { source, range }
@@ -599,6 +609,185 @@ impl SourceLocation {
     }
 }
 
+/// Derives a one-based line and Unicode-scalar column from UTF-8 text without
+/// allocating a [`SourceId`].
+pub(crate) fn line_column_in_text(text: &str, offset: u32) -> Option<LineColumn> {
+    let offset = usize::try_from(offset).ok()?;
+    if offset > text.len() || !text.is_char_boundary(offset) {
+        return None;
+    }
+    let prefix = text.get(..offset)?;
+    let mut line: u32 = 1;
+    let mut line_start: usize = 0;
+    for (index, character) in prefix.char_indices() {
+        if character == '\n' {
+            line = line.checked_add(1)?;
+            line_start = index.checked_add(character.len_utf8())?;
+        }
+    }
+    let column = u32::try_from(prefix.get(line_start..)?.chars().count())
+        .ok()?
+        .checked_add(1)?;
+    Some(LineColumn { line, column })
+}
+
+/// Compact, [`SourceId`]-independent declaration provenance coordinates.
+///
+/// Stores the canonical module identity, display path, one-based start and end
+/// line/column positions, and UTF-8 half-open byte range so diagnostics can
+/// reference declarations from cached dependencies without loading dependency
+/// [`SourceFile`]s.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct DeclarationProvenance {
+    canonical_module: crate::module::CanonicalModuleId,
+    display_path: String,
+    start_line: u32,
+    start_column: u32,
+    end_line: u32,
+    end_column: u32,
+    byte_range: ByteRange,
+}
+
+impl DeclarationProvenance {
+    /// Extracts compact declaration provenance coordinates from a checked span
+    /// in an admitted [`SourceFile`].
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`SourceError`] reported by [`SourceFile::location`].
+    pub fn from_source(
+        canonical_module: &crate::module::CanonicalModuleId,
+        source: &SourceFile,
+        span: Span,
+    ) -> Result<Self, SourceError> {
+        let location = source.location(span)?;
+        Ok(Self {
+            canonical_module: canonical_module.clone(),
+            display_path: source.display_path().to_owned(),
+            start_line: location.start().line(),
+            start_column: location.start().column(),
+            end_line: location.end().line(),
+            end_column: location.end().column(),
+            byte_range: span.range(),
+        })
+    }
+
+    /// Constructs compact declaration provenance coordinates after checking
+    /// basic coordinate invariants.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SourceError::DisplayPathTooLarge`] when `display_path` exceeds
+    /// the source model's limit, or [`SourceError::InvalidLineState`] when any
+    /// line or column is zero, the end precedes the start, or the line/column
+    /// coordinates are inconsistent with `byte_range`.
+    pub fn new(
+        canonical_module: crate::module::CanonicalModuleId,
+        display_path: impl Into<String>,
+        start_line: u32,
+        start_column: u32,
+        end_line: u32,
+        end_column: u32,
+        byte_range: ByteRange,
+    ) -> Result<Self, SourceError> {
+        let display_path = display_path.into();
+        u32::try_from(display_path.len()).map_err(|_| SourceError::DisplayPathTooLarge)?;
+        if start_line == 0
+            || start_column == 0
+            || end_line == 0
+            || end_column == 0
+            || (end_line, end_column) < (start_line, start_column)
+        {
+            return Err(SourceError::InvalidLineState);
+        }
+        let min_start_bytes = u64::from(start_line - 1) + u64::from(start_column - 1);
+        if min_start_bytes > u64::from(byte_range.start()) {
+            return Err(SourceError::InvalidLineState);
+        }
+        let byte_len = u64::from(byte_range.end() - byte_range.start());
+        if byte_len == 0 {
+            if (end_line, end_column) != (start_line, start_column) {
+                return Err(SourceError::InvalidLineState);
+            }
+        } else {
+            let reachable = if end_line == start_line {
+                end_column > start_column && u64::from(end_column - start_column) <= byte_len
+            } else {
+                u64::from(end_line - start_line) + u64::from(end_column - 1) <= byte_len
+            };
+            if !reachable {
+                return Err(SourceError::InvalidLineState);
+            }
+        }
+        Ok(Self {
+            canonical_module,
+            display_path,
+            start_line,
+            start_column,
+            end_line,
+            end_column,
+            byte_range,
+        })
+    }
+
+    /// Returns the defining module's canonical identity.
+    #[must_use]
+    pub const fn canonical_module(&self) -> &crate::module::CanonicalModuleId {
+        &self.canonical_module
+    }
+
+    /// Returns the path rendered in diagnostics.
+    #[must_use]
+    pub fn display_path(&self) -> &str {
+        &self.display_path
+    }
+
+    /// Returns the one-based inclusive start line.
+    #[must_use]
+    pub const fn start_line(&self) -> u32 {
+        self.start_line
+    }
+
+    /// Returns the one-based inclusive start Unicode-scalar column.
+    #[must_use]
+    pub const fn start_column(&self) -> u32 {
+        self.start_column
+    }
+
+    /// Returns the one-based exclusive end line.
+    #[must_use]
+    pub const fn end_line(&self) -> u32 {
+        self.end_line
+    }
+
+    /// Returns the one-based exclusive end Unicode-scalar column.
+    #[must_use]
+    pub const fn end_column(&self) -> u32 {
+        self.end_column
+    }
+
+    /// Returns the one-based start and end display positions.
+    #[must_use]
+    pub const fn location(&self) -> SourceLocation {
+        SourceLocation {
+            start: LineColumn {
+                line: self.start_line,
+                column: self.start_column,
+            },
+            end: LineColumn {
+                line: self.end_line,
+                column: self.end_column,
+            },
+        }
+    }
+
+    /// Returns the half-open UTF-8 byte range in the defining source.
+    #[must_use]
+    pub const fn byte_range(&self) -> ByteRange {
+        self.byte_range
+    }
+}
+
 /// A source file or span cannot be represented safely.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SourceError {
@@ -799,11 +988,122 @@ impl Error for SourceError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::module::CanonicalModuleId;
+    use std::path::PathBuf;
 
     #[test]
     fn source_id_allocation_reserves_maximum_as_the_exhaustion_sentinel() {
         let allocator = SourceIdAllocator::with_next(u32::MAX);
 
         assert_eq!(allocator.allocate(), Err(SourceError::SourceIdExhausted));
+    }
+
+    #[test]
+    fn declaration_provenance_extracts_coordinates_and_checks_invariants() {
+        let text = "pub id : Int -> Int\npub f : String -> Int\n";
+        let source = SourceFile::new("/tmp/dep.ash", text).unwrap();
+        let start = u32::try_from(text.find("f :").unwrap()).unwrap();
+        let end = start + 15;
+        let span = source.span(ByteRange::new(start, end).unwrap()).unwrap();
+        let canonical = CanonicalModuleId::CanonicalPath(PathBuf::from("/tmp/dep.ash"));
+
+        let provenance = DeclarationProvenance::from_source(&canonical, &source, span).unwrap();
+        assert_eq!(provenance.canonical_module(), &canonical);
+        assert_eq!(provenance.display_path(), "/tmp/dep.ash");
+        assert_eq!(provenance.start_line(), 2);
+        assert_eq!(provenance.start_column(), 5);
+        assert_eq!(provenance.end_line(), 2);
+        assert_eq!(provenance.end_column(), 20);
+        assert_eq!(provenance.byte_range(), span.range());
+        assert_eq!(provenance.location(), source.location(span).unwrap());
+
+        let other = SourceFile::new("/tmp/other.ash", "x").unwrap();
+        assert!(matches!(
+            DeclarationProvenance::from_source(&canonical, &other, span),
+            Err(SourceError::ForeignSpan { .. })
+        ));
+
+        // Valid boundary cases: empty range and exact-byte multiline range.
+        assert!(
+            DeclarationProvenance::new(
+                canonical.clone(),
+                "/tmp/dep.ash",
+                1,
+                1,
+                1,
+                1,
+                ByteRange::new(0, 0).unwrap(),
+            )
+            .is_ok()
+        );
+        assert!(
+            DeclarationProvenance::new(
+                canonical.clone(),
+                "/tmp/dep.ash",
+                2,
+                3,
+                4,
+                2,
+                ByteRange::new(3, 6).unwrap(),
+            )
+            .is_ok()
+        );
+
+        // Invalid coordinates: zero fields, reversed bounds, empty/non-empty mismatch,
+        // and unreachable start or end coordinates.
+        let invalid_cases = [
+            // Zero start_line / start_column / end_line / end_column.
+            (0, 1, 1, 1, (0, 0)),
+            (1, 0, 1, 1, (0, 0)),
+            (1, 1, 0, 1, (0, 0)),
+            (1, 1, 1, 0, (0, 0)),
+            // end_line < start_line and end_column < start_column on same line.
+            (3, 1, 2, 5, (10, 15)),
+            (2, 5, 2, 4, (10, 15)),
+            // Empty byte_range with non-empty (line, col) delta.
+            (1, 1, 1, 2, (0, 0)),
+            (1, 1, 2, 1, (0, 0)),
+            // Non-empty byte_range with equal (line, col).
+            (1, 1, 1, 1, (0, 1)),
+            (2, 3, 2, 3, (10, 14)),
+            // Unreachable start coordinate.
+            (1, 5, 1, 6, (3, 4)),
+            (3, 2, 3, 3, (2, 3)),
+            // Unreachable end coordinate on same line or across lines.
+            (1, 1, 1, 5, (0, 3)),
+            (1, 1, 3, 3, (0, 3)),
+        ];
+        for (start_line, start_column, end_line, end_column, (byte_start, byte_end)) in
+            invalid_cases
+        {
+            assert_eq!(
+                DeclarationProvenance::new(
+                    canonical.clone(),
+                    "/tmp/dep.ash",
+                    start_line,
+                    start_column,
+                    end_line,
+                    end_column,
+                    ByteRange::new(byte_start, byte_end).unwrap(),
+                ),
+                Err(SourceError::InvalidLineState),
+                "expected InvalidLineState for ({start_line}:{start_column}..{end_line}:{end_column}, {byte_start}..{byte_end})"
+            );
+        }
+    }
+
+    #[test]
+    fn line_column_in_text_matches_source_file_across_utf8_and_newlines() {
+        let text = "alpha\nбългарски\r\nend";
+        let source = SourceFile::new("utf8.ash", text).unwrap();
+        for offset in 0..=text.len() {
+            let offset_u32 = u32::try_from(offset).unwrap();
+            let expected = source.line_column(offset_u32).ok();
+            assert_eq!(line_column_in_text(text, offset_u32), expected);
+        }
+        assert_eq!(
+            line_column_in_text(text, u32::try_from(text.len() + 1).unwrap()),
+            None
+        );
     }
 }

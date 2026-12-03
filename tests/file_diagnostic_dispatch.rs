@@ -18,6 +18,7 @@ fn file_dispatch_reuses_retained_pipeline_sources_and_reason_codes() {
         let failure = run_path(RunConfiguration {
             entry: root.join(fixture),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_err();
         let views = compile_file_diagnostics(&failure).unwrap();

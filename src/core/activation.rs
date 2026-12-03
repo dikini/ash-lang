@@ -34,7 +34,7 @@ pub(crate) enum Step {
     Return(Operand),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Activation {
     pub(crate) parameter: BinderId,
     pub(crate) inputs: u8,

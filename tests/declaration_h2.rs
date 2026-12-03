@@ -16,6 +16,7 @@ fn fixture(name: &str) -> RunConfiguration {
             .join("docs/design/macros/fixtures/hygiene")
             .join(name),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }
 }
 
@@ -94,6 +95,7 @@ fn caller_selected_references_and_introduced_parameters_remain_distinct() {
     let program = compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the caller-selected references and introduced parameters resolve");
     assert_eq!(execute(&program).unwrap().value_display(), "1121");

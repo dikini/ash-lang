@@ -411,3 +411,57 @@ fn parser_json_preserves_order_and_distinct_recovery_causes() {
     );
     assert_eq!(lines[1]["labels"][1]["relationship"], "recovery_position");
 }
+
+#[test]
+fn source_optional_related_provenance_matches_loaded_json_and_short_formats() {
+    use ash::{
+        diagnostic::{Diagnostic, SourceLabel},
+        elaborate::TypeReason,
+        module::CanonicalModuleId,
+        presentation::{compile_type_diagnostic, write_human},
+        source::{ByteRange, DeclarationProvenance},
+    };
+
+    let entry = SourceFile::new("caller.ash", "main () = f(true)\n").unwrap();
+    let dep = SourceFile::new("@ash.prelude", "pub f : Int -> Int\nf x = x\n").unwrap();
+    let entry_span = entry.span(ByteRange::new(12, 16).unwrap()).unwrap();
+    let dep_span = dep.span(ByteRange::new(8, 11).unwrap()).unwrap();
+    let provenance =
+        DeclarationProvenance::from_source(&CanonicalModuleId::Prelude, &dep, dep_span).unwrap();
+
+    let mut diagnostic = Diagnostic::new(
+        TypeReason::BindingInitializer,
+        SourceLabel::new(entry_span, "ignored"),
+    );
+    diagnostic
+        .related
+        .push(SourceLabel::new(dep_span, "ignored").with_provenance(provenance));
+    diagnostic.expected = Some("Int".into());
+    diagnostic.found = Some("Bool".into());
+    let diagnostic = diagnostic.into();
+
+    let loaded = compile_type_diagnostic(&diagnostic, &[&entry, &dep]).unwrap();
+    let absent = compile_type_diagnostic(&diagnostic, &[&entry]).unwrap();
+
+    let mut loaded_json = Vec::new();
+    let mut absent_json = Vec::new();
+    write_json(&mut loaded_json, &loaded).unwrap();
+    write_json(&mut absent_json, &absent).unwrap();
+    assert_eq!(loaded_json, absent_json);
+
+    let catalogue = Catalogue::new(Locale::English).unwrap();
+    let mut loaded_short = Vec::new();
+    let mut absent_short = Vec::new();
+    write_short(&mut loaded_short, &loaded, &catalogue).unwrap();
+    write_short(&mut absent_short, &absent, &catalogue).unwrap();
+    assert_eq!(loaded_short, absent_short);
+
+    let mut absent_human = Vec::new();
+    write_human(&mut absent_human, &absent, &catalogue).unwrap();
+    let rendered = String::from_utf8(absent_human).unwrap();
+    assert!(
+        rendered.contains("  --> @ash.prelude:1:9\n   | "),
+        "unexpected human output:\n{rendered}"
+    );
+    assert!(!rendered.contains("pub f : Int -> Int"));
+}

@@ -291,6 +291,7 @@ fn identity_free_closure_may_capture_a_local_newtype() {
     let observed = ash::driver::run_path(ash::driver::RunConfiguration {
         entry: invoked.0.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the captured offset remains usable after its nominal scope returns");
     assert_eq!(observed.value_display(), "42");
@@ -386,6 +387,7 @@ fn local_representation_may_use_an_enclosing_type_parameter() {
     let observation = ash::driver::run_path(ash::driver::RunConfiguration {
         entry: fixture.0.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("a local representation may use the preceding lexical type scope");
     assert_eq!(observation.value_display(), "42");
@@ -543,6 +545,7 @@ fn deep_local_nominal_scopes_accept_and_reject_on_a_small_stack() {
             ));
             let observation = ash::driver::run_path(ash::driver::RunConfiguration {
                 entry: accepted.0.clone(), roots: ModuleRoots::empty(),
+                cache_dir: None,
             }).unwrap_or_else(|failure| panic!("deep public acceptance: {failure:?}; work={:?}", failure.compilation_work()));
             assert!(matches!(observation.value(), Value::Unit));
             assert_eq!(observation.ty(), &Type::Unit);
@@ -553,6 +556,7 @@ fn deep_local_nominal_scopes_accept_and_reject_on_a_small_stack() {
             ));
             let failure = ash::driver::run_path(ash::driver::RunConfiguration {
                 entry: rejected.0.clone(), roots: ModuleRoots::empty(),
+                cache_dir: None,
             }).expect_err("the deep outward local identity must be rejected");
             let Some(ash::driver::PipelineFailure::Typing(TypeError::Source(diagnostic))) = failure.pipeline_failure() else {
                 panic!("deep escape should remain a source typing error: {failure:?}");

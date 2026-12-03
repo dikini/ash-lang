@@ -17,8 +17,14 @@ mod qualified_registry_tests;
 mod scope_kind_context_tests;
 
 mod checked_owner_anchors;
+mod module_producer;
 mod source_declarations;
 
+pub(crate) use module_producer::validate_effect_module_with_work;
+pub use module_producer::{
+    ProducerValidationOptions, validate_effect_module, validate_effect_module_with_options,
+    validate_pure_module, validate_pure_module_with_options,
+};
 pub(crate) use source_declarations::authenticate_foreign_abstract_source;
 pub(crate) use source_declarations::{AdmittedEffectCoordinates, DeclarationCoordinates};
 
@@ -1634,7 +1640,7 @@ impl ValidationError {
         })
     }
 
-    pub(super) const fn new(reason: ValidationReason, node: Option<NodeId>) -> Self {
+    pub(crate) const fn new(reason: ValidationReason, node: Option<NodeId>) -> Self {
         Self {
             reason,
             node,
@@ -2364,7 +2370,22 @@ fn native_interpretations_are_unique(
     interpretations: &[super::effect::NativeInterpretation],
     work: &mut TypeWorkBudget,
 ) -> Result<bool, ()> {
-    let count = interpretations.len();
+    effect_instances_are_unique_by(interpretations, |item| item.effect(), work)
+}
+
+pub(in crate::core) fn effect_instances_are_unique(
+    instances: &[crate::types::EffectInstance],
+    work: &mut TypeWorkBudget,
+) -> Result<bool, ()> {
+    effect_instances_are_unique_by(instances, |item| item, work)
+}
+
+fn effect_instances_are_unique_by<T>(
+    items: &[T],
+    effect_of: impl Fn(&T) -> &crate::types::EffectInstance,
+    work: &mut TypeWorkBudget,
+) -> Result<bool, ()> {
+    let count = items.len();
     if count < 2 {
         return Ok(true);
     }
@@ -2393,8 +2414,8 @@ fn native_interpretations_are_unique(
                     true
                 } else {
                     crate::types::compare_effect_instances_with_budget(
-                        interpretations[order[left]].effect(),
-                        interpretations[order[right]].effect(),
+                        effect_of(&items[order[left]]),
+                        effect_of(&items[order[right]]),
                         work,
                     )? != std::cmp::Ordering::Greater
                 };
@@ -2416,8 +2437,8 @@ fn native_interpretations_are_unique(
     for pair in order.windows(2) {
         work.charge(1)?;
         if crate::types::compare_effect_instances_with_budget(
-            interpretations[pair[0]].effect(),
-            interpretations[pair[1]].effect(),
+            effect_of(&items[pair[0]]),
+            effect_of(&items[pair[1]]),
             work,
         )? == std::cmp::Ordering::Equal
         {
@@ -2434,6 +2455,7 @@ struct Validator<'program, 'source, F: CoreOperationFamily = PureOperationFamily
     linked: Option<&'program crate::evidence_validation::ValidatedInterfaceProgram>,
     macro_entry: Option<MacroEntryContract>,
     prepared_owner_anchors: Option<&'program GeneratedParameterAnchors>,
+    module_context: Option<&'program module_producer::ModuleValidationContext<'program>>,
     checked_owner_anchors_authenticated: Cell<bool>,
 
     execution_metadata: Option<super::capture::ExecutionMetadata>,
@@ -2485,6 +2507,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             linked: None,
             macro_entry: None,
             prepared_owner_anchors: None,
+            module_context: None,
             checked_owner_anchors_authenticated: Cell::new(false),
 
             execution_metadata: None,
@@ -2541,12 +2564,27 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         let nominal_parameter_owners = self.validate_registry()?;
         let mut usage_source_work =
             TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
-        let usage_source = source_declarations::authenticate_usage(
-            &self.program.registry,
-            &self.sources,
-            self.module_sources.as_ref(),
-            &mut usage_source_work,
-        );
+        let usage_source = if let Some(ctx) = self.module_context {
+            let relation = self
+                .module_sources
+                .as_ref()
+                .ok_or_else(|| ValidationError::new(ValidationReason::Registry, None))?;
+            source_declarations::authenticate_usage_for_module(
+                &self.program.registry,
+                &self.sources,
+                relation,
+                ctx.module,
+                ctx.admitted_foreign_builtin,
+                &mut usage_source_work,
+            )
+        } else {
+            source_declarations::authenticate_usage(
+                &self.program.registry,
+                &self.sources,
+                self.module_sources.as_ref(),
+                &mut usage_source_work,
+            )
+        };
         self.charge_type_work(usage_source_work.used())?;
         let usage_source = usage_source?;
         self.validate_scope_source_envelopes(usage_source.as_ref())?;
@@ -2654,10 +2692,55 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
     }
 
     fn validate_foreign_callable_sources(&self) -> Result<(), ValidationError> {
+        let invalid = || ValidationError::new(ValidationReason::Registry, None);
+        if let Some(ctx) = self.module_context {
+            let modules = self.module_sources.as_ref().ok_or_else(invalid)?;
+            let mut work = TypeWorkBudget::with_limit(
+                self.type_work_limit.saturating_sub(self.type_work.get()),
+            );
+            let result = (|| {
+                work.charge(ctx.local_definitions.len())
+                    .map_err(|()| ValidationError::new(ValidationReason::Resource, None))?;
+                if ctx.local_definitions.len() != ctx.local_schemes.len() {
+                    return Err(invalid());
+                }
+                for (definition, scheme) in
+                    ctx.local_definitions.iter().zip(ctx.local_schemes.iter())
+                {
+                    match definition.kind() {
+                        crate::resolved::ResolvedDefinitionKind::ForeignCallable(callable) => {
+                            source_declarations::authenticate_foreign_callable(
+                                callable,
+                                scheme,
+                                &self.program.registry,
+                                &self.sources,
+                                modules,
+                                &mut work,
+                            )?;
+                        }
+                        crate::resolved::ResolvedDefinitionKind::CompilerSyntaxCallable(
+                            callable,
+                        ) => {
+                            source_declarations::authenticate_compiler_syntax_callable(
+                                callable,
+                                scheme,
+                                &self.program.registry,
+                                &self.sources,
+                                modules,
+                                &mut work,
+                            )?;
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(())
+            })();
+            self.charge_type_work(work.used())?;
+            return result;
+        }
         let Some(linked) = self.linked else {
             return Ok(());
         };
-        let invalid = || ValidationError::new(ValidationReason::Registry, None);
         let modules = self.module_sources.as_ref().ok_or_else(invalid)?;
         let mut work =
             TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
@@ -2707,12 +2790,23 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
     fn derive_execution_metadata(&mut self) -> Result<(), ValidationError> {
         let mut work =
             TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
-        let result = super::capture::execution_metadata(
-            &self.program.nodes,
-            self.program.root,
-            &self.program.registry,
-            &mut work,
-        );
+        let result = if let Some(ctx) = self.module_context {
+            super::capture::execution_metadata_for_module(
+                &self.program.nodes,
+                self.program.root,
+                &self.program.registry,
+                &ctx.imported_direct_intrinsics,
+                ctx.module,
+                &mut work,
+            )
+        } else {
+            super::capture::execution_metadata(
+                &self.program.nodes,
+                self.program.root,
+                &self.program.registry,
+                &mut work,
+            )
+        };
         self.charge_type_work(work.used())?;
         self.execution_metadata = Some(result.map_err(|failure| {
             ValidationError::new(
@@ -3306,6 +3400,59 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 return Err(ValidationError::new(ValidationReason::NodeType, None));
             }
             let owner = crate::resolved::OwnerId::Interface(method.id.interface());
+            if let Some(ctx) = self.module_context
+                && method.id.interface().module() != ctx.module
+            {
+                let Some(ext_iface) = ctx.external_interfaces.get(&method.id.interface()) else {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                };
+                self.charge_type_work(method.inherited_parameters.len())?;
+                if ext_iface.parameters.len() != method.interface_parameters.len()
+                    || !ext_iface
+                        .parameters
+                        .iter()
+                        .map(|(id, _)| *id)
+                        .eq(method.interface_parameters.iter().copied())
+                    || !ext_iface.methods.iter().any(|m| m.id == method.id)
+                    || method.inherited_parameters.len() != method.interface_parameters.len()
+                    || method
+                        .inherited_parameters
+                        .iter()
+                        .zip(&method.interface_parameters)
+                        .enumerate()
+                        .any(|(slot, (role, binder))| {
+                            role.owner != owner
+                                || usize::try_from(role.slot) != Ok(slot)
+                                || role.binder != *binder
+                        })
+                {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                }
+                previous_method = Some(method.id);
+                if let Some((interface, parameters)) = previous_interface_parameters
+                    && interface == method.id.interface()
+                    && parameters != method.interface_parameters.as_ref()
+                {
+                    return Err(ValidationError::new(ValidationReason::NodeType, None));
+                }
+                previous_interface_parameters =
+                    Some((method.id.interface(), method.interface_parameters.as_ref()));
+                let mut previous_parameter = None;
+                for (parameter, (_, kind)) in method
+                    .interface_parameters
+                    .iter()
+                    .zip(ext_iface.parameters.iter())
+                {
+                    if parameter.module() != Some(method.id.interface().module())
+                        || previous_parameter.is_some_and(|previous| previous >= parameter.local())
+                    {
+                        return Err(ValidationError::new(ValidationReason::NodeType, None));
+                    }
+                    previous_parameter = Some(parameter.local());
+                    self.charge_kind(kind)?;
+                }
+                continue;
+            }
             let signature = self
                 .program
                 .registry
@@ -3387,6 +3534,12 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         };
 
         for owner in catalog.implementation_owners() {
+            if self
+                .module_context
+                .is_some_and(|ctx| owner.implementation.implementation().module() != ctx.module)
+            {
+                continue;
+            }
             validate_application(
                 self,
                 owner.implementation.method(),
@@ -3410,6 +3563,9 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             )?;
         }
         for domain in catalog.domains() {
+            if !self.domain_is_local_to_module(domain.owner) {
+                continue;
+            }
             validate_application(
                 self,
                 domain.method,
@@ -3711,12 +3867,28 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         Ok(contains_tail)
     }
 
+    fn domain_is_local_to_module(&self, owner: MethodEvidenceOwner) -> bool {
+        let Some(ctx) = self.module_context else {
+            return true;
+        };
+        let owner_module = match owner {
+            MethodEvidenceOwner::Global(binder) => binder.module(),
+            MethodEvidenceOwner::Implementation(implementation) => {
+                Some(implementation.implementation().module())
+            }
+        };
+        owner_module == Some(ctx.module)
+    }
+
     fn validate_method_evidence_domain_order(
         &self,
         anchors: &HashMap<NodeId, &MethodEvidenceAnchor>,
     ) -> Result<(), ValidationError> {
         let domains = self.program.method_evidence.domains();
         for (domain_index, domain) in domains.iter().enumerate() {
+            if !self.domain_is_local_to_module(domain.owner) {
+                continue;
+            }
             self.charge_type_work(1)?;
             self.charge_type_work(anchors.len())?;
             let current = anchors
@@ -3779,6 +3951,9 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
     ) -> Result<(), ValidationError> {
         let domains = self.program.method_evidence.domains();
         for (index, domain) in domains.iter().enumerate() {
+            if !self.domain_is_local_to_module(domain.owner) {
+                continue;
+            }
             self.charge_type_work(1)?;
             self.charge_type_work(anchors.len())?;
             let domain_anchor = anchors
@@ -5924,7 +6099,10 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 return Err(ValidationError::new(ValidationReason::Registry, None));
             }
         } else {
-            let expected = self.program.generated_parameter_anchors.orders();
+            let expected = self
+                .prepared_owner_anchors
+                .unwrap_or(&self.program.generated_parameter_anchors)
+                .orders();
             if expected.len() != actual.len()
                 || expected.iter().any(|(owner, original)| {
                     !actual
@@ -6328,6 +6506,39 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             .try_reserve(registry.abstract_nominal_kind_count())
             .map_err(|_| ValidationError::new(ValidationReason::Resource, None))?;
         for (id, kind, origin) in registry.abstract_nominal_kind_entries() {
+            if let Some(ctx) = self.module_context
+                && id.module() != ctx.module
+            {
+                if id.module().is_builtin_foreign() && id.declaration() == 0 {
+                    if ctx.admitted_foreign_builtin != Some(id.module())
+                        || !matches!(
+                            kind,
+                            crate::resolved::NonMaterializedNominalKind::Ordinary(Kind::Type)
+                        )
+                    {
+                        return Err(ValidationError::new(ValidationReason::Registry, None));
+                    }
+                } else {
+                    let Some(ext) = ctx.external_nominals.get(&id) else {
+                        return Err(ValidationError::new(ValidationReason::Registry, None));
+                    };
+                    if registry.nominal_usage(id) != Some(ext.usage) {
+                        return Err(ValidationError::new(ValidationReason::Registry, None));
+                    }
+                    let expected_kind =
+                        ext.parameters.iter().rev().fold(Kind::Type, |acc, (_, k)| {
+                            Kind::Arrow(Box::new(k.clone()), Box::new(acc))
+                        });
+                    let crate::resolved::NonMaterializedNominalKind::Ordinary(actual) = kind;
+                    if !self.same_kind_charged(actual, &expected_kind)? {
+                        return Err(ValidationError::new(ValidationReason::Registry, None));
+                    }
+                }
+                if !nonmaterialized_nominals.insert(id) {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                }
+                continue;
+            }
             let source = relation
                 .get(&id.module())
                 .and_then(|source| self.sources.get(source))
@@ -6379,6 +6590,36 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
 
         for nominal in nominals {
             let module = nominal.id.module();
+            if let Some(ctx) = self.module_context
+                && module != ctx.module
+            {
+                let Some(ext) = ctx.external_nominals.get(&nominal.id) else {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                };
+                if nominal.declaration_kind != ext.declaration_kind
+                    || nominal.usage != ext.usage
+                    || nominal.support != ext.support
+                    || !nominal_ids.insert(nominal.id)
+                    || !origin_depth_within_limit(&nominal.origin)
+                {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                }
+                if let Some(repr) = &nominal.representation {
+                    let Some(ext_repr) = &ext.representation else {
+                        return Err(ValidationError::new(ValidationReason::Registry, None));
+                    };
+                    if !self.same_type_charged(repr, ext_repr)? {
+                        return Err(ValidationError::new(ValidationReason::Registry, None));
+                    }
+                }
+                if nominal.constructors.len() != ext.constructors.len()
+                    || nominal.constructors != ext.constructors
+                {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                }
+                self.validate_origin(&nominal.origin, self.program.root)?;
+                continue;
+            }
             // Pay for retaining and comparing a full span before growing the map.
             self.charge_type_work(2)?;
             if !previous_nominal.contains_key(&module) {
@@ -6475,6 +6716,18 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 let Some(module) = parameter.id.module() else {
                     return Err(ValidationError::new(ValidationReason::Registry, None));
                 };
+                if let Some(ctx) = self.module_context
+                    && module != ctx.module
+                {
+                    self.charge_type_work(1)?;
+                    if !origin_depth_within_limit(&parameter.origin)
+                        || !valid_upper_spelling(&parameter.spelling)
+                    {
+                        return Err(ValidationError::new(ValidationReason::Registry, None));
+                    }
+                    self.validate_origin(&parameter.origin, self.program.root)?;
+                    continue;
+                }
                 let Some(source) = relation.get(&module).copied() else {
                     return Err(ValidationError::new(ValidationReason::Registry, None));
                 };
@@ -6588,6 +6841,26 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 }
                 previous_parameter_start = Some(parameter_range.start());
             }
+            if let Some(ctx) = self.module_context
+                && nominal.id.module() != ctx.module
+            {
+                let Some(ext) = ctx.external_nominals.get(&nominal.id) else {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                };
+                if parameters.len() != ext.parameters.len() {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                }
+                for (actual, (expected_id, expected_kind)) in
+                    parameters.iter().zip(ext.parameters.iter())
+                {
+                    if actual.id != *expected_id
+                        || !self.same_kind_charged(&actual.kind, expected_kind)?
+                    {
+                        return Err(ValidationError::new(ValidationReason::Registry, None));
+                    }
+                }
+                continue;
+            }
             let source = relation
                 .get(&nominal.id.module())
                 .copied()
@@ -6611,6 +6884,47 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         )?;
         for constructor in constructors {
             let module = constructor.owner.module();
+            if let Some(ctx) = self.module_context
+                && module != ctx.module
+            {
+                let Some(ext) = ctx.external_constructors.get(&constructor.id) else {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                };
+                if constructor.owner != ext.owner
+                    || constructor.id.owner() != constructor.owner
+                    || !nominal_ids.contains(&constructor.owner)
+                    || constructor.spelling != ext.spelling
+                    || !constructor_ids.insert(constructor.id)
+                    || !origin_depth_within_limit(&constructor.origin)
+                {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                }
+                let expected_payload = if constructor.payload.is_some()
+                    && ext.payload.is_none()
+                    && ctx
+                        .external_nominals
+                        .get(&constructor.owner)
+                        .is_some_and(|owner| {
+                            owner.declaration_kind == ResolvedNominalDeclarationKind::Newtype
+                        }) {
+                    ctx.external_nominals
+                        .get(&constructor.owner)
+                        .and_then(|owner| owner.representation.as_ref())
+                } else {
+                    ext.payload.as_ref()
+                };
+                match (constructor.payload.as_ref(), expected_payload) {
+                    (Some(a), Some(b)) => {
+                        if !self.same_type_charged(a, b)? {
+                            return Err(ValidationError::new(ValidationReason::Registry, None));
+                        }
+                    }
+                    (None, None) => {}
+                    _ => return Err(ValidationError::new(ValidationReason::Registry, None)),
+                }
+                self.validate_origin(&constructor.origin, self.program.root)?;
+                continue;
+            }
             self.charge_type_work(2)?;
             if !previous_constructor.contains_key(&module) {
                 let growth = if previous_constructor.len() == previous_constructor.capacity() {
@@ -7098,6 +7412,66 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     .ok_or_else(|| ValidationError::new(ValidationReason::Resource, None))?,
             )?;
             let module = effect.id.module();
+            if let Some(ctx) = self.module_context
+                && module != ctx.module
+            {
+                let Some(ext) = ctx.external_effects.get(&effect.id) else {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                };
+                if effect.spelling != ext.spelling
+                    || effect.public != ext.public
+                    || effect.parameters.len() != ext.parameters.len()
+                    || effect.operations.len() != ext.operations.len()
+                    || self.program.registry.effect(effect.id) != Some(effect)
+                {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                }
+                match (&effect.native_contract, &ext.native_contract) {
+                    (Some(a), Some(b)) => {
+                        if !a.same_contract(b) {
+                            return Err(ValidationError::new(ValidationReason::Registry, None));
+                        }
+                    }
+                    (None, None) => {}
+                    _ => return Err(ValidationError::new(ValidationReason::Registry, None)),
+                }
+                for (actual, (expected_id, expected_kind)) in
+                    effect.parameters.iter().zip(ext.parameters.iter())
+                {
+                    self.charge_type_work(2)?;
+                    parameter_owners
+                        .try_reserve(1)
+                        .map_err(|_| ValidationError::new(ValidationReason::Resource, None))?;
+                    let Some(canonical) = self.program.registry.type_variable(actual.id) else {
+                        return Err(ValidationError::new(ValidationReason::Registry, None));
+                    };
+                    if actual.id != *expected_id
+                        || !self.same_kind_charged(&actual.kind, expected_kind)?
+                        || !self.same_registry_type_variable(canonical, actual)?
+                        || parameter_owners
+                            .insert(actual.id, RegistryParameterOwner::Effect(effect.id))
+                            .is_some()
+                    {
+                        return Err(ValidationError::new(ValidationReason::Registry, None));
+                    }
+                }
+                for (actual, expected) in effect.operations.iter().zip(ext.operations.iter()) {
+                    self.charge_type_work(1)?;
+                    if actual.id != expected.id
+                        || actual.spelling != expected.spelling
+                        || !origin_depth_within_limit(&actual.origin)
+                        || !self.same_type_charged(&actual.annotation.ty, &expected.ty)?
+                    {
+                        return Err(ValidationError::new(ValidationReason::Registry, None));
+                    }
+                    self.validate_origin(&actual.origin, self.program.root)?;
+                }
+                if !origin_depth_within_limit(&effect.origin) {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                }
+                self.validate_origin(&effect.origin, self.program.root)?;
+                continue;
+            }
 
             let expected_source = module_sources
                 .and_then(|relation| relation.get(&module).copied())
@@ -7904,6 +8278,9 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                             kinds
                                 .get(&id)
                                 .is_some_and(|(kind, _)| **kind == Kind::Scope)
+                                || self.module_context.is_some_and(|ctx| {
+                                    ctx.external_type_variable_kinds.get(&id) == Some(&Kind::Scope)
+                                })
                         },
                         &mut work,
                     )
@@ -7947,7 +8324,12 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     super::qualification::check_qualification_metadata_with_scope_lookup(
                         &self.program.registry,
                         ty,
-                        &|id| scopes.contains(&id),
+                        &|id| {
+                            scopes.contains(&id)
+                                || self.module_context.is_some_and(|ctx| {
+                                    ctx.external_type_variable_kinds.get(&id) == Some(&Kind::Scope)
+                                })
+                        },
                         &mut work,
                     )
                 }
@@ -8436,10 +8818,20 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                                 .program
                                 .registry
                                 .type_variable(identity)
-                                .map(|parameter| &parameter.kind),
-                            crate::types::TypeVariableId::Generated(_) => {
-                                type_binders.get(&identity).map(|(kind, _)| *kind)
-                            }
+                                .map(|parameter| &parameter.kind)
+                                .or_else(|| {
+                                    self.module_context.and_then(|ctx| {
+                                        ctx.external_type_variable_kinds.get(&identity)
+                                    })
+                                }),
+                            crate::types::TypeVariableId::Generated(_) => type_binders
+                                .get(&identity)
+                                .map(|(kind, _)| *kind)
+                                .or_else(|| {
+                                    self.module_context.and_then(|ctx| {
+                                        ctx.external_type_variable_kinds.get(&identity)
+                                    })
+                                }),
                         },
                         MonotypeVariableKinds::CatalogOwner(parameters) => {
                             self.charge_type_work(parameters.len())?;
@@ -8614,6 +9006,11 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                             if let Some(parameter) = self.program.registry.type_variable(*identity)
                             {
                                 &parameter.kind
+                            } else if let Some(kind) = self
+                                .module_context
+                                .and_then(|ctx| ctx.external_type_variable_kinds.get(identity))
+                            {
+                                kind
                             } else {
                                 self.charge_type_work(1)?;
 
@@ -8623,6 +9020,11 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                         crate::types::TypeVariableId::Generated(_) => {
                             if let Some((kind, _)) = type_binders.get(identity) {
                                 *kind
+                            } else if let Some(kind) = self
+                                .module_context
+                                .and_then(|ctx| ctx.external_type_variable_kinds.get(identity))
+                            {
+                                kind
                             } else {
                                 self.charge_type_work(1)?;
                                 return Err(ValidationError::with_cause(
@@ -8989,10 +9391,18 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                         .program
                         .registry
                         .type_variable(*parameter)
-                        .map(|parameter| &parameter.kind),
-                    crate::types::TypeVariableId::Generated(_) => {
-                        type_binders.get(parameter).map(|(kind, _)| *kind)
-                    }
+                        .map(|parameter| &parameter.kind)
+                        .or_else(|| {
+                            self.module_context
+                                .and_then(|ctx| ctx.external_type_variable_kinds.get(parameter))
+                        }),
+                    crate::types::TypeVariableId::Generated(_) => type_binders
+                        .get(parameter)
+                        .map(|(kind, _)| *kind)
+                        .or_else(|| {
+                            self.module_context
+                                .and_then(|ctx| ctx.external_type_variable_kinds.get(parameter))
+                        }),
                 };
                 let Some(canonical) = canonical else {
                     self.charge_type_work(1)?;
@@ -9225,16 +9635,28 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
     }
 
     fn validate_span(&self, span: Span, node: NodeId) -> Result<(), ValidationError> {
-        let Some(source) = self.sources.get(&span.source()) else {
-            return Err(ValidationError::with_cause(
-                ValidationCause::UnadmittedOriginSource,
+        if let Some(source) = self.sources.get(&span.source()) {
+            source.span(span.range()).map_err(|error| {
+                ValidationError::with_cause(ValidationCause::InvalidOriginSpan(error), Some(node))
+            })?;
+            return Ok(());
+        }
+        if let Some(ctx) = self.module_context
+            && let Some(&byte_len) = ctx.external_source_bounds.get(&span.source())
+        {
+            let range = span.range();
+            if range.start() <= range.end() && range.end() <= byte_len {
+                return Ok(());
+            }
+            return Err(ValidationError::new(
+                ValidationReason::Provenance,
                 Some(node),
             ));
-        };
-        source.span(span.range()).map_err(|error| {
-            ValidationError::with_cause(ValidationCause::InvalidOriginSpan(error), Some(node))
-        })?;
-        Ok(())
+        }
+        Err(ValidationError::with_cause(
+            ValidationCause::UnadmittedOriginSource,
+            Some(node),
+        ))
     }
 
     fn validation_roots(&self) -> &[NodeId] {
@@ -9477,7 +9899,11 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             }
             return Err(ValidationError::new(invalid_type, Some(node)));
         }
-        if self.binders.contains_key(&binder.id()) {
+        if self.binders.contains_key(&binder.id())
+            || self
+                .module_context
+                .is_some_and(|ctx| ctx.external_definitions.contains_key(&binder.id()))
+        {
             return Err(ValidationError::with_cause(
                 ValidationCause::DuplicateBinder,
                 Some(node),
@@ -9644,6 +10070,13 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                         .binders
                         .get(&variable.binder())
                         .map(|binder| binder.ty())
+                        .or_else(|| {
+                            self.module_context.and_then(|ctx| {
+                                ctx.external_definitions
+                                    .get(&variable.binder())
+                                    .map(|ext| &ext.core_type)
+                            })
+                        })
                         .ok_or_else(|| {
                             ValidationError::with_cause(
                                 ValidationCause::UnknownVariableBinder,
@@ -10940,6 +11373,11 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         }
         let mut first = None;
         for (key, requirement) in &analysis.root_requirements {
+            if let (ScopeRequirementKey::Binder(binder), Some(ctx)) = (key, self.module_context)
+                && ctx.external_definitions.contains_key(binder)
+            {
+                continue;
+            }
             if first.is_none_or(|(_, previous): (_, &ScopeRequirement)| {
                 requirement.occurrence.value() < previous.occurrence.value()
             }) {
@@ -12115,12 +12553,27 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
     ) -> Result<(), ValidationError> {
         let mut usage_source_work =
             TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
-        let usage_source = source_declarations::authenticate_usage(
-            &self.program.registry,
-            &self.sources,
-            self.module_sources.as_ref(),
-            &mut usage_source_work,
-        );
+        let usage_source = if let Some(ctx) = self.module_context {
+            let relation = self
+                .module_sources
+                .as_ref()
+                .ok_or_else(|| ValidationError::new(ValidationReason::Registry, None))?;
+            source_declarations::authenticate_usage_for_module(
+                &self.program.registry,
+                &self.sources,
+                relation,
+                ctx.module,
+                ctx.admitted_foreign_builtin,
+                &mut usage_source_work,
+            )
+        } else {
+            source_declarations::authenticate_usage(
+                &self.program.registry,
+                &self.sources,
+                self.module_sources.as_ref(),
+                &mut usage_source_work,
+            )
+        };
         self.charge_type_work(usage_source_work.used())?;
         let usage_source = usage_source?;
         self.validate_scope_source_envelopes(usage_source.as_ref())?;
@@ -12572,9 +13025,15 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
                     .native_symbol(request.operation())
                     .is_none()
                 {
-                    let contract = self.macro_entry.ok_or_else(|| {
-                        ValidationError::new(ValidationReason::Registry, Some(id))
-                    })?;
+                    let syntax_module = if let Some(contract) = self.macro_entry {
+                        contract.syntax_module
+                    } else if let Some(ctx) = self.module_context {
+                        ctx.syntax_module.ok_or_else(|| {
+                            ValidationError::new(ValidationReason::Registry, Some(id))
+                        })?
+                    } else {
+                        return Err(ValidationError::new(ValidationReason::Registry, Some(id)));
+                    };
                     let declaration = self
                         .program
                         .registry
@@ -12582,41 +13041,45 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
                         .ok_or_else(|| {
                             ValidationError::new(ValidationReason::Registry, Some(id))
                         })?;
-                    let source = self
-                        .module_sources
-                        .as_ref()
-                        .and_then(|modules| modules.get(&contract.syntax_module))
-                        .and_then(|source| self.sources.get(source))
-                        .ok_or_else(|| {
-                            ValidationError::new(ValidationReason::Registry, Some(id))
-                        })?;
-                    if declaration.id.module() != contract.syntax_module
+                    if declaration.id.module() != syntax_module
                         || declaration.spelling != "Ops"
                         || !request.effect().arguments().is_empty()
                         || request.operation().owner() != declaration.id
                     {
                         return Err(ValidationError::new(ValidationReason::Registry, Some(id)));
                     }
-                    let mut work = TypeWorkBudget::with_limit(
-                        self.type_work_limit.saturating_sub(self.type_work.get()),
-                    );
-                    let authentic = crate::compiler_syntax::authenticate_declaration(
-                        &self.program.registry,
-                        declaration,
-                        source,
-                        &mut work,
-                    );
-                    self.charge_type_work(work.used())?;
-                    if !authentic.map_err(|failure| {
-                        ValidationError::new(
-                            if failure == crate::resolved::ResolvedBuildFailure::TypeResource {
-                                ValidationReason::Resource
-                            } else {
-                                ValidationReason::Registry
-                            },
-                            Some(id),
-                        )
-                    })? {
+                    if let Some(source) = self
+                        .module_sources
+                        .as_ref()
+                        .and_then(|modules| modules.get(&syntax_module))
+                        .and_then(|source| self.sources.get(source))
+                    {
+                        let mut work = TypeWorkBudget::with_limit(
+                            self.type_work_limit.saturating_sub(self.type_work.get()),
+                        );
+                        let authentic = crate::compiler_syntax::authenticate_declaration(
+                            &self.program.registry,
+                            declaration,
+                            source,
+                            &mut work,
+                        );
+                        self.charge_type_work(work.used())?;
+                        if !authentic.map_err(|failure| {
+                            ValidationError::new(
+                                if failure == crate::resolved::ResolvedBuildFailure::TypeResource {
+                                    ValidationReason::Resource
+                                } else {
+                                    ValidationReason::Registry
+                                },
+                                Some(id),
+                            )
+                        })? {
+                            return Err(ValidationError::new(ValidationReason::Registry, Some(id)));
+                        }
+                    } else if !self
+                        .module_context
+                        .is_some_and(|ctx| ctx.external_effects.contains_key(&declaration.id))
+                    {
                         return Err(ValidationError::new(ValidationReason::Registry, Some(id)));
                     }
                 }
@@ -15344,6 +15807,7 @@ mod tests {
             let compiled = crate::driver::compile_path(crate::driver::RunConfiguration {
                 entry,
                 roots: ModuleRoots::empty(),
+                cache_dir: None,
             })
             .unwrap();
             let (program, provenance) = compiled.effect_build_input().unwrap();
@@ -18364,6 +18828,7 @@ machine_one () = match M.i32_from_int 1 {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/surface-macros/generated-newtype/entry.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("the generated newtype graph must compile");
         let (program, provenance) = compiled
@@ -18535,6 +19000,7 @@ machine_one () = match M.i32_from_int 1 {
                     .join("tests/fixtures/surface-macros/procedural-newtype")
                     .join(name),
                 roots: ModuleRoots::empty(),
+                cache_dir: None,
             })
             .expect("the procedural pair graph must compile")
         };
@@ -18709,6 +19175,7 @@ machine_one () = match M.i32_from_int 1 {
                 entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("tests/fixtures/surface-macros/procedural-newtype/pair.ash"),
                 roots: ModuleRoots::empty(),
+                cache_dir: None,
             },
             |mut forged, sources, modules, linked| {
                 reached_linked_validation = true;
@@ -18746,6 +19213,7 @@ machine_one () = match M.i32_from_int 1 {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/surface-macros/template-annotation/generic_pair.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("the generated generic newtype graph must compile");
         let (program, provenance) = compiled.effect_build_input().unwrap();
@@ -20642,6 +21110,7 @@ machine_one () = match M.i32_from_int 1 {
         let configuration = || crate::driver::RunConfiguration {
             entry: entry.clone(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         let compiled =
             crate::driver::compile_path(configuration()).expect("the original graph compiles");
@@ -20794,6 +21263,7 @@ machine_one () = match M.i32_from_int 1 {
                 entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("docs/design/macros/fixtures/derives/nested.ash"),
                 roots: ModuleRoots::empty(),
+                cache_dir: None,
             }
         }
 
@@ -20955,6 +21425,7 @@ machine_one () = match M.i32_from_int 1 {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/derives/nested.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         let compiled = crate::driver::compile_path_with_effect_validation_for_test(
             configuration(),
@@ -26797,6 +27268,7 @@ machine_one () = match M.i32_from_int 1 {
                 RunConfiguration {
                     entry: entry.clone(),
                     roots: ModuleRoots::empty(),
+                    cache_dir: None,
                 },
                 |mut raw, sources, modules, linked| {
                     let root = raw.root.index().unwrap();
@@ -27534,6 +28006,7 @@ machine_one () = match M.i32_from_int 1 {
         let compiled = crate::driver::compile_path(crate::driver::RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap();
         let (program, provenance) = compiled.effect_build_input().unwrap();

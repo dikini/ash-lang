@@ -31,6 +31,7 @@ impl Fixture {
         RunConfiguration {
             entry: self.0.join("entry.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         }
     }
 }

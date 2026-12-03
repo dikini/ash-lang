@@ -136,6 +136,19 @@ requires completed parity and corruption-recovery evidence. Publish every file
 by content-addressed name using a unique same-directory temp file and atomic
 `rename()`.
 
+Source-absent reuse in this milestone starts with an artifact issued by this
+compiler after local producer verification against source. The compiler retains
+authority for the exact encoded bytes. A file copy must match that authority
+before graph discovery decodes its Summary. A private cache hit cannot issue
+this authority. The opt-in private cache directory remains in the caller's
+local trust domain and its inputs must match the current source graph.
+Check recorded dependency contracts and selected syntax inputs before exposing
+the artifact's exports or running its transformers. A change to the selected
+procedural syntax artifact closure requires fresh producer verification. Local
+syntax artifacts may retain the producer source in-process for quotation and
+diagnostic coordinates. Human diagnostics use coordinate-only labels for
+these producers.
+
 For later source-free Core distribution, pin compatibility to `(Ash milestone,
 Core dialect and container format revision)` and verify Core against the
 Verified Module Summary once on first admission with a locally cached receipt

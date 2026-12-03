@@ -424,18 +424,35 @@ const INVALID_CASES: &[InvalidCase] = &[
     },
 ];
 
+fn ash_command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ash"));
+    command
+        .env_remove("ASH_CACHE_DIR")
+        .args(["--message-format", "json"]);
+    command
+}
+
 fn ash(path: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_ash"))
-        .args(["--message-format", "json"])
+    ash_command()
         .arg(path)
         .output()
         .expect("the Ash executable should start")
+}
+
+fn cached_ash(path: &Path, cache: &Path) -> std::process::Output {
+    ash_command()
+        .arg("--cache-dir")
+        .arg(cache)
+        .arg(path)
+        .output()
+        .expect("run Ash with incremental caching")
 }
 
 fn run(path: impl Into<PathBuf>) -> Result<ash::driver::Observation, FileFailure> {
     run_path(RunConfiguration {
         entry: path.into(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
 }
 
@@ -470,32 +487,79 @@ fn every_valid_corpus_presentation_has_its_exact_library_and_cli_observation() {
     }
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
-struct StandaloneBuildDirectory(PathBuf);
+struct TempDirectory(PathBuf);
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
-impl Drop for StandaloneBuildDirectory {
+impl Drop for TempDirectory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
-fn standalone_build_directory() -> StandaloneBuildDirectory {
-    let directory = StandaloneBuildDirectory(std::env::temp_dir().join(format!(
-        "ash-corpus-standalone-{}-{}",
+fn temp_directory(tag: &str) -> TempDirectory {
+    let directory = TempDirectory(std::env::temp_dir().join(format!(
+        "ash-corpus-{tag}-{}-{}",
         std::process::id(),
         TEMP_IDS.fetch_add(1, Ordering::Relaxed)
     )));
-    fs::create_dir(&directory.0).expect("create standalone build directory");
+    fs::create_dir(&directory.0).expect("create corpus test directory");
     directory
+}
+
+#[test]
+fn cold_and_warm_incremental_cli_match_the_corpus() {
+    let directory = temp_directory("incremental");
+    let paths = VALID_CASES
+        .iter()
+        .map(|case| case.path)
+        .chain(INVALID_CASES.iter().map(|case| case.path));
+    for path in paths {
+        let baseline = ash(Path::new(path));
+        for pass in ["cold", "warm"] {
+            let actual = cached_ash(Path::new(path), &directory.0);
+            assert_eq!(actual.status, baseline.status, "{path}, {pass}: {actual:?}");
+            assert_eq!(actual.stdout, baseline.stdout, "{path}, {pass}");
+            assert_eq!(actual.stderr, baseline.stderr, "{path}, {pass}");
+        }
+    }
+}
+
+#[test]
+fn runtime_quotation_observations_survive_incremental_caching() {
+    let cache = temp_directory("quotation-cache");
+    let fixtures = Path::new("tests/fixtures/surface-macros/quote-no-host");
+    for name in [
+        "reached-main.ash",
+        "reached-helper.ash",
+        "unused-helper.ash",
+    ] {
+        let path = fixtures.join(name);
+        let baseline = ash(&path);
+        for pass in ["new entry", "cached entry"] {
+            let actual = cached_ash(&path, &cache.0);
+            assert_eq!(actual.status, baseline.status, "{name}, {pass}: {actual:?}");
+            assert_eq!(actual.stdout, baseline.stdout, "{name}, {pass}");
+            assert_eq!(actual.stderr, baseline.stderr, "{name}, {pass}");
+        }
+    }
+}
+
+#[test]
+fn compile_time_quote_roundtrip_survives_incremental_caching() {
+    let cache = temp_directory("quotation-roundtrip");
+    let path = Path::new("docs/design/macros/fixtures/escapes/quote_roundtrip.ash");
+    for pass in ["cold", "warm"] {
+        let output = cached_ash(path, &cache.0);
+        assert!(output.status.success(), "{pass}: {output:?}");
+        assert_eq!(output.stdout, b"42 : Int\n", "{pass}");
+        assert!(output.stderr.is_empty(), "{pass}: {output:?}");
+    }
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
 #[test]
 #[ignore = "requires the qualified standalone LLVM toolchain"]
 fn standalone_matches_core_on_the_valid_corpus() {
-    let directory = standalone_build_directory();
+    let directory = temp_directory("standalone");
     let executable = directory.0.join("program");
     for case in VALID_CASES {
         let input = Path::new(case.path);
@@ -524,7 +588,7 @@ fn standalone_matches_core_on_the_valid_corpus() {
 #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
 #[test]
 fn standalone_matches_core_rejections_without_creating_build_artifacts() {
-    let directory = standalone_build_directory();
+    let directory = temp_directory("standalone");
     let executable = directory.0.join("program");
     let previous = b"previous output";
     fs::write(&executable, previous).unwrap();

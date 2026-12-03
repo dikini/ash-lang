@@ -36,6 +36,7 @@ fn interface_implications_share_visible_witnesses_across_modules() {
     let observation = run_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the caller should supply both visible witnesses");
     assert_eq!(observation.value_display(), "((41, 42, \"integer\"), 83)");
@@ -104,6 +105,7 @@ pub interface Size<A> {
     let observation = run_path(RunConfiguration {
         entry: fixture.0.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("publishing the global should retain the implied application argument");
     assert_eq!(observation.value_display(), "42");
@@ -224,6 +226,7 @@ main () = size_from_measure 41
     let observation = run_path(RunConfiguration {
         entry: fixture.0.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("an independent witness should admit the implementation");
     assert_eq!(observation.value_display(), "42");
@@ -270,6 +273,7 @@ main () = measured 41
     let result = run_path(RunConfiguration {
         entry: fixture.0.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the implied applications should share the determined argument");
     assert_eq!(result.value_display(), "42");
@@ -568,6 +572,7 @@ fn observe_source(text: &str, expected_value: &str, expected_type: Type) {
     let observation = run_path(RunConfiguration {
         entry: fixture.0.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the interface fixture should complete the modular pipeline");
 
@@ -1150,6 +1155,7 @@ fn linked_polymorphic_method_evidence_evaluates() {
     let observation = run_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the linked polymorphic method product should complete the library pipeline");
     assert_eq!(observation.value_display(), "(Box(true), Box(42))");
@@ -1285,6 +1291,7 @@ fn facade_selection_lowers_through_the_original_core_binder() {
     let observation = run_path(RunConfiguration {
         entry: fixture.0.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the facade program should complete the public pipeline");
     assert_eq!(observation.value_display(), "true");
@@ -2538,6 +2545,7 @@ fn cross_module_constraint_lowers_to_method_evidence() {
     let observation = run_path(RunConfiguration {
         entry: fixture.0.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the cross-module program should complete the public pipeline");
     assert_eq!(observation.value_display(), "true");

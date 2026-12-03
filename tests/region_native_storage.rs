@@ -135,6 +135,7 @@ fn run_native_with_c(name: &str, entry: &str, expected_trace: &[u8], c: &str) {
     let compiled = compile_path(RunConfiguration {
         entry: directory.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap();
     let object = directory.join("region.o");

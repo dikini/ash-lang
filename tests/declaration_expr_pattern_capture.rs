@@ -15,6 +15,7 @@ fn captures_fixture(name: &str) -> RunConfiguration {
             .join("docs/design/macros/fixtures/captures")
             .join(name),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }
 }
 
@@ -45,6 +46,7 @@ impl Fixture {
         RunConfiguration {
             entry: self.0.join("entry.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         }
     }
 }
@@ -501,6 +503,7 @@ fn fixed_missing_and_type_capture_failures_keep_parser_and_source_roles() {
         entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("docs/design/macros/fixtures/diagnostics/missing.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     };
     let failure = compile_path(missing).expect_err("the fixed I15 matcher input is incomplete");
     assert_eq!(failure.reason_code(), "parse.expected-form");

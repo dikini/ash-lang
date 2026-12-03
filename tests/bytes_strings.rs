@@ -18,6 +18,7 @@ fn run(source: &str) -> String {
     let result = run_path(RunConfiguration {
         entry: path.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     });
     let _ = fs::remove_file(path);
     result

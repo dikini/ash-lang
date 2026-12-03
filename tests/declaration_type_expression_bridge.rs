@@ -9,6 +9,7 @@ fn run(path: &str) {
     let configuration = RunConfiguration {
         entry: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     };
     let program =
         compile_path(configuration).unwrap_or_else(|failure| panic!("{path}: {failure:?}"));
@@ -21,6 +22,7 @@ fn reject(path: &str) {
     let configuration = RunConfiguration {
         entry: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     };
     let failure = compile_path(configuration).expect_err("the protected bridge stays guarded");
     assert_eq!(

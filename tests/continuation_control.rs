@@ -35,6 +35,7 @@ impl Fixture {
         RunConfiguration {
             entry: self.0.join("entry.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         }
     }
 
@@ -84,6 +85,7 @@ fn std_fixture(example: &str) -> RunConfiguration {
     RunConfiguration {
         entry: root.join("tests/fixtures").join(example),
         roots: ModuleRoots::new([("std", root.join("libraries/std"))]).unwrap(),
+        cache_dir: None,
     }
 }
 
@@ -125,6 +127,7 @@ fn unknown_effect_operation_reports_its_source_and_imported_with_frames() {
     let failure = compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: std_fixture(example).roots,
+        cache_dir: None,
     })
     .expect_err("the backing interface has no missing operation");
     assert_eq!(failure.reason_code(), "effect.interface-contract");
@@ -218,6 +221,7 @@ fn multiple_catches_require_payload_annotations() {
     let failure = match compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: std_fixture(example).roots,
+        cache_dir: None,
     }) {
         Err(failure) => failure,
         Ok(_) => panic!("a group of catch clauses needs an annotation for every payload"),
@@ -707,6 +711,7 @@ fn bare_catch_preserves_the_open_tail_and_selects_only_known_effects() {
     let configuration = || RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: spec.roots.clone(),
+        cache_dir: None,
     };
 
     fixture.write(

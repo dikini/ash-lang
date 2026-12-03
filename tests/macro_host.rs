@@ -27,6 +27,7 @@ fn checked_ash_transformer_constructs_expression_from_capture() {
         entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/surface-macros/entry_host.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     };
     let compiled = compile_path(configuration).expect("macro host graph compiles");
     let actual = execute(&compiled).expect("macro host graph executes");
@@ -40,6 +41,7 @@ fn compiler_syntax_module_loads_through_the_driver() {
         entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/surface-macros/compiler-syntax-import.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     };
     let compiled = compile_path(configuration).expect("compiler syntax module loads and checks");
     assert_eq!(execute(&compiled).unwrap().value_display(), "42");
@@ -51,6 +53,7 @@ fn macro_fixture(name: &str) -> RunConfiguration {
             .join("tests/fixtures/surface-macros")
             .join(name),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }
 }
 

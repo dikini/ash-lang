@@ -11,6 +11,7 @@ fn fixture(name: &str) -> RunConfiguration {
             .join("tests/fixtures/surface-macros")
             .join(name),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }
 }
 

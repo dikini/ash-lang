@@ -26,6 +26,7 @@ fn qualified_non_effect_retains_the_selected_name() {
             "import library as Lib\nprobe : Unit -> Unit ! {Lib.Thing}\nprobe () = ()\n",
         ),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap_err();
     let Some(PipelineFailure::Resolution(error)) = failure.pipeline_failure() else {
@@ -97,6 +98,7 @@ fn inaccessible_names_render_access_causes_and_cross_file_declarations() {
         let failure = run_path(RunConfiguration {
             entry: tree.write("entry.ash", entry),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_err();
         let Some(PipelineFailure::Resolution(error)) = failure.pipeline_failure() else {
@@ -276,7 +278,8 @@ fn selected_opaque_identity_agrees_with_a_helpers_hidden_signature_closure() {
         assert_eq!(
             run_path(RunConfiguration {
                 entry,
-                roots: ModuleRoots::empty()
+                roots: ModuleRoots::empty(),
+                cache_dir: None,
             })
             .expect("route visibility is not defining metadata")
             .value_display(),
@@ -297,6 +300,7 @@ fn selected_opaque_identity_agrees_with_a_helpers_hidden_signature_closure() {
         let failure = run_path(RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_err();
         assert_eq!(failure.reason_code(), reason, "{failure:?}");
@@ -379,6 +383,7 @@ fn a_public_inline_operational_global_is_available_to_a_targeted_import() {
     let observation = run_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the public operational term should enter the targeted import scope");
 
@@ -450,6 +455,7 @@ fn repeated_summary_imports_share_one_graph_type_work_budget() {
     let observation = run_path(RunConfiguration {
         entry: control,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("one complete summary import must fit all ordinary budgets");
     assert_eq!(observation.value_display(), "0");
@@ -469,6 +475,7 @@ fn repeated_summary_imports_share_one_graph_type_work_budget() {
     let observation = run_path(RunConfiguration {
         entry: entry.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the input-sized graph allowance should admit all repeated summaries");
     assert_eq!(observation.value_display(), "0");
@@ -552,6 +559,7 @@ fn repeated_targeted_nominal_metadata_shares_one_graph_constraint_budget() {
     let failure = run_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("repeated nominal metadata retention must share graph constraint work");
 

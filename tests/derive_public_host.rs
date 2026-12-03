@@ -12,6 +12,7 @@ fn fixed_derive_main_executes_through_public_pipeline() {
     let program = compile_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("both derives apply to each original nominal declaration");
     assert_eq!(execute(&program).unwrap().value_display(), "42");
@@ -26,6 +27,7 @@ fn fixed_indexed_derives_execute_for_one_two_and_three_constructors() {
         let program = compile_path(RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_or_else(|error| panic!("{name}: {error:?}"));
         assert_eq!(execute(&program).unwrap().value_display(), "42", "{name}");
@@ -39,6 +41,7 @@ fn derive_without_optional_name_reports_missing_second_capture() {
     let program = compile_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the host receives the declaration and no second capture");
     assert_eq!(execute(&program).unwrap().value_display(), "42");
@@ -56,6 +59,7 @@ fn fixed_mixed_expansions_report_the_first_authored_rejection() {
         let failure = compile_path(RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("the first authored transformer rejects");
         let Some(PipelineFailure::SyntaxExpansion(rejection)) = failure.pipeline_failure() else {
@@ -75,6 +79,7 @@ fn checked_import_output_is_refused_before_a_later_derive_runs() {
         let failure = compile_path(RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("a checked transformer cannot publish an import");
         assert!(failure.is_source_rejection(), "{name}: {failure:?}");
@@ -99,6 +104,7 @@ fn fixed_derive_lists_preserve_authored_and_nested_failure_order() {
         let failure = compile_path(RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("the selected derive rejects");
         let Some(PipelineFailure::SyntaxExpansion(rejection)) = failure.pipeline_failure() else {
@@ -164,6 +170,7 @@ fn fixed_derive_failures_retain_subject_and_nested_expansion_origins() {
                 .join("docs/design/macros/fixtures/derives")
                 .join(entry),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("the selected derive rejects");
         let Some(PipelineFailure::SyntaxExpansion(rejection)) = failure.pipeline_failure() else {

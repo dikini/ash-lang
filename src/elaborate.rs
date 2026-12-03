@@ -1297,19 +1297,19 @@ fn discard_type_fact(mut fact: TypeFact) {
     discard_type_iteratively(std::mem::replace(&mut fact.ty, Type::Unit));
 }
 
-#[derive(Debug)]
-struct LoweredInterfaceMethod {
-    interface: InterfaceId,
-    parameters: Box<[TypeVariableId]>,
-    type_parameters: Box<[(TypeVariableId, Kind)]>,
-    value_type: Type,
-    declaration_span: Span,
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct LoweredInterfaceMethod {
+    pub(crate) interface: InterfaceId,
+    pub(crate) parameters: Box<[TypeVariableId]>,
+    pub(crate) type_parameters: Box<[(TypeVariableId, Kind)]>,
+    pub(crate) value_type: Type,
+    pub(crate) declaration_span: Span,
 }
 
-#[derive(Debug)]
-struct LoweredInterface {
-    methods: Box<[MethodId]>,
-    determination: Option<Box<[usize]>>,
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct LoweredInterface {
+    pub(crate) methods: Box<[MethodId]>,
+    pub(crate) determination: Option<Box<[usize]>>,
 }
 
 impl Drop for LoweredInterfaceMethod {
@@ -1318,11 +1318,11 @@ impl Drop for LoweredInterfaceMethod {
     }
 }
 
-#[derive(Debug)]
-struct LoweredRequirementMethod {
-    method: MethodId,
-    application: InterfaceApplication,
-    ty: Type,
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct LoweredRequirementMethod {
+    pub(crate) method: MethodId,
+    pub(crate) application: InterfaceApplication,
+    pub(crate) ty: Type,
 }
 
 impl Drop for LoweredRequirementMethod {
@@ -1331,20 +1331,20 @@ impl Drop for LoweredRequirementMethod {
     }
 }
 
-#[derive(Debug)]
-struct LoweredRequirement {
-    owner: MethodEvidenceOwner,
-    id: RequirementId,
-    methods: Box<[LoweredRequirementMethod]>,
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct LoweredRequirement {
+    pub(crate) owner: MethodEvidenceOwner,
+    pub(crate) id: RequirementId,
+    pub(crate) methods: Box<[LoweredRequirementMethod]>,
 }
 
-#[derive(Debug)]
-struct LoweredScheme {
-    source_type_parameters: Option<Box<[(TypeVariableId, Kind)]>>,
-    type_parameters: Box<[(TypeVariableId, Kind)]>,
-    requirements: Box<[LoweredRequirement]>,
-    value_type: Type,
-    core_scheme: Type,
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct LoweredScheme {
+    pub(crate) source_type_parameters: Option<Box<[(TypeVariableId, Kind)]>>,
+    pub(crate) type_parameters: Box<[(TypeVariableId, Kind)]>,
+    pub(crate) requirements: Box<[LoweredRequirement]>,
+    pub(crate) value_type: Type,
+    pub(crate) core_scheme: Type,
 }
 
 // This loan is minted only after matching one original checked global and its
@@ -1382,13 +1382,13 @@ impl Drop for LoweredScheme {
     }
 }
 
-#[derive(Debug)]
-struct LoweredImplementationMethod {
-    binder: BinderId,
-    head_type_parameter_count: usize,
-    application: InterfaceApplication,
-    scheme: LoweredScheme,
-    span: Span,
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct LoweredImplementationMethod {
+    pub(crate) binder: BinderId,
+    pub(crate) head_type_parameter_count: usize,
+    pub(crate) application: InterfaceApplication,
+    pub(crate) scheme: LoweredScheme,
+    pub(crate) span: Span,
 }
 
 #[derive(Debug)]
@@ -1458,21 +1458,21 @@ struct EvidenceLowering {
 /// The physical declarations produced once by a defining module. Importers
 /// share these records and relocate their identities into their own arena.
 #[derive(Debug)]
-struct ModuleLowering {
-    module: crate::module::ModuleId,
-    type_origins: HashMap<TypeVariableId, GeneratedTypeOrigin>,
-    abi_variables: Vec<(TypeVariableId, GeneratedTypeVariableFact)>,
-    catalog: Option<Arc<crate::core::dialect::MethodEvidenceCatalog>>,
-    interfaces: HashMap<InterfaceId, Arc<LoweredInterface>>,
-    interface_methods: HashMap<MethodId, Arc<LoweredInterfaceMethod>>,
-    global_schemes: HashMap<BinderId, Arc<LoweredScheme>>,
-    implementation_methods: HashMap<ImplMethodId, Arc<LoweredImplementationMethod>>,
+pub(crate) struct ModuleLowering {
+    pub(crate) module: crate::module::ModuleId,
+    pub(crate) type_origins: HashMap<TypeVariableId, GeneratedTypeOrigin>,
+    pub(crate) abi_variables: Vec<(TypeVariableId, GeneratedTypeVariableFact)>,
+    pub(crate) catalog: Option<Arc<crate::core::dialect::MethodEvidenceCatalog>>,
+    pub(crate) interfaces: HashMap<InterfaceId, Arc<LoweredInterface>>,
+    pub(crate) interface_methods: HashMap<MethodId, Arc<LoweredInterfaceMethod>>,
+    pub(crate) global_schemes: HashMap<BinderId, Arc<LoweredScheme>>,
+    pub(crate) implementation_methods: HashMap<ImplMethodId, Arc<LoweredImplementationMethod>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct GeneratedTypeOrigin {
-    module: crate::module::ModuleId,
-    variable: TypeVariableId,
+pub(crate) struct GeneratedTypeOrigin {
+    pub(crate) module: crate::module::ModuleId,
+    pub(crate) variable: TypeVariableId,
 }
 
 /// One immutable defining publication, shared through re-exports.
@@ -1480,6 +1480,14 @@ struct GeneratedTypeOrigin {
 pub(crate) struct SharedModuleLowering(Arc<ModuleLowering>);
 
 impl SharedModuleLowering {
+    pub(crate) fn from_container_parts(lowering: ModuleLowering) -> Self {
+        Self(Arc::new(lowering))
+    }
+
+    pub(crate) fn container_inner(&self) -> &ModuleLowering {
+        &self.0
+    }
+
     pub(crate) fn module(&self) -> crate::module::ModuleId {
         self.0.module
     }
@@ -1499,6 +1507,13 @@ impl SharedModuleLowering {
 impl PartialEq for SharedModuleLowering {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+            || (self.0.module == other.0.module
+                && self.0.type_origins == other.0.type_origins
+                && self.0.abi_variables == other.0.abi_variables
+                && self.0.interfaces == other.0.interfaces
+                && self.0.interface_methods == other.0.interface_methods
+                && self.0.global_schemes == other.0.global_schemes
+                && self.0.implementation_methods == other.0.implementation_methods)
     }
 }
 
@@ -3027,10 +3042,10 @@ enum GeneratedTypeVariableRegistryFailure {
     Resource,
 }
 
-#[derive(Debug)]
-struct GeneratedTypeVariableFact {
-    origin: Span,
-    kind: Kind,
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct GeneratedTypeVariableFact {
+    pub(crate) origin: Span,
+    pub(crate) kind: Kind,
 }
 
 /// Fixed kinds for compiler-generated abstraction binders, retained in their
@@ -3314,6 +3329,25 @@ pub(crate) struct CheckedQuoteSite {
     pub(crate) constructor_body: NodeId,
     pub(crate) constructor_result: NodeId,
     pub(crate) closure: NodeId,
+}
+
+impl CheckedQuoteSite {
+    pub(crate) fn relocate<E>(
+        &self,
+        mut node: impl FnMut(NodeId) -> Result<NodeId, E>,
+    ) -> Result<Self, E> {
+        Ok(Self {
+            owner: self.owner,
+            constructor: self.constructor,
+            template: Arc::clone(&self.template),
+            application: node(self.application)?,
+            callee: node(self.callee)?,
+            argument: node(self.argument)?,
+            constructor_body: node(self.constructor_body)?,
+            constructor_result: node(self.constructor_result)?,
+            closure: node(self.closure)?,
+        })
+    }
 }
 
 /// The direct checked Apply and its enclosing tuple completion Match.
@@ -27126,6 +27160,317 @@ impl CheckedTypedModule {
             .iter()
             .map(|(alias, origin)| (*alias, origin.module, origin.variable))
     }
+}
+
+/// Compacted module-local Core arena extracted from one [`CheckedModule`] for
+/// producer-side independent Core verification (`TASK-0078`).
+pub(crate) struct PreparedModuleCore<F: CoreOperationFamily> {
+    pub(crate) program: crate::core::dialect::UnvalidatedCoreProgram<F>,
+    pub(crate) original_node_count: usize,
+    pub(crate) bindings: Vec<(TypedBinder, NodeId, bool)>,
+    pub(crate) quote_sites: Vec<CheckedQuoteSite>,
+    pub(crate) advance_sites: Vec<CheckedAdvanceSite>,
+    pub(crate) resolved_binders: Box<[BinderId]>,
+    pub(crate) generated_binders: Box<[BinderId]>,
+    pub(crate) generated_type_variables: Box<[(TypeVariableId, Kind, Span)]>,
+    pub(crate) imported_type_origins:
+        Box<[(TypeVariableId, crate::module::ModuleId, TypeVariableId)]>,
+    pub(crate) global_type_parameters: Box<[crate::resolved::GlobalTypeParameterRow]>,
+}
+
+pub(crate) fn prepare_effect_module_core(
+    checked: &CheckedModule,
+    work: &mut TypeWorkBudget,
+) -> Result<PreparedModuleCore<EffectOperationFamily>, TypeError> {
+    let fragment = checked.typed_fragment().ok_or_else(invalid_state)?;
+    match fragment {
+        CheckedTypedModule::Effect(fragment) => {
+            prepare_module_core_from_fragment(checked, fragment, work, |t, s, n, d| {
+                t.copy_effect(s, n, d)
+            })
+        }
+        CheckedTypedModule::Pure(fragment) => {
+            prepare_module_core_from_fragment(checked, fragment, work, |t, s, n, d| {
+                t.copy_common_pure_as_effect(s, n, d)
+            })
+        }
+    }
+}
+
+pub(crate) fn prepare_pure_module_core(
+    checked: &CheckedModule,
+    work: &mut TypeWorkBudget,
+) -> Result<PreparedModuleCore<PureOperationFamily>, TypeError> {
+    let fragment = checked.typed_fragment().ok_or_else(invalid_state)?;
+    match fragment {
+        CheckedTypedModule::Pure(fragment) => {
+            prepare_module_core_from_fragment(checked, fragment, work, |t, s, n, d| {
+                t.copy_pure(s, n, d)
+            })
+        }
+        CheckedTypedModule::Effect(_) => Err(invalid_state()),
+    }
+}
+
+fn prepare_module_core_from_fragment<S, D>(
+    checked: &CheckedModule,
+    fragment: &CheckedTypedFragment<S>,
+    work: &mut TypeWorkBudget,
+    mut copy_node: impl FnMut(
+        &mut crate::core::transform::FragmentNodeMap<'_>,
+        &CoreBuilder<S>,
+        NodeId,
+        &mut CoreBuilder<D>,
+    ) -> Result<NodeId, crate::core::transform::TransformError>,
+) -> Result<PreparedModuleCore<D>, TypeError>
+where
+    S: CoreOperationFamily,
+    D: CoreOperationFamily,
+{
+    let physical = fragment
+        .physical_bindings
+        .as_ref()
+        .ok_or_else(invalid_state)?;
+    let generated_binders = fragment.builder.fragment_generated_binders(work)?;
+    let resolved_binders = fragment.builder.fragment_resolved_binders(work)?;
+    let variable_count = fragment.generated_type_variables.len();
+    let mut identities = crate::core::transform::FragmentIdentities::default();
+    identities
+        .binders
+        .try_reserve(generated_binders.len())
+        .map_err(|_| type_resource())?;
+    identities
+        .variables
+        .try_reserve(variable_count)
+        .map_err(|_| type_resource())?;
+    for &binder in &generated_binders {
+        identities.binders.insert(binder, binder);
+    }
+    let mut owned_generated_vars = Vec::new();
+    for (idx, fact) in fragment.generated_type_variables.0.iter().enumerate() {
+        let fact = fact.as_ref().ok_or_else(invalid_state)?;
+        let idx = u32::try_from(idx).map_err(|_| type_resource())?;
+        let var_id =
+            TypeVariableId::generated(u32::MAX.checked_sub(idx).ok_or_else(type_resource)?);
+        identities.variables.insert(var_id, var_id);
+        if !fragment.imported_type_origins.contains_key(&var_id) {
+            let kind = clone_kind_with_budget(&fact.kind, work).map_err(|()| type_resource())?;
+            owned_generated_vars.push((var_id, kind, fact.origin));
+        }
+    }
+    let imported_type_origins: Vec<(TypeVariableId, crate::module::ModuleId, TypeVariableId)> =
+        fragment
+            .imported_type_origins
+            .iter()
+            .map(|(&alias, origin)| (alias, origin.module, origin.variable))
+            .collect();
+
+    let validation_registry = Arc::new(
+        fragment
+            .builder
+            .shared_registry()
+            .clone_with_local_global_parameter_rows(checked.module(), checked.schemes(), work)
+            .map_err(resolved_build_error)?,
+    );
+    let catalog = Arc::clone(fragment.builder.shared_method_evidence());
+    let primary_work = TypeWorkBudget::with_limit(work.remaining());
+    let rewrite_work = TypeWorkBudget::with_limit(work.remaining());
+    let mut destination = CoreBuilder::<D>::with_registry_method_evidence_and_arena_work(
+        validation_registry,
+        catalog,
+        primary_work,
+        rewrite_work,
+    )?;
+    destination.reserve_resolved_binders(resolved_binders.iter().copied())?;
+    destination.reserve_resolved_binders(generated_binders.iter().copied())?;
+
+    let mut compacted_bindings = Vec::new();
+    compacted_bindings
+        .try_reserve_exact(physical.0.len())
+        .map_err(|_| type_resource())?;
+    let mut quote_sites = Vec::new();
+    let mut advance_sites = Vec::new();
+
+    if let Some(first) = physical.0.first() {
+        let mut workspace =
+            crate::core::transform::FragmentWorkspace::new(&fragment.builder, &mut destination)
+                .map_err(fragment_transfer_error)?;
+        let view = crate::core::transform::FragmentIdentityView::completed(&identities);
+        let mut transfer = crate::core::transform::FragmentNodeMap::new(
+            &mut workspace,
+            &fragment.builder,
+            first.initializer,
+            &mut destination,
+            view,
+        )
+        .map_err(fragment_transfer_error)?;
+        for binding in &physical.0 {
+            let mut tasks = vec![(binding.initializer, false)];
+            while let Some((node, finishing)) = tasks.pop() {
+                if finishing {
+                    copy_node(&mut transfer, &fragment.builder, node, &mut destination)
+                        .map_err(fragment_transfer_error)?;
+                    continue;
+                }
+                if !transfer
+                    .enter(&fragment.builder, node, &mut destination)
+                    .map_err(fragment_transfer_error)?
+                {
+                    continue;
+                }
+                let expr = fragment.builder.checked_fragment_node(node, work)?;
+                let count = S::child_count(expr.kind);
+                work.charge(count.checked_add(1).ok_or_else(type_resource)?)
+                    .map_err(|()| type_resource())?;
+                tasks
+                    .try_reserve(count.checked_add(1).ok_or_else(type_resource)?)
+                    .map_err(|_| type_resource())?;
+                tasks.push((node, true));
+                for idx in (0..count).rev() {
+                    tasks.push((
+                        S::child_at(expr.kind, idx).ok_or_else(invalid_state)?,
+                        false,
+                    ));
+                }
+            }
+            let ty =
+                clone_type_with_budget(binding.binder.ty(), work).map_err(|()| type_resource())?;
+            let binder = destination.resolved_binder(
+                binding.binder.id(),
+                ty,
+                binding.binder.origin().clone(),
+            )?;
+            let initializer = transfer
+                .mapped(binding.initializer)
+                .map_err(fragment_transfer_error)?;
+            compacted_bindings.push((binder, initializer, binding.foreign_constant));
+        }
+
+        work.charge(fragment.quote_sites.len().saturating_mul(7))
+            .map_err(|()| type_resource())?;
+        quote_sites
+            .try_reserve_exact(fragment.quote_sites.len())
+            .map_err(|_| type_resource())?;
+        for site in &fragment.quote_sites {
+            fragment
+                .builder
+                .checked_fragment_node(site.application, work)?;
+            if transfer.mapped(site.application).is_err() {
+                continue;
+            }
+            if site.constructor_result != site.constructor_body {
+                return Err(invalid_state());
+            }
+            quote_sites.push(
+                site.relocate(|node| transfer.mapped(node))
+                    .map_err(fragment_transfer_error)?,
+            );
+        }
+        work.charge(fragment.advance_sites.len().saturating_mul(3))
+            .map_err(|()| type_resource())?;
+        advance_sites
+            .try_reserve_exact(fragment.advance_sites.len())
+            .map_err(|_| type_resource())?;
+        for site in &fragment.advance_sites {
+            match (
+                transfer.mapped(site.application),
+                transfer.mapped(site.completion),
+            ) {
+                (Ok(application), Ok(completion)) => advance_sites.push(CheckedAdvanceSite {
+                    owner: site.owner,
+                    application,
+                    completion,
+                }),
+                (Err(_), Err(_)) => {}
+                _ => return Err(invalid_state()),
+            }
+        }
+
+        let retained = fragment.builder.module_method_evidence_anchors();
+        let zero_offsets = crate::core::dialect::CompletedCatalogOffsets {
+            lexical: 0,
+            expectations: 0,
+        };
+        let mut anchors = Vec::new();
+        anchors
+            .try_reserve_exact(retained.len())
+            .map_err(|_| type_resource())?;
+        for anchor in retained {
+            anchors.push(crate::core::dialect::relocate_completed_anchor(
+                anchor,
+                &identities,
+                zero_offsets,
+                |node| {
+                    transfer.mapped(node).map_err(|error| match error {
+                        crate::core::transform::TransformError::Build(error) => error,
+                        crate::core::transform::TransformError::InvalidValidatedInput => {
+                            BuildError::InvalidPayload
+                        }
+                    })
+                },
+                work,
+            )?);
+        }
+        destination.retain_completed_method_evidence(anchors)?;
+    }
+
+    let original_node_count = destination.stored_node_count();
+
+    // Append temporary module wrapper nodes (`Unit`, `RecursiveBind`, `Bind`)
+    // AFTER `0..original_node_count` so node indices `0..original_node_count`
+    // remain untouched and can be cleanly truncated after producer validation.
+    let module_origin = Origin::Generated {
+        cause: Box::new(Origin::Source(checked.span())),
+        reason: GeneratedReason::RecursiveBindingLowering,
+    };
+    let mut root = destination.unit(Type::Unit, module_origin.clone())?;
+    let mut core_members = Vec::new();
+    let mut constants = Vec::new();
+    for (binder, initializer, foreign_constant) in &compacted_bindings {
+        if *foreign_constant {
+            constants.push((binder.clone(), *initializer));
+        } else {
+            core_members.push((binder.clone(), *initializer));
+        }
+    }
+    if !core_members.is_empty() {
+        root = destination.recursive_binding(core_members, root, Type::Unit, module_origin)?;
+    }
+    while let Some((binder, initializer)) = constants.pop() {
+        root = destination.binding(
+            binder,
+            initializer,
+            root,
+            Type::Unit,
+            Origin::Generated {
+                cause: Box::new(Origin::Source(checked.span())),
+                reason: GeneratedReason::TypeChecking,
+            },
+        )?;
+    }
+
+    let program = destination.finish(root)?;
+
+    let mut global_type_parameters = Vec::new();
+    for scheme in checked.schemes() {
+        let params = clone_kinded_type_parameters_with_budget(&scheme.scheme.type_parameters, work)
+            .map_err(|()| type_resource())?
+            .into_boxed_slice();
+        global_type_parameters.push((scheme.binder, params));
+    }
+
+    Ok(PreparedModuleCore {
+        program,
+        original_node_count,
+        bindings: compacted_bindings,
+        quote_sites,
+        advance_sites,
+        resolved_binders: resolved_binders.into_boxed_slice(),
+        generated_binders: generated_binders.into_boxed_slice(),
+        generated_type_variables: owned_generated_vars.into_boxed_slice(),
+        imported_type_origins: imported_type_origins.into_boxed_slice(),
+        global_type_parameters: global_type_parameters.into_boxed_slice(),
+    })
 }
 
 trait CheckedFragmentSource: CoreOperationFamily {

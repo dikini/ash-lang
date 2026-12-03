@@ -95,6 +95,7 @@ impl ModuleFixture {
         run_path(RunConfiguration {
             entry: self.file.0.clone(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
     }
 

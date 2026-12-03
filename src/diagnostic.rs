@@ -2,7 +2,7 @@
 
 use std::{cmp::Ordering, fmt};
 
-use crate::source::Span;
+use crate::source::{DeclarationProvenance, Span};
 
 /// Orders diagnostic locations by admitted source identity and byte range.
 ///
@@ -23,6 +23,7 @@ pub struct SourceLabel {
     span: Span,
     message: String,
     diagnostic: Option<Box<crate::syntax::DiagnosticLocation>>,
+    provenance: Option<Box<DeclarationProvenance>>,
 }
 
 impl SourceLabel {
@@ -32,7 +33,23 @@ impl SourceLabel {
             span,
             message: message.into(),
             diagnostic: None,
+            provenance: None,
         }
+    }
+
+    /// Attaches [`SourceId`](crate::source::SourceId)-independent declaration
+    /// provenance coordinates used when the referenced source file is absent
+    /// during diagnostic presentation.
+    #[must_use]
+    pub fn with_provenance(mut self, provenance: DeclarationProvenance) -> Self {
+        self.provenance = Some(Box::new(provenance));
+        self
+    }
+
+    /// Returns compact declaration provenance coordinates, when retained.
+    #[must_use]
+    pub fn provenance(&self) -> Option<&DeclarationProvenance> {
+        self.provenance.as_deref()
     }
 
     pub(crate) fn with_location(

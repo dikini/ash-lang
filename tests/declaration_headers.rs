@@ -16,6 +16,7 @@ fn fixture(directory: &str, name: &str) -> RunConfiguration {
             .join(directory)
             .join(name),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }
 }
 

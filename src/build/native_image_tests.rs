@@ -72,6 +72,7 @@ fn emitted_fixture() -> &'static EmittedFixture {
         let compiled = compile_path(RunConfiguration {
             entry: sources.0.join("entry.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap();
         let compilation_work = *compiled.compilation_work();
@@ -311,6 +312,7 @@ fn changed_original_native_declarations_refuse_the_canonical_fact_payload() {
         let compiled = compile_path(RunConfiguration {
             entry: sources.0.join("entry.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap();
         let (core, provenance) = compiled.effect_build_input().unwrap();
@@ -349,6 +351,7 @@ fn i16_image_admission(entry: &str, expected: &str) {
     let compiled = compile_path(RunConfiguration {
         entry: fixture_root.join(entry),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap_or_else(|failure| panic!("{entry}: source compilation failed: {failure:?}"));
     assert_eq!(

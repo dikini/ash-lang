@@ -99,6 +99,11 @@ impl PreparedForeignSymbol {
     pub const fn origin(&self) -> &Origin {
         &self.origin
     }
+    pub(crate) fn same_contract(&self, other: &Self) -> bool {
+        self.member_index == other.member_index
+            && self.name == other.name
+            && self.native_name == other.native_name
+    }
 }
 
 /// One passive library. No foreign lifecycle or behavior policy is interpreted.
@@ -125,6 +130,17 @@ impl PreparedForeignLibrary {
     }
     pub const fn origin(&self) -> &Origin {
         &self.origin
+    }
+    pub(crate) fn same_contract(&self, other: &Self) -> bool {
+        self.module == other.module
+            && self.name == other.name
+            && self.public == other.public
+            && self.symbols.len() == other.symbols.len()
+            && self
+                .symbols
+                .iter()
+                .zip(other.symbols.iter())
+                .all(|(a, b)| a.same_contract(b))
     }
 }
 

@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-mod control;
+pub(in crate::core) mod control;
 use control::{Control, copy_slice};
 
 use super::{
@@ -25,11 +25,12 @@ use crate::{
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct Value {
-    targets: Vec<usize>,
-    parameters: Vec<usize>,
-    unknown: bool,
+pub(in crate::core) struct CaptureValue {
+    pub(in crate::core) targets: Vec<usize>,
+    pub(in crate::core) parameters: Vec<usize>,
+    pub(in crate::core) unknown: bool,
 }
+type Value = CaptureValue;
 
 /// A compiler-owned, immutable callable graph retained with an authenticated
 /// defining binder. Graph edges are indices, never scratch-arena references.
@@ -100,6 +101,21 @@ impl CaptureValueSummary {
             graph: self.graph.as_ref().map(Arc::clone),
             value: self.value.copy(budget).map_err(|_| ())?,
         })
+    }
+
+    pub(in crate::core) fn container_graph(&self) -> Option<&Arc<SummaryGraph>> {
+        self.graph.as_ref()
+    }
+
+    pub(in crate::core) fn container_value(&self) -> &CaptureValue {
+        &self.value
+    }
+
+    pub(in crate::core) fn from_container_parts(
+        graph: Option<Arc<SummaryGraph>>,
+        value: CaptureValue,
+    ) -> Self {
+        Self { graph, value }
     }
 
     pub(crate) fn is_retained(&self) -> bool {
@@ -208,19 +224,19 @@ impl CaptureValueSummary {
 }
 
 #[derive(Debug)]
-struct SummaryGraph {
-    effects: bool,
-    callables: CallableSlots,
-    code: Vec<Control>,
-    types: TypeArguments,
+pub(in crate::core) struct SummaryGraph {
+    pub(in crate::core) effects: bool,
+    pub(in crate::core) callables: CallableSlots,
+    pub(in crate::core) code: Vec<Control>,
+    pub(in crate::core) types: TypeArguments,
 }
 
 // Dense original code coordinates remain stable even where no callable exists.
 // Absence is metadata presence, never a test of the original callable's Type.
 #[derive(Debug)]
-struct CallableSlots {
-    positions: Vec<Option<Callable>>,
-    absent_unit: Type,
+pub(in crate::core) struct CallableSlots {
+    pub(in crate::core) positions: Vec<Option<Callable>>,
+    pub(in crate::core) absent_unit: Type,
 }
 
 impl CallableSlots {
@@ -303,10 +319,10 @@ impl From<Vec<Callable>> for CallableSlots {
 }
 
 #[derive(Debug)]
-struct Callable {
-    body: usize,
-    ty: Type,
-    result: Value,
+pub(in crate::core) struct Callable {
+    pub(in crate::core) body: usize,
+    pub(in crate::core) ty: Type,
+    pub(in crate::core) result: Value,
 }
 
 impl Drop for Callable {
@@ -478,11 +494,11 @@ impl Value {
 }
 
 #[derive(Clone, Debug)]
-struct Request {
+pub(in crate::core) struct Request {
     // None denotes admitted requests from an opaque open row.
-    effect: Option<Arc<EffectInstance>>,
-    source: Span,
-    operation: Option<crate::types::OperationId>,
+    pub(in crate::core) effect: Option<Arc<EffectInstance>>,
+    pub(in crate::core) source: Span,
+    pub(in crate::core) operation: Option<crate::types::OperationId>,
 }
 
 impl Request {
@@ -518,7 +534,7 @@ impl Request {
 }
 
 #[derive(Debug)]
-struct TypeArguments(Vec<Type>);
+pub(in crate::core) struct TypeArguments(pub(in crate::core) Vec<Type>);
 
 impl Drop for TypeArguments {
     fn drop(&mut self) {
@@ -955,7 +971,7 @@ fn ordered_capture_binders(
 }
 
 #[derive(Debug)]
-pub(in crate::core) struct ExecutionMetadata {
+pub(crate) struct ExecutionMetadata {
     by_node: Box<[Option<Box<[BinderId]>>]>,
     pub(super) activation_indices: Box<[u32]>,
     pub(super) activations: Box<[super::activation::Activation]>,
@@ -968,12 +984,493 @@ pub(in crate::core) struct ExecutionMetadata {
 }
 
 impl ExecutionMetadata {
+    pub(in crate::core) fn by_node_slice(&self) -> &[Option<Box<[BinderId]>>] {
+        &self.by_node
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::core) fn from_container_parts(
+        by_node: Box<[Option<Box<[BinderId]>>]>,
+        activation_indices: Box<[u32]>,
+        activations: Box<[super::activation::Activation]>,
+        call_branch_indices: Box<[u32]>,
+        call_branches: Box<[super::activation::CallBranch]>,
+        tuple_parameters: HashMap<(NodeId, BinderId), super::TupleParameters>,
+        lexical_slots: Box<[u8]>,
+        integer_calls: Box<[Option<super::LoweredCall>]>,
+        scope_nominals: Box<[crate::types::NominalTypeId]>,
+    ) -> Self {
+        Self {
+            by_node,
+            activation_indices,
+            activations,
+            call_branch_indices,
+            call_branches,
+            tuple_parameters,
+            lexical_slots,
+            integer_calls,
+            scope_nominals,
+        }
+    }
+
     pub(in crate::core) fn scope_nominals(&self) -> &[crate::types::NominalTypeId] {
         &self.scope_nominals
     }
 
     pub(in crate::core) fn get(&self, index: usize) -> Option<&[BinderId]> {
         self.by_node.get(index)?.as_deref()
+    }
+
+    /// Truncates per-node tables to `len` (used to discard temporary wrapper
+    /// root nodes appended solely for module-local Core validation).
+    pub(in crate::core) fn truncate_nodes(&mut self, len: usize) {
+        if self.by_node.len() > len {
+            let mut vec = std::mem::take(&mut self.by_node).into_vec();
+            vec.truncate(len);
+            self.by_node = vec.into_boxed_slice();
+        }
+        if self.activation_indices.len() > len {
+            let mut vec = std::mem::take(&mut self.activation_indices).into_vec();
+            vec.truncate(len);
+            self.activation_indices = vec.into_boxed_slice();
+        }
+        if self.call_branch_indices.len() > len {
+            let mut vec = std::mem::take(&mut self.call_branch_indices).into_vec();
+            vec.truncate(len);
+            self.call_branch_indices = vec.into_boxed_slice();
+        }
+        if self.lexical_slots.len() > len {
+            let mut vec = std::mem::take(&mut self.lexical_slots).into_vec();
+            vec.truncate(len);
+            self.lexical_slots = vec.into_boxed_slice();
+        }
+        if self.integer_calls.len() > len {
+            let mut vec = std::mem::take(&mut self.integer_calls).into_vec();
+            vec.truncate(len);
+            self.integer_calls = vec.into_boxed_slice();
+        }
+    }
+
+    /// Relocates and merges precomputed per-module [`ExecutionMetadata`] into a
+    /// linked program arena of length `total_nodes` without walking any Core body.
+    pub(in crate::core) fn merge_relocated(
+        dest_arena: super::dialect::ArenaId,
+        total_nodes: usize,
+        modules: &[(&Self, u32, usize, &super::transform::FragmentIdentities)],
+        budget: &mut TypeWorkBudget,
+    ) -> Result<Self, Failure> {
+        let remap_binder = |id: BinderId,
+                            ids: &super::transform::FragmentIdentities|
+         -> Result<BinderId, Failure> {
+            match id {
+                BinderId::Resolved { .. } => Ok(id),
+                BinderId::Generated(_) => ids.binders.get(&id).copied().ok_or(Failure::Invalid),
+            }
+        };
+        let remap_node =
+            |id: NodeId, base_offset: u32, node_len: usize| -> Result<NodeId, Failure> {
+                let local = id.index().map_err(|_| Failure::Invalid)?;
+                if local >= node_len {
+                    return Err(Failure::Invalid);
+                }
+                let shifted = base_offset
+                    .checked_add(id.value())
+                    .ok_or(Failure::Resource)?;
+                Ok(NodeId::new(dest_arena, shifted))
+            };
+
+        charge(budget, total_nodes.saturating_mul(3).saturating_add(1))?;
+        let mut by_node: Vec<Option<Box<[BinderId]>>> = Vec::new();
+        by_node
+            .try_reserve_exact(total_nodes)
+            .map_err(|_| Failure::Resource)?;
+        by_node.resize_with(total_nodes, || None);
+
+        let mut activation_indices = Vec::new();
+        activation_indices
+            .try_reserve_exact(total_nodes)
+            .map_err(|_| Failure::Resource)?;
+        activation_indices.resize(total_nodes, 0u32);
+        let mut activations = Vec::new();
+
+        let has_call_branches = modules
+            .iter()
+            .any(|(meta, _, _, _)| !meta.call_branches.is_empty());
+        let mut call_branch_indices = Vec::new();
+        if has_call_branches {
+            charge(budget, total_nodes)?;
+            call_branch_indices
+                .try_reserve_exact(total_nodes)
+                .map_err(|_| Failure::Resource)?;
+            call_branch_indices.resize(total_nodes, 0u32);
+        }
+        let mut call_branches = Vec::new();
+
+        let mut tuple_parameters = HashMap::new();
+
+        let mut lexical_slots = Vec::new();
+        lexical_slots
+            .try_reserve_exact(total_nodes)
+            .map_err(|_| Failure::Resource)?;
+        lexical_slots.resize(total_nodes, 0u8);
+
+        let has_integer_calls = modules
+            .iter()
+            .any(|(meta, _, _, _)| !meta.integer_calls.is_empty());
+        let mut integer_calls = Vec::new();
+        if has_integer_calls {
+            charge(budget, total_nodes)?;
+            integer_calls
+                .try_reserve_exact(total_nodes)
+                .map_err(|_| Failure::Resource)?;
+            integer_calls.resize(total_nodes, None);
+        }
+
+        let mut scope_nominals = Vec::new();
+
+        for &(meta, base_offset, node_len, ids) in modules {
+            let base = base_offset as usize;
+            if base
+                .checked_add(node_len)
+                .is_none_or(|end| end > total_nodes)
+                || meta.by_node.len() != node_len
+                || meta.activation_indices.len() != node_len
+                || meta.lexical_slots.len() != node_len
+            {
+                return Err(Failure::Invalid);
+            }
+
+            // 1. by_node captures (remap generated binders).
+            for (local_idx, captures) in meta.by_node.iter().enumerate() {
+                if let Some(binders) = captures {
+                    charge(budget, binders.len().saturating_add(1))?;
+                    let mut remapped = Vec::new();
+                    remapped
+                        .try_reserve_exact(binders.len())
+                        .map_err(|_| Failure::Resource)?;
+                    for &binder in binders.iter() {
+                        remapped.push(remap_binder(binder, ids)?);
+                    }
+                    by_node[base + local_idx] = Some(remapped.into_boxed_slice());
+                }
+            }
+
+            // 2. activations & activation_indices.
+            let act_offset = u32::try_from(activations.len()).map_err(|_| Failure::Resource)?;
+            charge(budget, meta.activations.len())?;
+            activations
+                .try_reserve(meta.activations.len())
+                .map_err(|_| Failure::Resource)?;
+            for act in meta.activations.iter() {
+                let mut cloned = act.clone();
+                cloned.parameter = remap_binder(cloned.parameter, ids)?;
+                activations.push(cloned);
+            }
+            for (local_idx, &slot) in meta.activation_indices.iter().enumerate() {
+                if slot != 0 {
+                    if (slot as usize) > meta.activations.len() {
+                        return Err(Failure::Invalid);
+                    }
+                    activation_indices[base + local_idx] =
+                        act_offset.checked_add(slot).ok_or(Failure::Resource)?;
+                }
+            }
+
+            // 3. call_branches & call_branch_indices.
+            if meta.call_branches.is_empty() {
+                if !meta.call_branch_indices.is_empty() {
+                    return Err(Failure::Invalid);
+                }
+            } else {
+                if meta.call_branch_indices.len() != node_len {
+                    return Err(Failure::Invalid);
+                }
+                let cb_offset =
+                    u32::try_from(call_branches.len()).map_err(|_| Failure::Resource)?;
+                charge(budget, meta.call_branches.len())?;
+                call_branches
+                    .try_reserve(meta.call_branches.len())
+                    .map_err(|_| Failure::Resource)?;
+                for cb in meta.call_branches.iter() {
+                    call_branches.push(super::activation::CallBranch {
+                        function: remap_node(cb.function, base_offset, node_len)?,
+                        binder: remap_binder(cb.binder, ids)?,
+                        argument: remap_node(cb.argument, base_offset, node_len)?,
+                        arms: [
+                            remap_node(cb.arms[0], base_offset, node_len)?,
+                            remap_node(cb.arms[1], base_offset, node_len)?,
+                        ],
+                    });
+                }
+                for (local_idx, &slot) in meta.call_branch_indices.iter().enumerate() {
+                    if slot != 0 {
+                        if (slot as usize) > meta.call_branches.len() {
+                            return Err(Failure::Invalid);
+                        }
+                        call_branch_indices[base + local_idx] =
+                            cb_offset.checked_add(slot).ok_or(Failure::Resource)?;
+                    }
+                }
+            }
+
+            // 4. tuple_parameters.
+            charge(budget, meta.tuple_parameters.len())?;
+            tuple_parameters
+                .try_reserve(meta.tuple_parameters.len())
+                .map_err(|_| Failure::Resource)?;
+            for (&(body, parameter), plan) in &meta.tuple_parameters {
+                if plan.arity > plan.binders.len() {
+                    return Err(Failure::Invalid);
+                }
+                let new_body = remap_node(body, base_offset, node_len)?;
+                let new_param = remap_binder(parameter, ids)?;
+                let mut new_binders = [BinderId::new(0); 8];
+                for (slot, &source) in new_binders.iter_mut().zip(&plan.binders).take(plan.arity) {
+                    *slot = remap_binder(source, ids)?;
+                }
+                tuple_parameters.insert(
+                    (new_body, new_param),
+                    super::TupleParameters {
+                        scrutinee: remap_node(plan.scrutinee, base_offset, node_len)?,
+                        arm: remap_node(plan.arm, base_offset, node_len)?,
+                        arity: plan.arity,
+                        binders: new_binders,
+                    },
+                );
+            }
+
+            // 5. lexical_slots (flat slice copy; relative distances are arena-independent!).
+            lexical_slots[base..base + node_len].copy_from_slice(&meta.lexical_slots);
+
+            // 6. integer_calls.
+            if !meta.integer_calls.is_empty() {
+                if meta.integer_calls.len() != node_len {
+                    return Err(Failure::Invalid);
+                }
+                for (local_idx, call) in meta.integer_calls.iter().enumerate() {
+                    if let Some(call) = call {
+                        integer_calls[base + local_idx] = Some(match *call {
+                            super::LoweredCall::Integer(prim) => {
+                                super::LoweredCall::Integer(super::primitive::PrimitiveNode::new(
+                                    prim.primitive(),
+                                    remap_node(prim.left(), base_offset, node_len)?,
+                                    remap_node(prim.right(), base_offset, node_len)?,
+                                ))
+                            }
+                            super::LoweredCall::CheckedI32 { module, kernel } => {
+                                super::LoweredCall::CheckedI32 { module, kernel }
+                            }
+                        });
+                    }
+                }
+            }
+
+            // 7. scope_nominals.
+            charge(budget, meta.scope_nominals.len())?;
+            scope_nominals
+                .try_reserve(meta.scope_nominals.len())
+                .map_err(|_| Failure::Resource)?;
+            scope_nominals.extend_from_slice(&meta.scope_nominals);
+        }
+
+        Ok(Self {
+            by_node: by_node.into_boxed_slice(),
+            activation_indices: activation_indices.into_boxed_slice(),
+            activations: activations.into_boxed_slice(),
+            call_branch_indices: call_branch_indices.into_boxed_slice(),
+            call_branches: call_branches.into_boxed_slice(),
+            tuple_parameters,
+            lexical_slots: lexical_slots.into_boxed_slice(),
+            integer_calls: integer_calls.into_boxed_slice(),
+            scope_nominals: scope_nominals.into_boxed_slice(),
+        })
+    }
+
+    /// Compacts a module's precomputed metadata to retain only nodes mapped to
+    /// `Some(new_local_idx)` in `old_to_compact` (used when pruning unreachable
+    /// `!runtime_safe` definitions from a mixed module).
+    pub(in crate::core) fn compact_for_nodes(
+        &self,
+        old_to_compact: &[Option<u32>],
+        compact_len: usize,
+        budget: &mut TypeWorkBudget,
+    ) -> Result<Self, Failure> {
+        let old_len = old_to_compact.len();
+        if self.by_node.len() != old_len
+            || self.activation_indices.len() != old_len
+            || self.lexical_slots.len() != old_len
+            || (!self.call_branches.is_empty() && self.call_branch_indices.len() != old_len)
+            || (self.call_branches.is_empty() && !self.call_branch_indices.is_empty())
+            || (!self.integer_calls.is_empty() && self.integer_calls.len() != old_len)
+        {
+            return Err(Failure::Invalid);
+        }
+
+        let remap_compact = |node: NodeId| -> Result<NodeId, Failure> {
+            let idx = node.value() as usize;
+            let new_idx = old_to_compact
+                .get(idx)
+                .copied()
+                .flatten()
+                .ok_or(Failure::Invalid)?;
+            if (new_idx as usize) >= compact_len {
+                return Err(Failure::Invalid);
+            }
+            Ok(NodeId::new(node.arena(), new_idx))
+        };
+
+        charge(budget, old_len.saturating_add(compact_len))?;
+        let mut by_node = Vec::new();
+        by_node
+            .try_reserve_exact(compact_len)
+            .map_err(|_| Failure::Resource)?;
+        by_node.resize_with(compact_len, || None);
+
+        let mut activation_indices = Vec::new();
+        activation_indices
+            .try_reserve_exact(compact_len)
+            .map_err(|_| Failure::Resource)?;
+        activation_indices.resize(compact_len, 0u32);
+        let mut activations = Vec::new();
+
+        let mut call_branch_indices = Vec::new();
+        let mut call_branches = Vec::new();
+        if !self.call_branches.is_empty() {
+            charge(budget, compact_len)?;
+            call_branch_indices
+                .try_reserve_exact(compact_len)
+                .map_err(|_| Failure::Resource)?;
+            call_branch_indices.resize(compact_len, 0u32);
+        }
+
+        let mut lexical_slots = Vec::new();
+        lexical_slots
+            .try_reserve_exact(compact_len)
+            .map_err(|_| Failure::Resource)?;
+        lexical_slots.resize(compact_len, 0u8);
+
+        let mut integer_calls = Vec::new();
+        if !self.integer_calls.is_empty() {
+            charge(budget, compact_len)?;
+            integer_calls
+                .try_reserve_exact(compact_len)
+                .map_err(|_| Failure::Resource)?;
+            integer_calls.resize(compact_len, None);
+        }
+
+        for (old_idx, mapped) in old_to_compact.iter().enumerate() {
+            let Some(new_u32) = *mapped else {
+                continue;
+            };
+            let new_idx = new_u32 as usize;
+            if new_idx >= compact_len {
+                return Err(Failure::Invalid);
+            }
+            if let Some(binders) = &self.by_node[old_idx] {
+                charge(budget, binders.len().saturating_add(1))?;
+                by_node[new_idx] = Some(binders.clone());
+            }
+            let act_slot = self.activation_indices[old_idx];
+            if act_slot != 0 {
+                let act = self
+                    .activations
+                    .get((act_slot as usize).saturating_sub(1))
+                    .ok_or(Failure::Invalid)?;
+                charge(budget, 1)?;
+                activations.try_reserve(1).map_err(|_| Failure::Resource)?;
+                activations.push(act.clone());
+                let new_slot = u32::try_from(activations.len()).map_err(|_| Failure::Resource)?;
+                activation_indices[new_idx] = new_slot;
+            }
+            if !self.call_branches.is_empty() {
+                let cb_slot = self.call_branch_indices[old_idx];
+                if cb_slot != 0 {
+                    let cb = self
+                        .call_branches
+                        .get((cb_slot as usize).saturating_sub(1))
+                        .ok_or(Failure::Invalid)?;
+                    charge(budget, 1)?;
+                    call_branches
+                        .try_reserve(1)
+                        .map_err(|_| Failure::Resource)?;
+                    call_branches.push(super::activation::CallBranch {
+                        function: remap_compact(cb.function)?,
+                        binder: cb.binder,
+                        argument: remap_compact(cb.argument)?,
+                        arms: [remap_compact(cb.arms[0])?, remap_compact(cb.arms[1])?],
+                    });
+                    let new_slot =
+                        u32::try_from(call_branches.len()).map_err(|_| Failure::Resource)?;
+                    call_branch_indices[new_idx] = new_slot;
+                }
+            }
+            lexical_slots[new_idx] = self.lexical_slots[old_idx];
+            if !self.integer_calls.is_empty()
+                && let Some(call) = self.integer_calls[old_idx]
+            {
+                charge(budget, 1)?;
+                integer_calls[new_idx] = Some(match call {
+                    super::LoweredCall::Integer(prim) => {
+                        super::LoweredCall::Integer(super::primitive::PrimitiveNode::new(
+                            prim.primitive(),
+                            remap_compact(prim.left())?,
+                            remap_compact(prim.right())?,
+                        ))
+                    }
+                    super::LoweredCall::CheckedI32 { module, kernel } => {
+                        super::LoweredCall::CheckedI32 { module, kernel }
+                    }
+                });
+            }
+        }
+
+        if call_branches.is_empty() {
+            call_branch_indices.clear();
+        }
+
+        let mut tuple_parameters = HashMap::new();
+        charge(budget, self.tuple_parameters.len())?;
+        for (&(body, parameter), plan) in &self.tuple_parameters {
+            let Some(new_body_u32) = old_to_compact.get(body.value() as usize).copied().flatten()
+            else {
+                continue;
+            };
+            if plan.arity > plan.binders.len() {
+                return Err(Failure::Invalid);
+            }
+            let new_body = NodeId::new(body.arena(), new_body_u32);
+            tuple_parameters
+                .try_reserve(1)
+                .map_err(|_| Failure::Resource)?;
+            tuple_parameters.insert(
+                (new_body, parameter),
+                super::TupleParameters {
+                    scrutinee: remap_compact(plan.scrutinee)?,
+                    arm: remap_compact(plan.arm)?,
+                    arity: plan.arity,
+                    binders: plan.binders,
+                },
+            );
+        }
+
+        charge(budget, self.scope_nominals.len())?;
+        let mut scope_nominals = Vec::new();
+        scope_nominals
+            .try_reserve_exact(self.scope_nominals.len())
+            .map_err(|_| Failure::Resource)?;
+        scope_nominals.extend_from_slice(&self.scope_nominals);
+
+        Ok(Self {
+            by_node: by_node.into_boxed_slice(),
+            activation_indices: activation_indices.into_boxed_slice(),
+            activations: activations.into_boxed_slice(),
+            call_branch_indices: call_branch_indices.into_boxed_slice(),
+            call_branches: call_branches.into_boxed_slice(),
+            tuple_parameters,
+            lexical_slots: lexical_slots.into_boxed_slice(),
+            integer_calls: integer_calls.into_boxed_slice(),
+            scope_nominals: scope_nominals.into_boxed_slice(),
+        })
     }
 }
 
@@ -985,8 +1482,50 @@ pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
     registry: &crate::resolved::ResolvedRegistry,
     budget: &mut TypeWorkBudget,
 ) -> Result<ExecutionMetadata, Failure> {
+    #[cfg(test)]
+    super::verified_module::record_whole_program_execution_metadata_visit(nodes.len());
+    execution_metadata_internal(nodes, root, registry, &HashMap::new(), None, budget)
+}
+
+/// Derives per-module [`ExecutionMetadata`] using imported
+/// [`super::verified_module::DirectIntrinsicOp`] facts instead of inspecting
+/// dependency Core bodies.
+pub(in crate::core) fn execution_metadata_for_module<F: CoreOperationFamily>(
+    nodes: &[StoredNode<F>],
+    root: NodeId,
+    registry: &crate::resolved::ResolvedRegistry,
+    imported_direct_intrinsics: &HashMap<BinderId, super::verified_module::DirectIntrinsicOp>,
+    local_module: crate::module::ModuleId,
+    budget: &mut TypeWorkBudget,
+) -> Result<ExecutionMetadata, Failure> {
+    #[cfg(test)]
+    super::verified_module::record_execution_metadata_visit(local_module, nodes.len());
+    execution_metadata_internal(
+        nodes,
+        root,
+        registry,
+        imported_direct_intrinsics,
+        Some(local_module),
+        budget,
+    )
+}
+
+fn execution_metadata_internal<F: CoreOperationFamily>(
+    nodes: &[StoredNode<F>],
+    root: NodeId,
+    registry: &crate::resolved::ResolvedRegistry,
+    external_direct_intrinsics: &HashMap<BinderId, super::verified_module::DirectIntrinsicOp>,
+    local_module: Option<crate::module::ModuleId>,
+    budget: &mut TypeWorkBudget,
+) -> Result<ExecutionMetadata, Failure> {
     charge(budget, nodes.len())?;
-    let integer_calls = super::integer_calls::derive(nodes, root, budget)?;
+    let integer_calls = super::integer_calls::derive_with_external(
+        nodes,
+        root,
+        external_direct_intrinsics,
+        local_module,
+        budget,
+    )?;
     charge(budget, nodes.len())?;
     let mut activation_indices = Vec::new();
     activation_indices
@@ -1080,7 +1619,9 @@ pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
     charge(budget, registry.lexical_nominals().len())?;
     let mut scope_nominals = Vec::new();
     for nominal in registry.lexical_nominals() {
-        if nominal.declaration_kind == crate::resolved::ResolvedNominalDeclarationKind::Scope {
+        if nominal.declaration_kind == crate::resolved::ResolvedNominalDeclarationKind::Scope
+            && local_module.is_none_or(|module| nominal.id.module() == module)
+        {
             charge(budget, 1)?;
             scope_nominals
                 .try_reserve(1)
@@ -1094,7 +1635,13 @@ pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
         call_branch_indices: call_branch_indices.into_boxed_slice(),
         call_branches: call_branches.into_boxed_slice(),
         tuple_parameters,
-        lexical_slots: super::lexical_slots::derive(nodes, root, &table, budget)?,
+        lexical_slots: super::lexical_slots::derive_for_roots(
+            nodes,
+            &[root],
+            &table,
+            local_module,
+            budget,
+        )?,
         by_node: table.into_boxed_slice(),
         integer_calls,
         scope_nominals: scope_nominals.into_boxed_slice(),

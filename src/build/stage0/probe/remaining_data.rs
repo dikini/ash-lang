@@ -116,6 +116,7 @@ main () = {
     let failure = compile_path(RunConfiguration {
         entry: rejected,
         roots: Default::default(),
+        cache_dir: None,
     })
     .expect_err("the checked source excludes an escaped contract");
     assert!(matches!(

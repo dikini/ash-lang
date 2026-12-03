@@ -528,6 +528,174 @@ impl CheckedOwnerOrders {
     pub(crate) fn modules(&self) -> &[OriginalModuleOwners] {
         &self.modules
     }
+
+    pub(super) fn prepare_single_module(
+        checked: &crate::resolved::CheckedModule,
+        registry: &ResolvedRegistry,
+        source_file: &SourceFile,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, PreparationError> {
+        let module = checked.module();
+        if !module.is_admitted_source() {
+            return Ok(Self {
+                modules: Box::new([]),
+            });
+        }
+        let source = checked.span().source();
+        if source_file.id() != source {
+            return Err(PreparationError::Invalid);
+        }
+        let mut row_count = checked.schemes().len();
+        let mut slot_count = 0usize;
+        charge(
+            work,
+            add(checked.schemes().len(), checked.interface_facts().len())?,
+        )?;
+        for scheme in checked.schemes() {
+            slot_count = add(slot_count, scheme.scheme.type_parameters.len())?;
+        }
+        for interface in checked.interface_facts() {
+            row_count = add(row_count, add(1, interface.methods.len())?)?;
+            slot_count = add(slot_count, interface.parameters.len())?;
+            charge(work, interface.methods.len())?;
+            for method in &interface.methods {
+                slot_count = add(slot_count, method.authoritative_type_parameters().len())?;
+            }
+        }
+        charge(work, add(row_count, slot_count)?)?;
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(row_count)
+            .map_err(|_| PreparationError::Resource)?;
+        for interface in checked.interface_facts() {
+            charge(work, 1)?;
+            if interface.id.module() != module {
+                return Err(PreparationError::Invalid);
+            }
+            rows.push(row(
+                OriginalOwner::Interface(interface.id),
+                interface.parameters.iter().map(|parameter| parameter.id),
+                module,
+                source,
+                registry,
+                work,
+            )?);
+            for method in &interface.methods {
+                charge(work, 1)?;
+                if method.id.interface() != interface.id {
+                    return Err(PreparationError::Invalid);
+                }
+                rows.push(row(
+                    OriginalOwner::Method(method.id),
+                    method
+                        .authoritative_type_parameters()
+                        .iter()
+                        .map(|parameter| parameter.id),
+                    module,
+                    source,
+                    registry,
+                    work,
+                )?);
+            }
+        }
+        for scheme in checked.schemes() {
+            charge(work, 1)?;
+            if scheme.binder.module() != Some(module) {
+                return Err(PreparationError::Invalid);
+            }
+            rows.push(row(
+                OriginalOwner::Global(scheme.binder),
+                scheme
+                    .scheme
+                    .type_parameters
+                    .iter()
+                    .map(|(parameter, _)| *parameter),
+                module,
+                source,
+                registry,
+                work,
+            )?);
+        }
+        let rows = sorted_unique(rows, |entry| entry.owner, work)?;
+        let mut slots = Vec::new();
+        slots
+            .try_reserve_exact(slot_count)
+            .map_err(|_| PreparationError::Resource)?;
+        for (row_index, owner) in rows.iter().enumerate() {
+            for (slot_index, parameter) in owner.parameters.iter().enumerate() {
+                charge(work, 1)?;
+                slots.push(OriginalDeclaringSlot {
+                    parameter: parameter.parameter,
+                    row: u32::try_from(row_index).map_err(|_| PreparationError::Resource)?,
+                    slot: u32::try_from(slot_index).map_err(|_| PreparationError::Resource)?,
+                });
+            }
+        }
+        let slots = sorted_unique(slots, |entry| entry.parameter, work)?;
+        let mut ordinary_implementation_parameters = Vec::new();
+        for implementation in checked.implementation_facts() {
+            charge(work, add(1, implementation.head_parameters.len())?)?;
+            for original in &implementation.head_parameters {
+                let parameter = registry
+                    .type_variable(original.id)
+                    .ok_or(PreparationError::Invalid)?;
+                if parameter.kind == Kind::Type
+                    && original.id.module() == Some(module)
+                    && matches!(parameter.origin, Origin::Source(span) if span.source() == source)
+                {
+                    ordinary_implementation_parameters
+                        .try_reserve(1)
+                        .map_err(|_| PreparationError::Resource)?;
+                    ordinary_implementation_parameters.push(original.id);
+                }
+            }
+        }
+        Ok(Self {
+            modules: Box::new([OriginalModuleOwners {
+                module,
+                source,
+                rows: rows.into_boxed_slice(),
+                slots: slots.into_boxed_slice(),
+                ordinary_implementation_parameters: ordinary_implementation_parameters
+                    .into_boxed_slice(),
+            }]),
+        })
+    }
+}
+
+pub(super) fn prepare_module_nominal_pairs(
+    checked: &crate::resolved::CheckedModule,
+    source_file: &SourceFile,
+    external_source_bounds: &std::collections::HashMap<SourceId, u32>,
+    work: &mut TypeWorkBudget,
+) -> Result<Box<[OriginalNominalPair]>, PreparationError> {
+    let nominals = checked.registry().nominals();
+    let mut pairs = Vec::new();
+    for window in nominals.windows(2) {
+        charge(work, 1)?;
+        let Some(pair) = original_nested_pair(&window[0], &window[1]) else {
+            continue;
+        };
+        if pair.module != checked.module() || pair.source != source_file.id() {
+            return Err(PreparationError::Invalid);
+        }
+        for span in [pair.previous_source, pair.invocation, pair.definition] {
+            charge(work, 1)?;
+            if span.source() == source_file.id() {
+                if source_file.span(span.range()) != Ok(span) {
+                    return Err(PreparationError::Invalid);
+                }
+            } else if let Some(&byte_len) = external_source_bounds.get(&span.source()) {
+                let range = span.range();
+                if range.start() > range.end() || range.end() > byte_len {
+                    return Err(PreparationError::Invalid);
+                }
+            } else {
+                return Err(PreparationError::Invalid);
+            }
+        }
+        pairs.push(pair);
+    }
+    Ok(sorted_unique(pairs, |pair| pair.current, work)?.into_boxed_slice())
 }
 
 impl super::UnvalidatedCoreProgram<crate::core::effect::EffectOperationFamily> {

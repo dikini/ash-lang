@@ -45,6 +45,7 @@ add (buffer, byte) = match B.append_byte (buffer, byte) {{
     let result = run_path(RunConfiguration {
         entry: directory.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     });
     fs::remove_dir_all(directory).unwrap();
     result

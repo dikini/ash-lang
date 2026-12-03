@@ -4,7 +4,7 @@ use super::{Failure, Request, Value, charge};
 use crate::{source::Span, types::TypeWorkBudget};
 
 #[derive(Debug)]
-pub(super) enum Control {
+pub(in crate::core) enum Control {
     NativeInterpret {
         body: usize,
         effects: Vec<Request>,

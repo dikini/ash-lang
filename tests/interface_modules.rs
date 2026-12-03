@@ -743,6 +743,7 @@ fn imported_unassociated_interface_keeps_local_impl_selection_with_private_depen
         ash::driver::compile_path(ash::driver::RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("private dependency implementation must not select or seal an ordinary interface");
     }

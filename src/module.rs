@@ -22,7 +22,7 @@ use crate::{
         parse_module_header, parse_with_budget_and_header, project_module,
         project_module_header_with_syntax,
     },
-    source::{SourceError, SourceFile, SourceId, Span},
+    source::{ByteRange, DeclarationProvenance, SourceError, SourceFile, SourceId, Span},
     surface::{
         SurfaceImport, SurfaceImportItem, SurfaceImportSelection, SurfaceModule, SurfaceModulePath,
         SurfaceName,
@@ -290,6 +290,44 @@ impl ModuleId {
         }
     }
 
+    pub(crate) const fn builtin_canonical_path(self) -> Option<&'static str> {
+        match self.namespace {
+            ModuleIdNamespace::BuiltinBytes => Some("@builtin.bytes"),
+            ModuleIdNamespace::BuiltinString => Some("@builtin.string"),
+            ModuleIdNamespace::BuiltinInteger => Some("@builtin.integer"),
+            ModuleIdNamespace::BuiltinMachine => Some("@builtin.machine"),
+            ModuleIdNamespace::BuiltinForeign => Some("@builtin.foreign"),
+            ModuleIdNamespace::BuiltinCompilerSyntax => Some("@builtin.compiler.syntax"),
+            ModuleIdNamespace::Admitted | ModuleIdNamespace::DirectCoreSource => None,
+        }
+    }
+
+    pub(crate) fn allocate_container_module_id(
+        canonical: &CanonicalModuleId,
+        graph: u32,
+        value: u32,
+    ) -> Self {
+        let namespace = match canonical {
+            CanonicalModuleId::Builtin(path) => match path.as_str() {
+                "@builtin.bytes" => ModuleIdNamespace::BuiltinBytes,
+                "@builtin.string" => ModuleIdNamespace::BuiltinString,
+                "@builtin.integer" => ModuleIdNamespace::BuiltinInteger,
+                "@builtin.machine" => ModuleIdNamespace::BuiltinMachine,
+                "@builtin.foreign" => ModuleIdNamespace::BuiltinForeign,
+                "@builtin.compiler.syntax" => ModuleIdNamespace::BuiltinCompilerSyntax,
+                _ => ModuleIdNamespace::Admitted,
+            },
+            CanonicalModuleId::Prelude | CanonicalModuleId::CanonicalPath(_) => {
+                ModuleIdNamespace::Admitted
+            }
+        };
+        Self {
+            namespace,
+            graph,
+            value,
+        }
+    }
+
     /// Returns the graph-local identity value.
     #[must_use]
     pub const fn value(self) -> u32 {
@@ -339,6 +377,266 @@ impl fmt::Display for ModuleId {
     }
 }
 
+/// Pre-package canonical identity for one admitted Ash module.
+///
+/// Unlike graph-local [`ModuleId`], a canonical identity does not depend on
+/// graph discovery order or process-local allocation. Compiler-owned
+/// `@builtin.*` modules, the shipped `@ash.prelude`, and canonicalized
+/// filesystem modules occupy distinct identity domains.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum CanonicalModuleId {
+    /// A compiler-owned builtin module such as `@builtin.integer` or
+    /// `@builtin.compiler.syntax`.
+    Builtin(String),
+    /// The shipped `@ash.prelude` module.
+    Prelude,
+    /// A canonicalized filesystem module path.
+    CanonicalPath(PathBuf),
+}
+
+impl CanonicalModuleId {
+    /// Constructs a canonical identity for a compiler-owned builtin logical path.
+    #[must_use]
+    pub fn builtin(logical_path: impl Into<String>) -> Self {
+        Self::Builtin(logical_path.into())
+    }
+
+    /// Returns the canonical filesystem path for filesystem modules, or `None`
+    /// for `@builtin.*` and `@ash.prelude`.
+    #[must_use]
+    pub fn canonical_path(&self) -> Option<&Path> {
+        match self {
+            Self::CanonicalPath(path) => Some(path.as_path()),
+            Self::Builtin(_) | Self::Prelude => None,
+        }
+    }
+
+    /// Returns the logical module path for `@builtin.*` and `@ash.prelude`, or
+    /// `None` for filesystem modules.
+    #[must_use]
+    pub fn logical_path(&self) -> Option<&str> {
+        match self {
+            Self::Builtin(path) => Some(path.as_str()),
+            Self::Prelude => Some(PRELUDE_PATH),
+            Self::CanonicalPath(_) => None,
+        }
+    }
+
+    /// Appends a deterministic, self-delimiting canonical byte encoding to `out`.
+    ///
+    /// Two canonical identities produce identical byte sequences if and only if
+    /// they are equal under [`Eq`]. Variant tags and explicit length prefixes
+    /// keep concatenated hash preimages domain-separated.
+    pub fn write_canonical_bytes(&self, out: &mut Vec<u8>) {
+        use std::{
+            ffi::OsStr,
+            path::{Component, Prefix},
+        };
+
+        fn write_os_str(out: &mut Vec<u8>, value: &OsStr) {
+            let bytes = value.as_encoded_bytes();
+            out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+            out.extend_from_slice(bytes);
+        }
+
+        match self {
+            Self::Builtin(logical_path) => {
+                out.push(0x01);
+                out.extend_from_slice(&(logical_path.len() as u64).to_le_bytes());
+                out.extend_from_slice(logical_path.as_bytes());
+            }
+            Self::Prelude => {
+                out.push(0x02);
+            }
+            Self::CanonicalPath(path) => {
+                out.push(0x03);
+                let count = path.components().count();
+                out.extend_from_slice(&(count as u64).to_le_bytes());
+                for component in path.components() {
+                    match component {
+                        Component::Prefix(prefix) => {
+                            out.push(0x01);
+                            match prefix.kind() {
+                                Prefix::Verbatim(value) => {
+                                    out.push(0x01);
+                                    write_os_str(out, value);
+                                }
+                                Prefix::VerbatimUNC(server, share) => {
+                                    out.push(0x02);
+                                    write_os_str(out, server);
+                                    write_os_str(out, share);
+                                }
+                                Prefix::VerbatimDisk(disk) => {
+                                    out.push(0x03);
+                                    out.push(disk);
+                                }
+                                Prefix::DeviceNS(device) => {
+                                    out.push(0x04);
+                                    write_os_str(out, device);
+                                }
+                                Prefix::UNC(server, share) => {
+                                    out.push(0x05);
+                                    write_os_str(out, server);
+                                    write_os_str(out, share);
+                                }
+                                Prefix::Disk(disk) => {
+                                    out.push(0x06);
+                                    out.push(disk);
+                                }
+                            }
+                        }
+                        Component::RootDir => out.push(0x02),
+                        Component::CurDir => out.push(0x03),
+                        Component::ParentDir => out.push(0x04),
+                        Component::Normal(segment) => {
+                            out.push(0x05);
+                            write_os_str(out, segment);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns the deterministic, self-delimiting canonical byte encoding.
+    #[must_use]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        self.write_canonical_bytes(&mut bytes);
+        bytes
+    }
+
+    /// Decodes one [`CanonicalModuleId`] from its canonical byte encoding,
+    /// charging `work` before allocations and rejecting malformed or truncated
+    /// inputs. Returns the decoded identity and the number of bytes consumed.
+    pub(crate) fn read_canonical_bytes(
+        bytes: &[u8],
+        work: &mut crate::types::TypeWorkBudget,
+    ) -> Result<(Self, usize), ()> {
+        let mut pos = 0usize;
+        let read_u8 = |pos: &mut usize| -> Result<u8, ()> {
+            let b = *bytes.get(*pos).ok_or(())?;
+            *pos = pos.checked_add(1).ok_or(())?;
+            Ok(b)
+        };
+        let read_u64 = |pos: &mut usize| -> Result<u64, ()> {
+            let end = pos.checked_add(8).ok_or(())?;
+            let slice = bytes.get(*pos..end).ok_or(())?;
+            *pos = end;
+            Ok(u64::from_le_bytes(slice.try_into().map_err(|_| ())?))
+        };
+        let read_bytes =
+            |pos: &mut usize, work: &mut crate::types::TypeWorkBudget| -> Result<&[u8], ()> {
+                let len = usize::try_from(read_u64(pos)?).map_err(|_| ())?;
+                let end = pos.checked_add(len).ok_or(())?;
+                let slice = bytes.get(*pos..end).ok_or(())?;
+                work.charge(len.max(1))?;
+                *pos = end;
+                Ok(slice)
+            };
+        let decode_os_string = |raw: &[u8]| -> Result<std::ffi::OsString, ()> {
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStringExt;
+                let mut vec = Vec::new();
+                vec.try_reserve_exact(raw.len()).map_err(|_| ())?;
+                vec.extend_from_slice(raw);
+                Ok(std::ffi::OsString::from_vec(vec))
+            }
+            #[cfg(not(unix))]
+            {
+                let text = std::str::from_utf8(raw).map_err(|_| ())?;
+                Ok(std::ffi::OsString::from(text))
+            }
+        };
+
+        work.charge(1)?;
+        match read_u8(&mut pos)? {
+            0x01 => {
+                let raw = read_bytes(&mut pos, work)?;
+                let text = std::str::from_utf8(raw).map_err(|_| ())?;
+                let mut owned = String::new();
+                owned.try_reserve_exact(text.len()).map_err(|_| ())?;
+                owned.push_str(text);
+                Ok((Self::Builtin(owned), pos))
+            }
+            0x02 => Ok((Self::Prelude, pos)),
+            0x03 => {
+                let count = usize::try_from(read_u64(&mut pos)?).map_err(|_| ())?;
+                if count > bytes.len().saturating_sub(pos) {
+                    return Err(());
+                }
+                work.charge(count.max(1))?;
+                let mut path = PathBuf::new();
+                for _ in 0..count {
+                    work.charge(1)?;
+                    match read_u8(&mut pos)? {
+                        0x01 => {
+                            let prefix_tag = read_u8(&mut pos)?;
+                            match prefix_tag {
+                                0x01 => {
+                                    let seg = decode_os_string(read_bytes(&mut pos, work)?)?;
+                                    path.push(seg);
+                                }
+                                0x02 | 0x05 => {
+                                    let _s = read_bytes(&mut pos, work)?;
+                                    let _sh = read_bytes(&mut pos, work)?;
+                                    return Err(());
+                                }
+                                0x03 | 0x06 => {
+                                    let _disk = read_u8(&mut pos)?;
+                                    return Err(());
+                                }
+                                0x04 => {
+                                    let _dev = read_bytes(&mut pos, work)?;
+                                    return Err(());
+                                }
+                                _ => return Err(()),
+                            }
+                        }
+                        0x02 => path.push(std::path::MAIN_SEPARATOR_STR),
+                        0x03 => path.push("."),
+                        0x04 => path.push(".."),
+                        0x05 => {
+                            let seg = decode_os_string(read_bytes(&mut pos, work)?)?;
+                            path.push(seg);
+                        }
+                        _ => return Err(()),
+                    }
+                }
+                Ok((Self::CanonicalPath(path), pos))
+            }
+            _ => Err(()),
+        }
+    }
+
+    pub(crate) fn path_buf(&self) -> PathBuf {
+        match self {
+            Self::Builtin(logical_path) => PathBuf::from(logical_path),
+            Self::Prelude => PathBuf::from(PRELUDE_PATH),
+            Self::CanonicalPath(path) => path.clone(),
+        }
+    }
+
+    fn clone_work(&self) -> usize {
+        match self {
+            Self::Builtin(logical_path) => logical_path.len(),
+            Self::Prelude => 0,
+            Self::CanonicalPath(path) => path.as_os_str().as_encoded_bytes().len(),
+        }
+    }
+}
+
+impl fmt::Display for CanonicalModuleId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Builtin(path) => formatter.write_str(path),
+            Self::Prelude => formatter.write_str(PRELUDE_PATH),
+            Self::CanonicalPath(path) => write!(formatter, "{}", path.display()),
+        }
+    }
+}
+
 /// One source import edge to an admitted canonical module.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ModuleDependency {
@@ -369,6 +667,7 @@ impl ModuleDependency {
 #[derive(Debug)]
 pub struct LoadedModule {
     id: ModuleId,
+    canonical_id: CanonicalModuleId,
     canonical_path: PathBuf,
     source: std::sync::Arc<SourceFile>,
     surface: SurfaceModule,
@@ -384,6 +683,7 @@ impl Clone for LoadedModule {
     fn clone(&self) -> Self {
         Self {
             id: self.id,
+            canonical_id: self.canonical_id.clone(),
             canonical_path: self.canonical_path.clone(),
             source: self.source.clone(),
             surface: self.surface.clone(),
@@ -398,6 +698,7 @@ impl Clone for LoadedModule {
 impl PartialEq for LoadedModule {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
+            && self.canonical_id == other.canonical_id
             && self.canonical_path == other.canonical_path
             && self.source == other.source
             && self.surface == other.surface
@@ -425,6 +726,12 @@ impl LoadedModule {
     #[must_use]
     pub const fn id(&self) -> ModuleId {
         self.id
+    }
+
+    /// Returns this module's pre-package canonical identity.
+    #[must_use]
+    pub const fn canonical_id(&self) -> &CanonicalModuleId {
+        &self.canonical_id
     }
 
     /// Returns the uniquely admitted canonical source path.
@@ -519,6 +826,30 @@ impl ModuleGraph {
     #[must_use]
     pub fn module(&self, id: ModuleId) -> Option<&LoadedModule> {
         self.modules.iter().find(|module| module.id == id)
+    }
+
+    /// Looks up one canonical module by its pre-package canonical identity.
+    #[must_use]
+    pub fn module_by_canonical_id(
+        &self,
+        canonical_id: &CanonicalModuleId,
+    ) -> Option<&LoadedModule> {
+        self.modules
+            .iter()
+            .find(|module| &module.canonical_id == canonical_id)
+    }
+
+    /// Returns the pre-package canonical identity for a graph-local module id.
+    #[must_use]
+    pub fn canonical_id(&self, id: ModuleId) -> Option<&CanonicalModuleId> {
+        self.module(id).map(LoadedModule::canonical_id)
+    }
+
+    /// Returns the graph-local module id assigned to a canonical identity.
+    #[must_use]
+    pub fn module_id(&self, canonical_id: &CanonicalModuleId) -> Option<ModuleId> {
+        self.module_by_canonical_id(canonical_id)
+            .map(LoadedModule::id)
     }
 
     /// Returns the entry module identity.
@@ -877,6 +1208,7 @@ mod presentation_tests {
                     resource: Some(ResourceFailure::StructuralDepth { limit: 128 }),
                 })),
                 resource_location: Some(location),
+                import_provenance: None,
             }),
             sources: Box::default(),
             compilation_work: None,
@@ -921,13 +1253,15 @@ mod presentation_tests {
                     | SurfaceModulePath::Absolute { segments, .. } => segments.clear(),
                 }
             }
+            let canonical_path = if missing_parent {
+                PathBuf::new()
+            } else {
+                PathBuf::from("entry.ash")
+            };
             let module = StagedModule {
                 id: ModuleId::new(0),
-                canonical_path: if missing_parent {
-                    PathBuf::new()
-                } else {
-                    PathBuf::from("entry.ash")
-                },
+                canonical_id: CanonicalModuleId::CanonicalPath(canonical_path.clone()),
+                canonical_path,
                 owners: OwnerSet {
                     ordered: Vec::new(),
                     membership: HashSet::new(),
@@ -937,6 +1271,9 @@ mod presentation_tests {
                 dependencies: Vec::new(),
                 relative_edges: Vec::new(),
                 state: VisitState::Active,
+                prebuilt_bytes: None,
+                prebuilt_source_byte_len: 0,
+                prebuilt_deps: Vec::new(),
             };
             let roots = ModuleRoots {
                 named: HashMap::from([(ModuleRootName::new("std").unwrap(), PathBuf::from("."))]),
@@ -951,6 +1288,7 @@ mod presentation_tests {
                 failure: Box::new(GraphFailure {
                     failure,
                     resource_location: None,
+                    import_provenance: None,
                 }),
                 sources: vec![module.source].into_boxed_slice(),
                 compilation_work: None,
@@ -1262,9 +1600,14 @@ pub struct GraphDiagnostic {
 struct GraphFailure {
     failure: LoadGraphError,
     resource_location: Option<crate::syntax::DiagnosticLocation>,
+    import_provenance: Option<DeclarationProvenance>,
 }
 
 impl GraphDiagnostic {
+    pub(crate) fn import_provenance(&self) -> Option<&DeclarationProvenance> {
+        self.failure.import_provenance.as_ref()
+    }
+
     pub(crate) fn resource_location(&self) -> Option<&crate::syntax::DiagnosticLocation> {
         self.failure.resource_location.as_ref()
     }
@@ -1346,6 +1689,7 @@ impl From<LoadGraphError> for GraphDiagnostic {
             failure: Box::new(GraphFailure {
                 failure,
                 resource_location: None,
+                import_provenance: None,
             }),
             sources: Box::default(),
             compilation_work: None,
@@ -1422,8 +1766,80 @@ enum ImportOwners {
     Absolute(PathBuf),
 }
 
+/// A producer's authored import path, stored alongside its resolved dependency.
+#[derive(Debug)]
+pub(crate) enum StoredImportPath {
+    Written {
+        root: Option<String>,
+        segments: Vec<String>,
+    },
+    CompilerSyntax,
+}
+
+impl StoredImportPath {
+    fn segment_count(&self) -> usize {
+        match self {
+            Self::Written { root, segments } => {
+                segments.len().saturating_add(usize::from(root.is_some()))
+            }
+            Self::CompilerSyntax => 3,
+        }
+    }
+
+    fn surface_import(&self, span: Span) -> Option<SurfaceImport> {
+        let valid_segment = |text: &str| {
+            is_lower_identifier(text)
+                && matches!(
+                    crate::lexer::classify_word(text),
+                    Some(crate::lexer::TokenKind::Identifier(_))
+                )
+        };
+        let name = |text: &str| SurfaceName {
+            text: text.to_owned(),
+            span,
+            introduction: 0,
+            introduced_at: None,
+            written: true,
+            diagnostic: None,
+        };
+        let path = match self {
+            Self::CompilerSyntax => SurfaceModulePath::Absolute {
+                root: name("builtin"),
+                segments: vec![name("compiler"), name("syntax")],
+            },
+            Self::Written { root, segments } => {
+                let builtin_syntax = root.as_deref() == Some("builtin")
+                    && segments.len() == 2
+                    && segments[0] == "compiler"
+                    && segments[1] == "syntax";
+                if segments.is_empty()
+                    || (!builtin_syntax && segments.iter().any(|segment| !valid_segment(segment)))
+                    || root.as_deref().is_some_and(|root| !valid_segment(root))
+                {
+                    return None;
+                }
+                let segments = segments.iter().map(|segment| name(segment)).collect();
+                match root {
+                    Some(root) => SurfaceModulePath::Absolute {
+                        root: name(root),
+                        segments,
+                    },
+                    None => SurfaceModulePath::Relative(segments),
+                }
+            }
+        };
+        Some(SurfaceImport {
+            public: false,
+            path,
+            selection: SurfaceImportSelection::Targeted(Vec::new()),
+            span,
+        })
+    }
+}
+
 struct StagedModule {
     id: ModuleId,
+    canonical_id: CanonicalModuleId,
     canonical_path: PathBuf,
     owners: OwnerSet,
     source: SourceFile,
@@ -1431,12 +1847,16 @@ struct StagedModule {
     dependencies: Vec<ModuleDependency>,
     relative_edges: Vec<RelativeEdge>,
     state: VisitState,
+    prebuilt_bytes: Option<std::sync::Arc<[u8]>>,
+    prebuilt_source_byte_len: u32,
+    prebuilt_deps: Vec<(CanonicalModuleId, StoredImportPath, ByteRange)>,
 }
 
 // The view exists only while this actual module is being projected. Its
 // snapshot is populated lazily by a reached checked generator adapter.
 pub(crate) struct StagedModuleLoan<'a> {
     id: ModuleId,
+    canonical_id: &'a CanonicalModuleId,
     source_id: SourceId,
     canonical_path: &'a Path,
     imports: &'a [SurfaceImport],
@@ -1568,6 +1988,7 @@ impl StagedModuleLoan<'_> {
                 .len()
                 .saturating_add(self.dependencies.len().saturating_mul(2))
                 .saturating_add(self.canonical_path.as_os_str().as_encoded_bytes().len())
+                .saturating_add(self.canonical_id.clone_work())
                 .saturating_add(2),
         )?;
         for import in self.imports {
@@ -1623,6 +2044,7 @@ impl StagedModuleLoan<'_> {
         }
         Ok(LoadedModule {
             id: self.id,
+            canonical_id: self.canonical_id.clone(),
             canonical_path: self.canonical_path.to_path_buf(),
             source,
             surface: SurfaceModule {
@@ -1771,6 +2193,7 @@ impl StagedModule {
                 let (source, mut surface) = {
                     let loan = StagedModuleLoan {
                         id: self.id,
+                        canonical_id: &self.canonical_id,
                         source_id: self.source.id(),
                         canonical_path: &self.canonical_path,
                         imports: &imports,
@@ -1887,6 +2310,7 @@ impl StagedModule {
         };
         Ok(LoadedModule {
             id: self.id,
+            canonical_id: self.canonical_id,
             canonical_path: self.canonical_path,
             source,
             surface,
@@ -1901,13 +2325,99 @@ impl StagedModule {
 pub(crate) struct HeaderGraph {
     pending: VecDeque<StagedModule>,
     loaded: Vec<LoadedModule>,
+    skipped_sources: Vec<SourceFile>,
     completed: Option<ModuleGraph>,
     entry: ModuleId,
     syntax_budget: SyntaxBudget,
     next_quote_ordinal: usize,
 }
 
+/// Metadata peeked from the next pending staged module without running
+/// full body projection or macro expansion.
+pub(crate) struct StagedModuleMeta {
+    pub(crate) id: ModuleId,
+    pub(crate) canonical_id: CanonicalModuleId,
+    pub(crate) source_id: SourceId,
+    pub(crate) source_bytes_len: usize,
+    pub(crate) source_hash: [u8; 32],
+    pub(crate) is_prebuilt: bool,
+    pub(crate) dependencies: Vec<ModuleDependency>,
+    pub(crate) imports: Vec<SurfaceImport>,
+}
+
+pub(crate) type SkippedCachedModule = (
+    ModuleId,
+    CanonicalModuleId,
+    Option<std::sync::Arc<SourceFile>>,
+    Option<std::sync::Arc<[u8]>>,
+);
+
+/// Failure from discovering a header graph with a source-absent
+/// [`crate::build::module_cache::PrebuiltModuleProvider`].
+pub(crate) enum DiscoverPrebuiltError {
+    Graph(GraphDiagnostic),
+    Prebuilt(crate::build::module_cache::PrebuiltModuleError),
+}
+
 impl HeaderGraph {
+    pub(crate) fn syntax_budget(&mut self) -> &mut SyntaxBudget {
+        &mut self.syntax_budget
+    }
+
+    pub(crate) const fn entry_id(&self) -> ModuleId {
+        self.entry
+    }
+
+    pub(crate) fn pending_identities(&self) -> Vec<(ModuleId, CanonicalModuleId, SourceId, bool)> {
+        self.pending
+            .iter()
+            .map(|module| {
+                (
+                    module.id,
+                    module.canonical_id.clone(),
+                    module.source.id(),
+                    module.prebuilt_bytes.is_some(),
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn next_staged_meta(&self) -> Option<StagedModuleMeta> {
+        let module = self.pending.front()?;
+        let is_prebuilt = module.prebuilt_bytes.is_some();
+        let source_bytes = module.source.text().as_bytes();
+        let source_hash = if is_prebuilt {
+            [0u8; 32]
+        } else {
+            crate::build::module_cache::hash_source_bytes(source_bytes)
+        };
+        Some(StagedModuleMeta {
+            id: module.id,
+            canonical_id: module.canonical_id.clone(),
+            source_id: module.source.id(),
+            source_bytes_len: source_bytes.len(),
+            source_hash,
+            is_prebuilt,
+            dependencies: module.dependencies.clone(),
+            imports: module.surface.imports.clone(),
+        })
+    }
+
+    /// Pops the next pending module without parsing/projecting its body (used on
+    /// incremental cache hit or source-absent prebuilt admission).
+    pub(crate) fn skip_cached_module(&mut self) -> Option<SkippedCachedModule> {
+        let module = self.pending.pop_front()?;
+        let id = module.id;
+        let canonical_id = module.canonical_id;
+        if let Some(prebuilt_bytes) = module.prebuilt_bytes {
+            Some((id, canonical_id, None, Some(prebuilt_bytes)))
+        } else {
+            let shared = std::sync::Arc::new(module.source);
+            self.skipped_sources.push((*shared).clone());
+            Some((id, canonical_id, Some(shared), None))
+        }
+    }
+
     pub(crate) fn source_work(&self) -> Result<(crate::types::TypeWorkBudget, usize), ()> {
         if !self.loaded.is_empty() || self.completed.is_some() {
             return Err(());
@@ -2030,6 +2540,7 @@ impl HeaderGraph {
                     failure: Box::new(GraphFailure {
                         failure,
                         resource_location,
+                        import_provenance: None,
                     }),
                     sources: loaded
                         .into_iter()
@@ -2067,10 +2578,15 @@ impl HeaderGraph {
         if let Some(graph) = self.completed {
             return graph.into_sources();
         }
-        self.loaded
+        self.skipped_sources
             .into_iter()
-            .map(LoadedModule::into_source)
-            .chain(self.pending.into_iter().map(|module| module.source))
+            .chain(self.loaded.into_iter().map(LoadedModule::into_source))
+            .chain(
+                self.pending
+                    .into_iter()
+                    .filter(|module| module.prebuilt_bytes.is_none())
+                    .map(|module| module.source),
+            )
             .collect::<Vec<_>>()
             .into_boxed_slice()
     }
@@ -2228,6 +2744,22 @@ pub(crate) fn discover_headers(
     discover_graph(entry, roots, BodyMode::Header)
 }
 
+pub(crate) fn discover_headers_with_prebuilt(
+    entry: &Path,
+    roots: &ModuleRoots,
+    prebuilt: &crate::build::module_cache::PrebuiltModuleProvider,
+) -> Result<HeaderGraph, DiscoverPrebuiltError> {
+    discover_graph_with_budget_and_prebuilt(
+        entry,
+        roots,
+        GraphBudget {
+            mode: BodyMode::Header,
+            ..GraphBudget::default()
+        },
+        Some(prebuilt),
+    )
+}
+
 fn discover_graph(
     entry: &Path,
     roots: &ModuleRoots,
@@ -2246,9 +2778,25 @@ fn discover_graph(
 fn discover_graph_with_budget(
     entry: &Path,
     roots: &ModuleRoots,
-    mut budget: GraphBudget,
+    budget: GraphBudget,
 ) -> Result<HeaderGraph, GraphDiagnostic> {
+    match discover_graph_with_budget_and_prebuilt(entry, roots, budget, None) {
+        Ok(graph) => Ok(graph),
+        Err(DiscoverPrebuiltError::Graph(diag)) => Err(diag),
+        Err(DiscoverPrebuiltError::Prebuilt(_)) => {
+            unreachable!("discover_graph_with_budget has no prebuilt provider")
+        }
+    }
+}
+
+fn discover_graph_with_budget_and_prebuilt(
+    entry: &Path,
+    roots: &ModuleRoots,
+    mut budget: GraphBudget,
+    prebuilt: Option<&crate::build::module_cache::PrebuiltModuleProvider>,
+) -> Result<HeaderGraph, DiscoverPrebuiltError> {
     let mut staged = Vec::new();
+    let mut prebuilt_error: Option<crate::build::module_cache::PrebuiltModuleError> = None;
     let result: Result<HeaderGraph, LoadGraphError> = (|| {
         let canonical_entry = fs::canonicalize(entry).map_err(|error| LoadGraphError::Read {
             path: entry.to_path_buf(),
@@ -2265,15 +2813,17 @@ fn discover_graph_with_budget(
             })?;
 
         let graph_identity = allocate_module_graph_identity()?;
-        let mut by_path = HashMap::new();
-        let entry_id = admit_module(
-            canonical_entry,
+        let mut by_canonical = HashMap::new();
+        let entry_id = admit_module_with_prebuilt(
+            CanonicalModuleId::CanonicalPath(canonical_entry),
             OwnerSet::from_paths(std::slice::from_ref(&entry_root), &mut budget)?,
             None,
             &mut staged,
-            &mut by_path,
+            &mut by_canonical,
             &mut budget,
             graph_identity,
+            None,
+            &mut prebuilt_error,
         )?;
         budget.retain_pending_work()?;
         let mut frames = vec![TraversalFrame {
@@ -2292,10 +2842,17 @@ fn discover_graph_with_budget(
             let module = frame.module;
             let module_index = module.index();
             let import_index = frame.next_import;
-            if import_index == staged[module_index].surface.imports.len() {
+            let is_prebuilt_node = staged[module_index].prebuilt_bytes.is_some();
+            let total_edges = if is_prebuilt_node {
+                staged[module_index].prebuilt_deps.len()
+            } else {
+                staged[module_index].surface.imports.len()
+            };
+            if import_index == total_edges {
                 let completed = module;
-                if (staged[module_index].surface.needs_quote_dependency
-                    || staged[module_index].surface.needs_generator_dependency)
+                if !is_prebuilt_node
+                    && (staged[module_index].surface.needs_quote_dependency
+                        || staged[module_index].surface.needs_generator_dependency)
                     && !staged[module_index]
                         .dependencies
                         .iter()
@@ -2335,10 +2892,24 @@ fn discover_graph_with_budget(
             }
 
             budget.charge_edge()?;
-            budget.charge_path_segments(import_segment_count(
-                &staged[module_index].surface.imports[import_index],
-            ))?;
-            let import = staged[module_index].surface.imports[import_index].clone();
+            let (import, recorded_target, compiler_private) = if is_prebuilt_node {
+                let importer = &staged[module_index];
+                let (canonical, route, range) = &importer.prebuilt_deps[import_index];
+                let span = Span::new(importer.source.id(), *range);
+                budget.charge_path_segments(route.segment_count())?;
+                let import = route.surface_import(span).ok_or_else(|| {
+                    invalid_prebuilt_import(&importer.canonical_id, Some(span), &mut prebuilt_error)
+                })?;
+                (
+                    import,
+                    Some(canonical.clone()),
+                    matches!(route, StoredImportPath::CompilerSyntax),
+                )
+            } else {
+                let import = &staged[module_index].surface.imports[import_index];
+                budget.charge_path_segments(import_segment_count(import))?;
+                (import.clone(), None, false)
+            };
             if matches!(budget.mode, BodyMode::Complete)
                 && let SurfaceImportSelection::Targeted(items) = &import.selection
                 && let Some(span) = items.iter().find_map(|item| match item {
@@ -2359,6 +2930,13 @@ fn discover_graph_with_budget(
             if let SurfaceModulePath::Absolute { root, .. } = &import.path
                 && root.text == "foreign"
             {
+                if recorded_target.is_some() {
+                    return Err(invalid_prebuilt_import(
+                        &staged[module_index].canonical_id,
+                        Some(import.span),
+                        &mut prebuilt_error,
+                    ));
+                }
                 return Err(
                     ModuleFailure::source(ModuleReason::UnknownForeign, import.span, None).into(),
                 );
@@ -2382,6 +2960,13 @@ fn discover_graph_with_budget(
                         segment.text.as_str()
                     }
                     _ => {
+                        if recorded_target.is_some() {
+                            return Err(invalid_prebuilt_import(
+                                &staged[module_index].canonical_id,
+                                Some(import.span),
+                                &mut prebuilt_error,
+                            ));
+                        }
                         return Err(ModuleFailure::source(
                             ModuleReason::UnknownBuiltin,
                             import.span,
@@ -2390,6 +2975,15 @@ fn discover_graph_with_budget(
                         .into());
                     }
                 };
+                if recorded_target.as_ref().is_some_and(|target| {
+                    *target != CanonicalModuleId::Builtin(format!("@builtin.{name}"))
+                }) {
+                    return Err(invalid_prebuilt_import(
+                        &staged[module_index].canonical_id,
+                        Some(import.span),
+                        &mut prebuilt_error,
+                    ));
+                }
                 let cached = if name == "compiler.syntax" {
                     &mut builtin_compiler_syntax
                 } else if name == "integer" {
@@ -2434,48 +3028,76 @@ fn discover_graph_with_budget(
                 staged[module_index].dependencies.push(ModuleDependency {
                     target,
                     import_span: import.span,
-                    compiler_private: false,
+                    compiler_private,
                 });
                 continue;
             }
 
-            let (target_path, owners, relative) = match &import.path {
+            let (canonical_id, owners, relative) = match &import.path {
                 SurfaceModulePath::Absolute { root, segments } if root.text == "ash" => {
                     if !matches!(segments.as_slice(), [name] if name.text == "prelude") {
+                        if recorded_target.is_some() {
+                            return Err(invalid_prebuilt_import(
+                                &staged[module_index].canonical_id,
+                                Some(import.span),
+                                &mut prebuilt_error,
+                            ));
+                        }
                         return Err(
                             ModuleFailure::unknown_root(import.span, root.text.clone()).into()
                         );
                     }
-                    (PathBuf::from(PRELUDE_PATH), ImportOwners::Toolchain, false)
+                    (CanonicalModuleId::Prelude, ImportOwners::Toolchain, false)
                 }
-                _ => resolve_import(&staged[module_index], &import, roots)?,
+                _ => {
+                    let (target_path, owners, relative) = resolve_import_with_prebuilt(
+                        &staged[module_index],
+                        &import,
+                        roots,
+                        prebuilt,
+                    )?;
+                    (
+                        CanonicalModuleId::CanonicalPath(target_path),
+                        owners,
+                        relative,
+                    )
+                }
             };
-            let existing = by_path.get(&target_path).copied();
+            if recorded_target.is_some_and(|target| target != canonical_id) {
+                return Err(invalid_prebuilt_import(
+                    &staged[module_index].canonical_id,
+                    Some(import.span),
+                    &mut prebuilt_error,
+                ));
+            }
+            let existing = by_canonical.get(&canonical_id).copied();
             let target = if let Some(target) = existing {
                 propagate_owners(target, owners, import.span, &mut staged, &mut budget)?;
                 target
             } else {
                 let owners = admitted_owners(owners, &staged, &mut budget)?;
-                admit_module(
-                    target_path.clone(),
+                admit_module_with_prebuilt(
+                    canonical_id.clone(),
                     owners,
                     Some(import.span),
                     &mut staged,
-                    &mut by_path,
+                    &mut by_canonical,
                     &mut budget,
                     graph_identity,
+                    prebuilt,
+                    &mut prebuilt_error,
                 )?
             };
 
             staged[module_index].dependencies.push(ModuleDependency {
                 target,
                 import_span: import.span,
-                compiler_private: false,
+                compiler_private,
             });
             if relative {
                 staged[module_index].relative_edges.push(RelativeEdge {
                     target,
-                    canonical_target: target_path,
+                    canonical_target: canonical_id.path_buf(),
                     import_span: import.span,
                 });
             }
@@ -2507,24 +3129,89 @@ fn discover_graph_with_budget(
         Ok(HeaderGraph {
             pending,
             loaded: Vec::new(),
+            skipped_sources: Vec::new(),
             completed: None,
             entry: entry_id,
             syntax_budget: budget.syntax_work,
             next_quote_ordinal: 0,
         })
     })();
-    result.map_err(|failure| GraphDiagnostic {
-        failure: Box::new(GraphFailure {
-            failure,
-            resource_location: None,
-        }),
-        sources: staged
-            .into_iter()
-            .map(|module| module.source)
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-        compilation_work: None,
+    if let Some(err) = prebuilt_error {
+        return Err(DiscoverPrebuiltError::Prebuilt(err));
+    }
+    result.map_err(|failure| {
+        let absent_import = failure.import_span().and_then(|span| {
+            let module = staged
+                .iter()
+                .find(|module| module.source.id() == span.source())?;
+            Some((module, module.prebuilt_bytes.as_deref()?, span.range()))
+        });
+        let import_provenance = match absent_import {
+            Some((module, bytes, range)) => {
+                use crate::core::module_container::{
+                    ContainerError, ModuleContainerReader, ModuleRemapper,
+                };
+                let provenance = ModuleContainerReader::open(bytes)
+                    .and_then(|reader| reader.read_provenance(&mut ModuleRemapper::new()))
+                    .and_then(|decoded| {
+                        if decoded.table.source_byte_len != module.prebuilt_source_byte_len {
+                            return Err(ContainerError::IntegrityMismatch);
+                        }
+                        decoded
+                            .find_by_byte_range(range)
+                            .filter(|coord| {
+                                *coord.canonical_module() == module.canonical_id
+                                    && coord.display_path()
+                                        == module.canonical_path.to_string_lossy()
+                            })
+                            .cloned()
+                            .ok_or(ContainerError::InvalidRecord)
+                    });
+                match provenance {
+                    Ok(provenance) => Some(provenance),
+                    Err(error) => {
+                        return DiscoverPrebuiltError::Prebuilt(
+                            crate::build::module_cache::PrebuiltModuleError::Corrupt {
+                                canonical_id: module.canonical_id.clone(),
+                                error,
+                            },
+                        );
+                    }
+                }
+            }
+            None => None,
+        };
+        DiscoverPrebuiltError::Graph(GraphDiagnostic {
+            failure: Box::new(GraphFailure {
+                failure,
+                resource_location: None,
+                import_provenance,
+            }),
+            sources: staged
+                .into_iter()
+                .filter(|module| module.prebuilt_bytes.is_none())
+                .map(|module| module.source)
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+            compilation_work: None,
+        })
     })
+}
+
+fn invalid_prebuilt_import(
+    canonical_id: &CanonicalModuleId,
+    import_span: Option<Span>,
+    prebuilt_error: &mut Option<crate::build::module_cache::PrebuiltModuleError>,
+) -> LoadGraphError {
+    *prebuilt_error = Some(crate::build::module_cache::PrebuiltModuleError::Corrupt {
+        canonical_id: canonical_id.clone(),
+        error: crate::core::module_container::ContainerError::IntegrityMismatch,
+    });
+    LoadGraphError::Read {
+        path: canonical_id.path_buf(),
+        kind: io::ErrorKind::InvalidData,
+        import_span,
+    }
 }
 
 fn admit_builtin_foreign(
@@ -2563,6 +3250,7 @@ fn admit_builtin_foreign(
     let owners = OwnerSet::from_paths(&[], budget)?;
     staged.push(StagedModule {
         id,
+        canonical_id: CanonicalModuleId::Builtin("@builtin.foreign".into()),
         canonical_path: path,
         owners,
         source,
@@ -2570,6 +3258,9 @@ fn admit_builtin_foreign(
         dependencies: Vec::new(),
         relative_edges: Vec::new(),
         state: VisitState::Finished,
+        prebuilt_bytes: None,
+        prebuilt_source_byte_len: 0,
+        prebuilt_deps: Vec::new(),
     });
     dependency_order.push(id);
     Ok(id)
@@ -2622,6 +3313,7 @@ fn admit_builtin_packed(
             );
         }
     };
+    let canonical_id = CanonicalModuleId::Builtin(path.into());
     let path = PathBuf::from(path);
     let (source, surface) = parse_graph_module(
         &path,
@@ -2639,6 +3331,7 @@ fn admit_builtin_packed(
     };
     staged.push(StagedModule {
         id,
+        canonical_id,
         canonical_path: path,
         owners: OwnerSet::from_paths(&[], budget)?,
         source,
@@ -2646,6 +3339,9 @@ fn admit_builtin_packed(
         dependencies: Vec::new(),
         relative_edges: Vec::new(),
         state: VisitState::Finished,
+        prebuilt_bytes: None,
+        prebuilt_source_byte_len: 0,
+        prebuilt_deps: Vec::new(),
     });
     dependency_order.push(id);
     Ok(id)
@@ -2690,31 +3386,145 @@ pub(crate) fn is_implicit_prelude(import: &SurfaceImport) -> bool {
     matches!(&import.path, SurfaceModulePath::Absolute { root, .. } if root.text == "ash" && !root.written)
 }
 
-fn admit_module(
-    canonical_path: PathBuf,
+#[allow(clippy::too_many_arguments)]
+fn admit_module_with_prebuilt(
+    canonical_id: CanonicalModuleId,
     owners: OwnerSet,
     import_span: Option<Span>,
     staged: &mut Vec<StagedModule>,
-    by_path: &mut HashMap<PathBuf, ModuleId>,
+    by_canonical: &mut HashMap<CanonicalModuleId, ModuleId>,
     budget: &mut GraphBudget,
     graph_identity: u32,
+    prebuilt: Option<&crate::build::module_cache::PrebuiltModuleProvider>,
+    prebuilt_error: &mut Option<crate::build::module_cache::PrebuiltModuleError>,
 ) -> Result<ModuleId, LoadGraphError> {
     budget.charge_sources()?;
-    let (source, mut surface) = if canonical_path == Path::new(PRELUDE_PATH) {
-        parse_graph_module(
+    let canonical_path = canonical_id.path_buf();
+
+    if let Some(provider) = prebuilt {
+        let should_use_prebuilt = provider.contains(&canonical_id)
+            || matches!(&canonical_id, CanonicalModuleId::CanonicalPath(path) if !path.exists());
+        if should_use_prebuilt {
+            let bytes = match provider.load_verified_bytes(&canonical_id) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    *prebuilt_error = Some(err);
+                    return Err(LoadGraphError::Read {
+                        path: canonical_path,
+                        kind: io::ErrorKind::InvalidData,
+                        import_span,
+                    });
+                }
+            };
+            let reader = match crate::core::module_container::ModuleContainerReader::open(&bytes) {
+                Ok(reader) => reader,
+                Err(error) => {
+                    *prebuilt_error =
+                        Some(crate::build::module_cache::PrebuiltModuleError::Corrupt {
+                            canonical_id,
+                            error,
+                        });
+                    return Err(LoadGraphError::Read {
+                        path: canonical_path,
+                        kind: io::ErrorKind::InvalidData,
+                        import_span,
+                    });
+                }
+            };
+            let mut probe_remapper = crate::core::module_container::ModuleRemapper::new();
+            let decoded_summary = match reader.read_summary(&mut probe_remapper) {
+                Ok(summary) => summary,
+                Err(error) => {
+                    *prebuilt_error =
+                        Some(crate::build::module_cache::PrebuiltModuleError::Corrupt {
+                            canonical_id,
+                            error,
+                        });
+                    return Err(LoadGraphError::Read {
+                        path: canonical_path,
+                        kind: io::ErrorKind::InvalidData,
+                        import_span,
+                    });
+                }
+            };
+            let id_to_canonical: HashMap<ModuleId, CanonicalModuleId> = decoded_summary
+                .summary
+                .module_identities()
+                .iter()
+                .cloned()
+                .collect();
+            let direct_dependencies = decoded_summary.summary.direct_dependencies();
+            let provenance = decoded_summary.summary.provenance();
+            if decoded_summary.import_paths.len() != direct_dependencies.len() {
+                return Err(invalid_prebuilt_import(
+                    &canonical_id,
+                    import_span,
+                    prebuilt_error,
+                ));
+            }
+            let mut prebuilt_deps = Vec::new();
+            prebuilt_deps
+                .try_reserve_exact(direct_dependencies.len())
+                .map_err(|_| ModuleFailure::resource(ModuleResource::Edges))?;
+            for (dep, path) in direct_dependencies.iter().zip(decoded_summary.import_paths) {
+                let span = dep.import_span();
+                if Some(span.source()) != provenance.source_id
+                    || span.range().end() > provenance.source_byte_len
+                {
+                    return Err(invalid_prebuilt_import(
+                        &canonical_id,
+                        import_span,
+                        prebuilt_error,
+                    ));
+                }
+                let dep_canonical = id_to_canonical.get(&dep.target()).ok_or_else(|| {
+                    invalid_prebuilt_import(&canonical_id, import_span, prebuilt_error)
+                })?;
+                prebuilt_deps.push((dep_canonical.clone(), path, span.range()));
+            }
+            let (source, surface) = parse_graph_module(
+                &canonical_path,
+                String::new(),
+                import_span,
+                &mut budget.syntax_work,
+                budget.mode,
+            )?;
+            let id_value = u32::try_from(staged.len())
+                .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
+            let id = ModuleId::admitted(graph_identity, id_value);
+            by_canonical.insert(canonical_id.clone(), id);
+            staged.push(StagedModule {
+                id,
+                canonical_id,
+                canonical_path,
+                owners,
+                source,
+                surface,
+                dependencies: Vec::new(),
+                relative_edges: Vec::new(),
+                state: VisitState::Active,
+                prebuilt_bytes: Some(bytes),
+                prebuilt_source_byte_len: provenance.source_byte_len,
+                prebuilt_deps,
+            });
+            return Ok(id);
+        }
+    }
+
+    let (source, mut surface) = match &canonical_id {
+        CanonicalModuleId::Prelude => parse_graph_module(
             &canonical_path,
             PRELUDE_SOURCE.to_owned(),
             import_span,
             &mut budget.syntax_work,
             budget.mode,
-        )?
-    } else {
-        load_surface_module(
-            &canonical_path,
-            import_span,
-            &mut budget.syntax_work,
-            budget.mode,
-        )?
+        )?,
+        CanonicalModuleId::CanonicalPath(path) => {
+            load_surface_module(path, import_span, &mut budget.syntax_work, budget.mode)?
+        }
+        CanonicalModuleId::Builtin(_) => {
+            unreachable!("builtin modules are admitted through dedicated builtin loaders")
+        }
     };
     if matches!(&surface.body, ModuleBody::Header(checkpoint) if !checkpoint.no_prelude) {
         surface
@@ -2726,9 +3536,10 @@ fn admit_module(
     let id_value = u32::try_from(staged.len())
         .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
     let id = ModuleId::admitted(graph_identity, id_value);
-    by_path.insert(canonical_path.clone(), id);
+    by_canonical.insert(canonical_id.clone(), id);
     staged.push(StagedModule {
         id,
+        canonical_id,
         canonical_path,
         owners,
         source,
@@ -2736,6 +3547,9 @@ fn admit_module(
         dependencies: Vec::new(),
         relative_edges: Vec::new(),
         state: VisitState::Active,
+        prebuilt_bytes: None,
+        prebuilt_source_byte_len: 0,
+        prebuilt_deps: Vec::new(),
     });
     Ok(id)
 }
@@ -2985,10 +3799,39 @@ fn parse_surface_module(
     Ok((source, surface, needs_generator_dependency))
 }
 
+#[cfg(test)]
 fn resolve_import(
     module: &StagedModule,
     import: &SurfaceImport,
     roots: &ModuleRoots,
+) -> Result<(PathBuf, ImportOwners, bool), LoadGraphError> {
+    resolve_import_with_prebuilt(module, import, roots, None)
+}
+
+fn canonical_import_target_with_prebuilt(
+    candidate: PathBuf,
+    import_span: Span,
+    prebuilt: Option<&crate::build::module_cache::PrebuiltModuleProvider>,
+) -> Result<PathBuf, LoadGraphError> {
+    match canonical_import_target(candidate.clone(), import_span) {
+        Ok(path) => Ok(path),
+        Err(err) if prebuilt.is_some() => {
+            if let (Some(parent), Some(file_name)) = (candidate.parent(), candidate.file_name())
+                && let Ok(canon_parent) = fs::canonicalize(parent)
+            {
+                return Ok(canon_parent.join(file_name));
+            }
+            Err(err)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn resolve_import_with_prebuilt(
+    module: &StagedModule,
+    import: &SurfaceImport,
+    roots: &ModuleRoots,
+    prebuilt: Option<&crate::build::module_cache::PrebuiltModuleProvider>,
 ) -> Result<(PathBuf, ImportOwners, bool), LoadGraphError> {
     match &import.path {
         SurfaceModulePath::Relative(segments) => {
@@ -3008,7 +3851,8 @@ fn resolve_import(
                             ModulePathCause::MissingSegments,
                         )
                     })?;
-            let canonical = canonical_import_target(candidate, import.span)?;
+            let canonical =
+                canonical_import_target_with_prebuilt(candidate, import.span, prebuilt)?;
             for owner in &module.owners.ordered {
                 require_within_owner(&canonical, owner, import.span)?;
             }
@@ -3028,7 +3872,8 @@ fn resolve_import(
                             ModulePathCause::MissingSegments,
                         )
                     })?;
-            let canonical = canonical_import_target(candidate, import.span)?;
+            let canonical =
+                canonical_import_target_with_prebuilt(candidate, import.span, prebuilt)?;
             require_within_owner(&canonical, owner, import.span)?;
             Ok((canonical, ImportOwners::Absolute(owner.clone()), false))
         }
@@ -3257,6 +4102,7 @@ mod tests {
         let entry = ModuleId::new(0);
         let staged = StagedModule {
             id: entry,
+            canonical_id: CanonicalModuleId::CanonicalPath(PathBuf::from("caller.ash")),
             canonical_path: PathBuf::from("caller.ash"),
             owners: OwnerSet {
                 ordered: Vec::new(),
@@ -3275,11 +4121,15 @@ mod tests {
             dependencies: Vec::new(),
             relative_edges: Vec::new(),
             state: VisitState::Finished,
+            prebuilt_bytes: None,
+            prebuilt_source_byte_len: 0,
+            prebuilt_deps: Vec::new(),
         };
         (
             HeaderGraph {
                 pending: VecDeque::from([staged]),
                 loaded: Vec::new(),
+                skipped_sources: Vec::new(),
                 completed: None,
                 entry,
                 syntax_budget: budget,
@@ -3637,6 +4487,9 @@ mod tests {
             };
             let mut loaded = LoadedModule {
                 id,
+                canonical_id: CanonicalModuleId::CanonicalPath(PathBuf::from(
+                    "caller-quote-auth.ash",
+                )),
                 canonical_path: PathBuf::from("caller-quote-auth.ash"),
                 source: Arc::clone(&source),
                 surface,
@@ -3653,6 +4506,7 @@ mod tests {
                 let owner_slot = RefCell::new(Some(Arc::clone(&owner)));
                 let loan = StagedModuleLoan {
                     id,
+                    canonical_id: &loaded.canonical_id,
                     source_id: source.id(),
                     canonical_path: &loaded.canonical_path,
                     imports: &loaded.surface.imports,
@@ -3877,6 +4731,9 @@ mod tests {
             });
             let loaded = LoadedModule {
                 id,
+                canonical_id: CanonicalModuleId::CanonicalPath(PathBuf::from(
+                    "caller-quote-interface-budget.ash",
+                )),
                 canonical_path: PathBuf::from("caller-quote-interface-budget.ash"),
                 source: Arc::clone(&source),
                 surface,
@@ -3990,6 +4847,7 @@ mod tests {
             .expect("test span belongs to source");
         LoadedModule {
             id,
+            canonical_id: CanonicalModuleId::CanonicalPath(PathBuf::from(name)),
             canonical_path: PathBuf::from(name),
             source: std::sync::Arc::new(source),
             surface: SurfaceModule {
@@ -4009,6 +4867,222 @@ mod tests {
             quote_sites: Vec::new(),
             quote_introduction: None,
             caller_quote_owner: None,
+        }
+    }
+
+    #[test]
+    fn canonical_module_id_ordering_and_bytes_are_deterministic_and_injective() {
+        use std::collections::{BTreeSet, HashSet};
+
+        let ids = [
+            CanonicalModuleId::builtin("@builtin.bytes"),
+            CanonicalModuleId::builtin("@builtin.compiler.syntax"),
+            CanonicalModuleId::builtin("@builtin.foreign"),
+            CanonicalModuleId::builtin("@builtin.integer"),
+            CanonicalModuleId::builtin("@builtin.machine"),
+            CanonicalModuleId::builtin("@builtin.string"),
+            CanonicalModuleId::Prelude,
+            CanonicalModuleId::CanonicalPath(PathBuf::from("/a/b.ash")),
+            CanonicalModuleId::CanonicalPath(PathBuf::from("/a/c.ash")),
+            CanonicalModuleId::CanonicalPath(PathBuf::from("/b/a.ash")),
+        ];
+
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+
+        let mut encoded = HashSet::new();
+        let mut ordered = BTreeSet::new();
+        for id in &ids {
+            assert!(ordered.insert(id.clone()));
+            let bytes = id.canonical_bytes();
+            let mut appended = Vec::new();
+            id.write_canonical_bytes(&mut appended);
+            assert_eq!(bytes, appended);
+            assert!(encoded.insert(bytes));
+        }
+        assert_eq!(encoded.len(), ids.len());
+
+        // Builtin, Prelude, and CanonicalPath domains never collide even with matching text.
+        let builtin_prelude = CanonicalModuleId::Builtin("@ash.prelude".into());
+        let fs_prelude = CanonicalModuleId::CanonicalPath(PathBuf::from("@ash.prelude"));
+        assert_ne!(builtin_prelude, CanonicalModuleId::Prelude);
+        assert_ne!(fs_prelude, CanonicalModuleId::Prelude);
+        assert_ne!(builtin_prelude, fs_prelude);
+        assert_ne!(
+            builtin_prelude.canonical_bytes(),
+            CanonicalModuleId::Prelude.canonical_bytes()
+        );
+        assert_ne!(
+            fs_prelude.canonical_bytes(),
+            CanonicalModuleId::Prelude.canonical_bytes()
+        );
+        assert_ne!(
+            builtin_prelude.canonical_bytes(),
+            fs_prelude.canonical_bytes()
+        );
+
+        // Component-normalized paths equal under Eq share canonical bytes.
+        let plain = CanonicalModuleId::CanonicalPath(PathBuf::from("/tmp/example"));
+        let trailing = CanonicalModuleId::CanonicalPath(PathBuf::from("/tmp/example/"));
+        assert_eq!(plain, trailing);
+        assert_eq!(plain.canonical_bytes(), trailing.canonical_bytes());
+
+        // Domain-separated encoding prevents concatenation collisions.
+        let mut left = Vec::new();
+        CanonicalModuleId::builtin("@builtin.a").write_canonical_bytes(&mut left);
+        left.extend_from_slice(b"bc");
+        let mut right = Vec::new();
+        CanonicalModuleId::builtin("@builtin.ab").write_canonical_bytes(&mut right);
+        right.extend_from_slice(b"c");
+        assert_ne!(left, right);
+
+        assert_eq!(CanonicalModuleId::Prelude.to_string(), "@ash.prelude");
+        assert_eq!(
+            CanonicalModuleId::Prelude.logical_path(),
+            Some("@ash.prelude")
+        );
+        assert_eq!(CanonicalModuleId::Prelude.canonical_path(), None);
+        assert_eq!(
+            CanonicalModuleId::builtin("@builtin.integer").logical_path(),
+            Some("@builtin.integer")
+        );
+        assert_eq!(
+            CanonicalModuleId::builtin("@builtin.integer").canonical_path(),
+            None
+        );
+        assert_eq!(plain.canonical_path(), Some(Path::new("/tmp/example")));
+        assert_eq!(plain.logical_path(), None);
+    }
+
+    #[test]
+    fn module_graph_deduplicates_canonical_identities_across_routes_symlinks_and_roots() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static IDS: AtomicU64 = AtomicU64::new(0);
+        let dir = loop {
+            let id = IDS.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("ash-canonical-id-test-{}-{id}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => break path,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("temp dir creation failed: {error}"),
+            }
+        };
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+
+        fs::create_dir_all(dir.join("lib")).unwrap();
+        let shared = dir.join("lib/shared.ash");
+        fs::write(&shared, "pub answer : Unit -> Int\nanswer () = 42\n").unwrap();
+
+        #[cfg(unix)]
+        let symlink_import = {
+            std::os::unix::fs::symlink(&shared, dir.join("link_shared.ash")).unwrap();
+            "import link_shared as LinkShared\n"
+        };
+        #[cfg(not(unix))]
+        let symlink_import = "";
+
+        let entry = dir.join("entry.ash");
+        fs::write(
+            &entry,
+            format!(
+                "import lib.shared as RelShared\n\
+                 {symlink_import}\
+                 import @r1.shared as R1Shared\n\
+                 import @r2.lib.shared as R2Shared\n\
+                 import @ash.prelude as PreludeOne\n\
+                 import @ash.prelude as PreludeTwo\n\
+                 import @builtin.integer as IntMod\n\
+                 import @builtin.integer as IntModTwo\n\
+                 import @builtin.bytes as BytesMod\n\
+                 import @builtin.string as StringMod\n\
+                 import @builtin.foreign as ForeignMod\n\
+                 import @builtin.machine as MachineMod\n\
+                 import @builtin.compiler.syntax as SyntaxMod\n"
+            ),
+        )
+        .unwrap();
+
+        let roots = ModuleRoots::new([("r1", dir.join("lib")), ("r2", dir.clone())]).unwrap();
+        let graph = load_module_graph(&entry, &roots).unwrap();
+
+        let canonical_shared = CanonicalModuleId::CanonicalPath(fs::canonicalize(&shared).unwrap());
+        let canonical_entry = CanonicalModuleId::CanonicalPath(fs::canonicalize(&entry).unwrap());
+
+        // One deduplicated shared module across relative, symlink, and overlapping roots.
+        let shared_modules: Vec<_> = graph
+            .modules()
+            .iter()
+            .filter(|module| module.canonical_id() == &canonical_shared)
+            .collect();
+        assert_eq!(shared_modules.len(), 1);
+        let shared_id = shared_modules[0].id();
+        assert_eq!(graph.module_id(&canonical_shared), Some(shared_id));
+        assert_eq!(graph.canonical_id(shared_id), Some(&canonical_shared));
+
+        // Prelude deduplicated to one module with CanonicalModuleId::Prelude.
+        let prelude_modules: Vec<_> = graph
+            .modules()
+            .iter()
+            .filter(|module| module.canonical_id() == &CanonicalModuleId::Prelude)
+            .collect();
+        assert_eq!(prelude_modules.len(), 1);
+        assert_eq!(
+            graph
+                .module_by_canonical_id(&CanonicalModuleId::Prelude)
+                .map(LoadedModule::id),
+            Some(prelude_modules[0].id())
+        );
+
+        // All six builtin modules receive distinct canonical identities and are deduplicated.
+        for builtin in [
+            "@builtin.integer",
+            "@builtin.bytes",
+            "@builtin.string",
+            "@builtin.foreign",
+            "@builtin.machine",
+            "@builtin.compiler.syntax",
+        ] {
+            let cid = CanonicalModuleId::builtin(builtin);
+            let matching: Vec<_> = graph
+                .modules()
+                .iter()
+                .filter(|module| module.canonical_id() == &cid)
+                .collect();
+            assert_eq!(matching.len(), 1, "expected one module for {builtin}");
+            assert_eq!(graph.module_id(&cid), Some(matching[0].id()));
+        }
+
+        // Entry module has its canonical path identity.
+        assert_eq!(graph.canonical_id(graph.entry()), Some(&canonical_entry));
+
+        // Owning-root containment still rejects symlink escapes outside the owning root.
+        struct FileCleanup(PathBuf);
+        impl Drop for FileCleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+        let outside = std::env::temp_dir().join(format!(
+            "ash-canonical-escape-{}-{}.ash",
+            std::process::id(),
+            IDS.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::write(&outside, "pub x : Unit -> Int\nx () = 1\n").unwrap();
+        let _outside_cleanup = FileCleanup(outside.clone());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, dir.join("escape.ash")).unwrap();
+            let escape_entry = dir.join("escape_entry.ash");
+            fs::write(&escape_entry, "import escape as Escape\n").unwrap();
+            let error = load_module_graph(&escape_entry, &ModuleRoots::empty()).unwrap_err();
+            assert_eq!(error.module_reason(), Some(ModuleReason::PathEscape));
         }
     }
 }
@@ -4060,6 +5134,10 @@ pub(crate) enum ImageModuleRole {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ImageModuleFailure {
     Resource,
+}
+
+pub(crate) fn allocate_container_graph_identity() -> Result<u32, ()> {
+    allocate_module_graph_identity().map_err(|_| ())
 }
 
 pub(crate) fn restore_image_module(

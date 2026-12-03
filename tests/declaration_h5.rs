@@ -12,6 +12,7 @@ fn fixture(name: &str) -> RunConfiguration {
             .join("docs/design/macros/fixtures/hygiene")
             .join(name),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }
 }
 

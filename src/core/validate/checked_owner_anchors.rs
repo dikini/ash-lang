@@ -241,9 +241,14 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         }
 
         // The reverse direction refuses active source owners absent from the originals.
+        let checks_module = |module: ModuleId| {
+            self.module_context
+                .is_none_or(|context| context.module == module)
+        };
         for (id, _) in registry.image_interface_owner_definitions() {
             self.charge_type_work(1)?;
-            if (id.module().is_admitted_source() || id.module().is_direct_core_source())
+            if checks_module(id.module())
+                && (id.module().is_admitted_source() || id.module().is_direct_core_source())
                 && self.original_row(OriginalOwner::Interface(id))?.is_none()
             {
                 return Err(invalid());
@@ -251,8 +256,9 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         }
         for method in catalog.methods() {
             self.charge_type_work(1)?;
-            if (method.id.interface().module().is_admitted_source()
-                || method.id.interface().module().is_direct_core_source())
+            if checks_module(method.id.interface().module())
+                && (method.id.interface().module().is_admitted_source()
+                    || method.id.interface().module().is_direct_core_source())
                 && self
                     .original_row(OriginalOwner::Method(method.id))?
                     .is_none()
@@ -262,13 +268,12 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         }
         for row in registry.global_parameter_rows() {
             self.charge_type_work(1)?;
-            if row
-                .owner()
-                .module()
-                .is_some_and(|module| module.is_admitted_source() || module.is_direct_core_source())
-                && self
-                    .original_row(OriginalOwner::Global(row.owner()))?
-                    .is_none()
+            if row.owner().module().is_some_and(|module| {
+                checks_module(module)
+                    && (module.is_admitted_source() || module.is_direct_core_source())
+            }) && self
+                .original_row(OriginalOwner::Global(row.owner()))?
+                .is_none()
             {
                 return Err(invalid());
             }

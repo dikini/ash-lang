@@ -161,6 +161,7 @@ fn run_transformed_owned_search_entry(owned: &str, entry: &str, backend: BuildBa
     let mut compiled = compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap();
     let (original, provenance) = compiled.effect_build_input().unwrap();

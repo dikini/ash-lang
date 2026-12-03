@@ -17,7 +17,8 @@ mod zonk;
 pub(super) use checked_owner_anchors::PreparationError as OwnerAnchorPreparationError;
 
 pub(crate) use catalog_relocation::{
-    CompletedCatalogOffsets, compose_completed_catalogs, relocate_completed_anchor,
+    CompletedCatalogOffsets, compact_catalog_and_anchors_for_runtime, compose_completed_catalogs,
+    relocate_completed_anchor,
 };
 
 fn empty_registry() -> &'static Arc<ResolvedRegistry> {
@@ -346,6 +347,51 @@ impl MethodEvidenceCatalog {
 
     pub(crate) const fn implementation_owner_count(&self) -> usize {
         self.implementation_owners.len()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::core) fn from_container_parts(
+        lexical_owners: Vec<MethodEvidenceLexicalOwner>,
+        methods: Vec<MethodEvidenceMethod>,
+        implementation_owners: Vec<MethodEvidenceImplementationOwner>,
+        domains: Vec<MethodEvidenceDomain>,
+        occurrences: Vec<MethodEvidenceOccurrence>,
+        final_occurrence_owners: Vec<crate::interface::FinalOccurrenceOwner>,
+        source_occurrence_slots: Vec<crate::interface::EvidenceSlot>,
+        defining_catalogs: Vec<Arc<MethodEvidenceCatalog>>,
+        adapters: Vec<MethodEvidenceAdapter>,
+        concrete_sources: Vec<MethodEvidenceConcreteSource>,
+        expectations: Vec<MethodEvidenceExpectation>,
+    ) -> Self {
+        Self {
+            lexical_owners,
+            methods,
+            implementation_owners,
+            domains,
+            occurrences,
+            final_occurrence_owners,
+            source_occurrence_slots,
+            defining_catalogs,
+            adapters,
+            concrete_sources,
+            expectations,
+        }
+    }
+
+    pub(in crate::core) fn container_final_occurrence_owners(
+        &self,
+    ) -> &[crate::interface::FinalOccurrenceOwner] {
+        &self.final_occurrence_owners
+    }
+
+    pub(in crate::core) fn container_source_occurrence_slots(
+        &self,
+    ) -> &[crate::interface::EvidenceSlot] {
+        &self.source_occurrence_slots
+    }
+
+    pub(in crate::core) fn container_defining_catalogs(&self) -> &[Arc<MethodEvidenceCatalog>] {
+        &self.defining_catalogs
     }
 
     pub(crate) fn new(
@@ -1381,6 +1427,10 @@ impl NodeId {
 pub(super) struct ArenaId(u32);
 
 impl ArenaId {
+    pub(in crate::core) fn fresh_for_container() -> Result<Self, BuildError> {
+        ARENA_IDS.allocate()
+    }
+
     #[cfg(test)]
     pub(super) const fn new(value: u32) -> Self {
         Self(value)
@@ -1418,7 +1468,7 @@ pub struct CoreTypedExpr<F: CoreOperationFamily> {
     /// The structural result type.
     pub ty: Type,
     /// The exact effects requested while evaluating this node.
-    pub(super) effects: F::Effects,
+    pub(in crate::core) effects: F::Effects,
     /// Causal source provenance.
     pub origin: Origin,
     /// The selected pure feature payload.
@@ -1792,7 +1842,7 @@ pub(crate) struct CheckedFragmentNode<'a, F: CoreOperationFamily> {
 // These original parser records are independent of the mutable registry rows.
 // Only a successfully validated linked program may create a nonempty set.
 #[derive(Debug, Default)]
-pub(super) struct GeneratedParameterAnchors {
+pub(in crate::core) struct GeneratedParameterAnchors {
     orders: crate::resolved::GeneratedParameterOrders,
     checked_owners: checked_owner_anchors::CheckedOwnerOrders,
     nominal_pairs: Box<[checked_owner_anchors::OriginalNominalPair]>,
@@ -1841,6 +1891,48 @@ impl GeneratedParameterAnchors {
                 {
                     return Err(OwnerAnchorPreparationError::Invalid);
                 }
+            }
+        }
+        Ok(Self {
+            orders,
+            checked_owners,
+            nominal_pairs,
+        })
+    }
+
+    pub(super) fn prepare_from_module(
+        checked: &crate::resolved::CheckedModule,
+        registry: &ResolvedRegistry,
+        source: &crate::source::SourceFile,
+        external_source_bounds: &std::collections::HashMap<crate::source::SourceId, u32>,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, OwnerAnchorPreparationError> {
+        let checked_owners = checked_owner_anchors::CheckedOwnerOrders::prepare_single_module(
+            checked, registry, source, work,
+        )?;
+        let nominal_pairs = checked_owner_anchors::prepare_module_nominal_pairs(
+            checked,
+            source,
+            external_source_bounds,
+            work,
+        )?;
+        let local_orders = checked.registry().generated_parameter_orders();
+        work.charge(
+            local_orders
+                .len()
+                .checked_mul(3)
+                .ok_or(OwnerAnchorPreparationError::Resource)?,
+        )
+        .map_err(|()| OwnerAnchorPreparationError::Resource)?;
+        let mut orders = crate::resolved::GeneratedParameterOrders::default();
+        orders
+            .try_reserve(local_orders.len())
+            .map_err(|_| OwnerAnchorPreparationError::Resource)?;
+        for (owner, order) in local_orders {
+            if owner.module() != checked.module()
+                || orders.insert(*owner, Arc::clone(order)).is_some()
+            {
+                return Err(OwnerAnchorPreparationError::Invalid);
             }
         }
         Ok(Self {
@@ -1899,6 +1991,14 @@ impl UnvalidatedProgram {
 impl<F: CoreOperationFamily> UnvalidatedCoreProgram<F> {
     pub(super) fn discard_iteratively(mut self) {
         self.discard_contents();
+    }
+
+    pub(super) const fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub(super) const fn arena_id(&self) -> ArenaId {
+        self.arena
     }
 
     pub(super) fn into_parts(mut self) -> UnvalidatedParts<F> {
@@ -2569,6 +2669,22 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
 
     pub(crate) fn module_method_evidence_anchors(&self) -> &[MethodEvidenceAnchor] {
         &self.method_evidence_anchors
+    }
+
+    pub(crate) fn shared_registry(&self) -> &Arc<ResolvedRegistry> {
+        &self.registry
+    }
+
+    pub(crate) fn shared_method_evidence(&self) -> &Arc<MethodEvidenceCatalog> {
+        &self.method_evidence
+    }
+
+    pub(in crate::core) fn arena_id(&mut self) -> Result<ArenaId, BuildError> {
+        self.ensure_arena()
+    }
+
+    pub(crate) fn stored_node_count(&self) -> usize {
+        self.nodes.len()
     }
 
     /// Installs the structurally assembled catalogue before any node or binder

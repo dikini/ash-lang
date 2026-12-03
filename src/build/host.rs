@@ -45,6 +45,9 @@ pub struct BuildConfiguration {
     pub backend: BuildBackend,
     /// Optional shared Cargo cache for evaluator builds.
     pub cargo_target_directory: Option<PathBuf>,
+    /// Optional private incremental verified module cache directory
+    /// (`--cache-dir` / `ASH_CACHE_DIR`).
+    pub cache_dir: Option<PathBuf>,
     /// Ordered linker inputs and optional standalone provider assignments.
     /// Native files supply implementations of already checked operations.
     pub native_inputs: Vec<NativeLinkInput>,
@@ -59,6 +62,7 @@ impl BuildConfiguration {
             target: NATIVE_TARGET.to_owned(),
             backend: BuildBackend::Evaluator,
             cargo_target_directory: None,
+            cache_dir: None,
             native_inputs: Vec::new(),
         }
     }
@@ -1050,9 +1054,12 @@ fn compile_llvm(
 /// # Errors
 /// Retains source pipeline failures and returns preparation/link failures.
 pub fn build_path(
-    source: RunConfiguration,
+    mut source: RunConfiguration,
     configuration: BuildConfiguration,
 ) -> Result<BuiltProgram, BuildFailure> {
+    if source.cache_dir.is_none() {
+        source.cache_dir = configuration.cache_dir.clone();
+    }
     build_compiled_path(compile_path(source), configuration)
 }
 

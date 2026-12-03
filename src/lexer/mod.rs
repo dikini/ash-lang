@@ -807,7 +807,7 @@ fn single(offset: &mut usize, kind: TokenKind) -> TokenKind {
     kind
 }
 
-fn classify_word(word: &str) -> Option<TokenKind> {
+pub(crate) fn classify_word(word: &str) -> Option<TokenKind> {
     let reserved = match word {
         "true" => Some(TokenKind::True),
         "false" => Some(TokenKind::False),

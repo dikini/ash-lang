@@ -22,6 +22,7 @@ fn with_source<T>(source: &str, run: impl FnOnce(RunConfiguration) -> T) -> T {
     let result = run(RunConfiguration {
         entry: path.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     });
     fs::remove_file(path).unwrap();
     result

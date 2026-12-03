@@ -10,12 +10,21 @@ mod emit;
 mod gas;
 mod host;
 mod image;
+pub mod module_cache;
 mod stage0;
 
 pub(crate) use image::AdmittedImageEffectProgram;
 
 #[cfg(test)]
 pub(crate) use host::build_compiled_path;
+#[cfg(test)]
+pub(crate) fn stage0_lower_effect(
+    core: &crate::core::ValidatedEffectProgram,
+    quote_guards: &[crate::core::NodeId],
+    work: &mut crate::types::TypeWorkBudget,
+) -> Result<(), stage0::Failure> {
+    stage0::prepare_effect(core, quote_guards, &[], work).map(|_| ())
+}
 
 pub use host::{
     BuildBackend, BuildConfiguration, BuildFailure, BuiltProgram, NATIVE_TARGET, NativeLinkInput,

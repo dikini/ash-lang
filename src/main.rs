@@ -238,14 +238,25 @@ enum Invocation {
 }
 
 fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailure> {
+    let env_cache_dir = env::var_os("ASH_CACHE_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    invocation_with_env(arguments, env_cache_dir)
+}
+
+fn invocation_with_env(
+    arguments: Vec<OsString>,
+    env_cache_dir: Option<PathBuf>,
+) -> Result<Invocation, ConfigurationFailure> {
     if arguments.first().is_none_or(|argument| argument != "build") {
-        return configuration(arguments).map(Invocation::Run);
+        return configuration_with_env(arguments, env_cache_dir).map(Invocation::Run);
     }
     let mut arguments = arguments.into_iter().skip(1);
     let mut source_arguments = Vec::new();
     let mut output = None;
     let mut target = None;
     let mut cache = None;
+    let mut module_cache_dir: Option<PathBuf> = None;
     let mut backend = None;
     let mut native_inputs = Vec::new();
     let mut entry_seen = false;
@@ -286,6 +297,12 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
                     return Err(ConfigurationFailure::Usage);
                 }
             }
+            Some("--cache-dir") => {
+                let path = arguments.next().ok_or(ConfigurationFailure::Usage)?;
+                if path.is_empty() || module_cache_dir.replace(PathBuf::from(path)).is_some() {
+                    return Err(ConfigurationFailure::Usage);
+                }
+            }
             Some("--native-static" | "--native-shared") => {
                 let path = PathBuf::from(arguments.next().ok_or(ConfigurationFailure::Usage)?);
                 native_inputs.push(if argument == "--native-static" {
@@ -316,23 +333,30 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
             }
         }
     }
-    let source = configuration(source_arguments)?;
+    let resolved_cache_dir = module_cache_dir.or(env_cache_dir);
+    let mut source = configuration_with_env(source_arguments, None)?;
+    source.cache_dir = resolved_cache_dir.clone();
     let mut build = BuildConfiguration::new(output.ok_or(ConfigurationFailure::Usage)?);
     if let Some(target) = target {
         build.target = target;
     }
     build.cargo_target_directory = cache;
+    build.cache_dir = resolved_cache_dir;
     build.backend = backend.unwrap_or_default();
     build.native_inputs = native_inputs;
     Ok(Invocation::Build(source, build))
 }
 
-fn configuration<I>(arguments: I) -> Result<RunConfiguration, ConfigurationFailure>
+fn configuration_with_env<I>(
+    arguments: I,
+    env_cache_dir: Option<PathBuf>,
+) -> Result<RunConfiguration, ConfigurationFailure>
 where
     I: IntoIterator<Item = OsString>,
 {
     let mut arguments = arguments.into_iter();
     let mut roots = Vec::new();
+    let mut cache_dir = None;
     let mut entry = None;
 
     while let Some(argument) = arguments.next() {
@@ -342,6 +366,14 @@ where
             }
             let specification = arguments.next().ok_or(ConfigurationFailure::Usage)?;
             roots.push(parse_named_path(specification)?);
+        } else if argument == "--cache-dir" {
+            if entry.is_some() {
+                return Err(ConfigurationFailure::Usage);
+            }
+            let path = arguments.next().ok_or(ConfigurationFailure::Usage)?;
+            if path.is_empty() || cache_dir.replace(PathBuf::from(path)).is_some() {
+                return Err(ConfigurationFailure::Usage);
+            }
         } else if argument.to_string_lossy().starts_with("--") || entry.is_some() {
             return Err(ConfigurationFailure::Usage);
         } else {
@@ -351,7 +383,11 @@ where
 
     let entry = entry.ok_or(ConfigurationFailure::Usage)?;
     let roots = ModuleRoots::new(roots).map_err(ConfigurationFailure::Roots)?;
-    Ok(RunConfiguration { entry, roots })
+    Ok(RunConfiguration {
+        entry,
+        roots,
+        cache_dir: cache_dir.or(env_cache_dir),
+    })
 }
 
 #[cfg(unix)]

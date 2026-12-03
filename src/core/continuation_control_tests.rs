@@ -131,6 +131,7 @@ fn owned_native_interpreters_and_opaque_control_survive_supported_row_transforms
     let compiled = crate::driver::compile_path(crate::driver::RunConfiguration {
         entry: directory.join("entry.ash"),
         roots: crate::module::ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap();
     let (program, provenance) = compiled

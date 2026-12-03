@@ -1132,6 +1132,207 @@ pub(crate) struct CheckedModuleParts {
 }
 
 impl CheckedModule {
+    /// Builds a body-free summary view of a cached/source-absent dependency
+    /// module so syntax hygiene lookup and native-entry checks can query
+    /// exported declarations without loading dependency bodies or sources.
+    pub(crate) fn from_cached_summary(
+        module: ModuleId,
+        span: Span,
+        direct_dependencies: Box<[DirectDependencyRoute]>,
+        summary_definitions: &[crate::core::verified_module::VerifiedDefinitionFact],
+        exports: ExportSummary,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, ResolvedBuildFailure> {
+        let mut nominals = Vec::new();
+        let mut nominal_parameters = Vec::new();
+        let mut seen_nominals = HashSet::new();
+        for (spelling, exported) in exports.nominals() {
+            if exported.id.module() == module && seen_nominals.insert(exported.id) {
+                let mut params = Vec::new();
+                params
+                    .try_reserve_exact(exported.parameters.len())
+                    .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+                for p in &exported.parameters {
+                    params.push(
+                        clone_resolved_type_variable_with_budget(p, work)
+                            .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                    );
+                }
+                let nom_constructors =
+                    if exported.constructors.is_empty() && exported.constructor_count > 0 {
+                        work.charge(exported.constructor_count)
+                            .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+                        let mut ctors = Vec::new();
+                        ctors
+                            .try_reserve_exact(exported.constructor_count)
+                            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+                        for ordinal in 0..exported.constructor_count {
+                            let ord = u32::try_from(ordinal)
+                                .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+                            ctors.push(ConstructorId::new(exported.id, ord));
+                        }
+                        ctors.into_boxed_slice()
+                    } else {
+                        exported.constructors.clone()
+                    };
+                nominals.push(ResolvedNominalType {
+                    id: exported.id,
+                    declaration_kind: exported.declaration_kind,
+                    usage: exported.usage,
+                    support: exported.support.clone(),
+                    spelling: spelling.to_owned(),
+                    constructors: nom_constructors,
+                    representation: exported
+                        .representation
+                        .as_ref()
+                        .map(|ty| clone_type_with_budget(ty, work))
+                        .transpose()
+                        .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                    representation_provenance: exported.representation_provenance.clone(),
+                    origin: exported.origin.clone(),
+                });
+                nominal_parameters.push((exported.id, params.into_boxed_slice()));
+            }
+        }
+        for hidden in exports.hidden_nominals() {
+            if hidden.id.module() == module && seen_nominals.insert(hidden.id) {
+                let mut params = Vec::new();
+                params
+                    .try_reserve_exact(hidden.parameters.len())
+                    .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+                for p in &hidden.parameters {
+                    params.push(
+                        clone_resolved_type_variable_with_budget(p, work)
+                            .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                    );
+                }
+                work.charge(hidden.constructor_count)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+                let mut ctors = Vec::new();
+                ctors
+                    .try_reserve_exact(hidden.constructor_count)
+                    .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+                for ordinal in 0..hidden.constructor_count {
+                    let ord =
+                        u32::try_from(ordinal).map_err(|_| ResolvedBuildFailure::TypeResource)?;
+                    ctors.push(ConstructorId::new(hidden.id, ord));
+                }
+                nominals.push(ResolvedNominalType {
+                    id: hidden.id,
+                    declaration_kind: hidden.declaration_kind,
+                    usage: hidden.usage,
+                    support: hidden.support.clone(),
+                    spelling: hidden.spelling.clone(),
+                    constructors: ctors.into_boxed_slice(),
+                    representation: hidden
+                        .representation
+                        .as_ref()
+                        .map(|ty| clone_type_with_budget(ty, work))
+                        .transpose()
+                        .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                    representation_provenance: hidden.representation_provenance.clone(),
+                    origin: hidden.origin.clone(),
+                });
+                nominal_parameters.push((hidden.id, params.into_boxed_slice()));
+            }
+        }
+        let mut constructors = Vec::new();
+        let mut seen_ctors = HashSet::new();
+        for (_, ctor) in exports.constructors() {
+            if ctor.id.owner().module() == module && seen_ctors.insert(ctor.id) {
+                let is_newtype = nominals.iter().any(|n| {
+                    n.id == ctor.id.owner()
+                        && n.declaration_kind == ResolvedNominalDeclarationKind::Newtype
+                });
+                constructors.push(ResolvedConstructor {
+                    id: ctor.id,
+                    owner: ctor.id.owner(),
+                    spelling: ctor.spelling.clone(),
+                    payload: if is_newtype {
+                        None
+                    } else {
+                        ctor.payload
+                            .as_ref()
+                            .map(|ty| clone_type_with_budget(ty, work))
+                            .transpose()
+                            .map_err(|()| ResolvedBuildFailure::TypeResource)?
+                    },
+                    origin: ctor.origin.clone(),
+                });
+            }
+        }
+        let mut local_effects = Vec::new();
+        let mut imported_effects = Vec::new();
+        let mut native_symbols = Vec::new();
+        for eff in &exports.effects {
+            if eff.id.module() == module {
+                if let Some(sym) = eff.native_contract.as_ref() {
+                    native_symbols.push((sym.operation(), Arc::clone(sym)));
+                }
+                local_effects.push(eff.clone());
+            } else {
+                imported_effects.push(eff.clone());
+            }
+        }
+        let registry = Arc::new(ResolvedRegistry::from_container_parts(
+            ResolvedRegistryContainerParts {
+                nominals,
+                constructors,
+                lexical_nominals: Vec::new(),
+                lexical_constructors: Vec::new(),
+                effects: local_effects.clone(),
+                owner_definitions: Vec::new(),
+                nominal_parameters,
+                type_variables: Vec::new(),
+                global_parameter_rows: Vec::new(),
+                abstract_nominal_names: Vec::new(),
+                abstract_nominal_kinds: Vec::new(),
+                syntax_only_families: Vec::new(),
+                native_symbols,
+            },
+            work,
+        )?);
+        let interface_facts: Vec<_> = exports.interfaces.clone();
+        let mut schemes = Vec::new();
+        schemes
+            .try_reserve_exact(summary_definitions.len())
+            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+        for def in summary_definitions {
+            schemes.push(CheckedGlobalScheme {
+                fixed_effects: None,
+                authored_requirement_count: None,
+                binder: def.binder,
+                spelling: def.spelling.clone(),
+                scheme: def
+                    .scheme
+                    .clone_with_budget(work)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                capture: crate::core::capture::CaptureValueSummary::default(),
+                origin: Origin::Source(span),
+            });
+        }
+        Ok(Self {
+            module,
+            registry,
+            direct_dependencies,
+            declaration_order: Box::default(),
+            interfaces: Box::default(),
+            effects: local_effects.into_boxed_slice(),
+            imported_effects: imported_effects.into_boxed_slice(),
+            implementations: Box::default(),
+            definitions: Box::default(),
+            available_implementations: Box::default(),
+            schemes,
+            checked_interfaces: Box::default(),
+            checked_implementations: Box::default(),
+            interface_facts: interface_facts.into_boxed_slice(),
+            implementation_facts: Box::default(),
+            exports,
+            typed_fragment: None,
+            span,
+        })
+    }
+
     pub(crate) fn new(mut resolved: ResolvedModule, parts: CheckedModuleParts) -> Self {
         assert!(
             resolved.definitions.is_empty() && resolved.implementations.is_empty(),
@@ -1170,6 +1371,11 @@ impl CheckedModule {
     #[must_use]
     pub const fn registry(&self) -> &Arc<ResolvedRegistry> {
         &self.registry
+    }
+
+    pub(crate) fn restore_cached_syntax_registry(&mut self, registry: Arc<ResolvedRegistry>) {
+        debug_assert!(self.typed_fragment.is_none());
+        self.registry = registry;
     }
 
     /// Returns the resolver-authenticated direct dependency edges in source order.
@@ -1221,6 +1427,10 @@ impl CheckedModule {
     #[must_use]
     pub fn schemes(&self) -> &[CheckedGlobalScheme] {
         &self.schemes
+    }
+
+    pub(crate) fn typed_fragment(&self) -> Option<&crate::elaborate::CheckedTypedModule> {
+        self.typed_fragment.as_ref()
     }
 
     pub(crate) fn syntax_constructor_facts(
@@ -1919,7 +2129,7 @@ fn retain_native_symbols(
                 entry.insert(Arc::clone(symbol));
             }
             std::collections::hash_map::Entry::Occupied(entry)
-                if Arc::ptr_eq(entry.get(), symbol) => {}
+                if entry.get().same_contract(symbol) => {}
             _ => return Err(ResolvedBuildFailure::InvalidState),
         }
     }
@@ -3113,6 +3323,10 @@ impl Drop for OwnerParameterRecords {
 }
 
 impl SharedOwnerParameters {
+    pub(crate) fn as_slice(&self) -> &[ResolvedTypeVariable] {
+        self.0.as_ref().map_or(&[], |records| &records.parameters)
+    }
+
     pub(crate) fn from_boxed_with_budget(
         parameters: Box<[ResolvedTypeVariable]>,
         budget: &mut TypeWorkBudget,
@@ -3452,6 +3666,29 @@ impl ImportedInterfaceFact {
 }
 
 impl CheckedInterfaceFact {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_container_parts(
+        id: InterfaceId,
+        spelling: String,
+        parameters: SharedOwnerParameters,
+        determination: Option<DeterminationKey>,
+        implications: Box<[InterfaceApplication]>,
+        methods: Box<[CheckedInterfaceMethodFact]>,
+        origin: Origin,
+        span: Span,
+    ) -> Self {
+        Self {
+            id,
+            spelling,
+            parameters,
+            determination,
+            implications,
+            methods,
+            origin,
+            span,
+        }
+    }
+
     pub(crate) fn new(
         id: InterfaceId,
         spelling: String,
@@ -3559,6 +3796,39 @@ impl Drop for CheckedInterfaceMethodFact {
 }
 
 impl CheckedInterfaceMethodFact {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_container_parts(
+        id: MethodId,
+        spelling: String,
+        type_parameters: SharedOwnerParameters,
+        inherited_parameters: Box<[InheritedOwnerParameter]>,
+        method_binder_authority: Option<SharedOwnerParameters>,
+        value_type: Type,
+        origin: Origin,
+        annotation_span: Span,
+        span: Span,
+    ) -> Self {
+        Self {
+            id,
+            spelling,
+            type_parameters,
+            inherited_parameters,
+            method_binder_authority,
+            value_type,
+            origin,
+            annotation_span,
+            span,
+        }
+    }
+
+    pub(crate) fn container_method_binder_authority(&self) -> Option<&SharedOwnerParameters> {
+        self.method_binder_authority.as_ref()
+    }
+
+    pub(crate) const fn container_annotation_span(&self) -> Span {
+        self.annotation_span
+    }
+
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_mirrored_binder_authority_for_test(
@@ -4271,6 +4541,18 @@ impl AuthorizedImplementationFact {
         }
     }
 
+    pub(crate) fn from_container_parts(
+        fact: CheckedImplementationFact,
+        authorization: ImplementationAuthorization,
+        publication: Option<Arc<CheckedImplementationFact>>,
+    ) -> Self {
+        Self {
+            publication,
+            fact,
+            authorization,
+        }
+    }
+
     /// Borrows the completed defining publication; absent authority refuses admission.
     pub(crate) fn publication(&self) -> Option<&Arc<CheckedImplementationFact>> {
         self.publication.as_ref()
@@ -4854,11 +5136,11 @@ pub(crate) enum WithheldNamespace {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct WithheldOrderEntry {
-    spelling: String,
-    namespace: WithheldNamespace,
-    owner: Option<NominalTypeId>,
-    constructor_index: Option<usize>,
+pub(crate) struct WithheldOrderEntry {
+    pub(crate) spelling: String,
+    pub(crate) namespace: WithheldNamespace,
+    pub(crate) owner: Option<NominalTypeId>,
+    pub(crate) constructor_index: Option<usize>,
 }
 
 /// Diagnostic-only metadata for a withheld dependency spelling.
@@ -5290,6 +5572,7 @@ pub struct ExportSummary {
     defining_sources: Vec<(ModuleId, Arc<crate::source::SourceFile>)>,
     effect_coordinates: Option<Arc<crate::core::validate::AdmittedEffectCoordinates>>,
     lowerings: Vec<crate::elaborate::SharedModuleLowering>,
+    authenticated_from_container: bool,
 }
 
 #[cfg(test)]
@@ -9441,6 +9724,7 @@ impl ExportSummary {
             defining_sources: Vec::new(),
             effect_coordinates: None,
             lowerings: Vec::new(),
+            authenticated_from_container: false,
         };
         type_work
             .charge(resolved.imported_lowerings.len())
@@ -11333,6 +11617,16 @@ impl ExportSummary {
         &self.defining_sources
     }
 
+    pub(crate) fn attach_defining_source(
+        &mut self,
+        module: ModuleId,
+        source: Arc<crate::source::SourceFile>,
+    ) {
+        if !self.defining_sources.iter().any(|(id, _)| *id == module) {
+            self.defining_sources.push((module, source));
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn authenticate(
         &self,
@@ -11343,7 +11637,382 @@ impl ExportSummary {
     }
 }
 
+pub(crate) struct ExportSummaryContainerParts {
+    pub(crate) module: ModuleId,
+    pub(crate) terms: Vec<(String, ExportedGlobal)>,
+    pub(crate) nominals: Vec<(String, ExportedType)>,
+    pub(crate) constructors: Vec<(String, ExportedConstructor)>,
+    pub(crate) hidden_constructors: Vec<(ConstructorId, ExportedConstructor)>,
+    pub(crate) interface_names: Vec<(String, InterfaceId)>,
+    pub(crate) effect_names: Vec<(String, EffectId)>,
+    pub(crate) effects: Vec<ResolvedEffectDeclaration>,
+    pub(crate) method_names: Vec<(String, MethodId)>,
+    pub(crate) interfaces: Vec<SharedCheckedInterfaceFact>,
+    pub(crate) hidden_interfaces: Vec<SharedCheckedInterfaceFact>,
+    pub(crate) implementations: Vec<AuthorizedImplementationFact>,
+    pub(crate) implemented_interfaces: Vec<InterfaceId>,
+    pub(crate) hidden_nominals: Vec<(NominalTypeId, ExportedHiddenType)>,
+    pub(crate) canonical_representations: Vec<(NominalTypeId, CanonicalRepresentationFact)>,
+    pub(crate) withheld: Vec<(String, WithheldNamespace, WithheldExport)>,
+    pub(crate) lowerings: Vec<crate::elaborate::SharedModuleLowering>,
+}
+
 impl ExportSummary {
+    pub(crate) fn container_lowerings(&self) -> &[crate::elaborate::SharedModuleLowering] {
+        &self.lowerings
+    }
+
+    pub(crate) fn container_implemented_interfaces(&self) -> Vec<InterfaceId> {
+        let mut out: Vec<InterfaceId> = self.implemented_interfaces.iter().copied().collect();
+        out.sort_unstable();
+        out
+    }
+
+    pub(crate) fn container_canonical_representations(
+        &self,
+    ) -> Vec<(NominalTypeId, &CanonicalRepresentationFact)> {
+        let mut out: Vec<(NominalTypeId, &CanonicalRepresentationFact)> = self
+            .canonical_representations
+            .iter()
+            .map(|(id, fact)| (*id, fact))
+            .collect();
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
+    pub(crate) fn container_withheld(&self) -> Vec<(&str, WithheldNamespace, &WithheldExport)> {
+        let mut out = Vec::with_capacity(self.withheld_order.len());
+        for entry in &self.withheld_order {
+            if let Some(group) = self.withheld.get(&entry.spelling) {
+                let item = match entry.namespace {
+                    WithheldNamespace::Term => group.term.as_ref(),
+                    WithheldNamespace::Nominal => group.nominal.as_ref(),
+                    WithheldNamespace::Constructor => entry
+                        .constructor_index
+                        .and_then(|idx| group.constructor.get(idx)),
+                };
+                if let Some(item) = item {
+                    out.push((entry.spelling.as_str(), entry.namespace, item));
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn container_method_names(&self) -> Vec<(&str, MethodId)> {
+        self.method_name_order
+            .iter()
+            .filter_map(|name| {
+                self.method_names
+                    .get(name)
+                    .copied()
+                    .map(|id| (name.as_str(), id))
+            })
+            .collect()
+    }
+
+    pub(crate) fn container_effect_names(&self) -> Vec<(&str, EffectId)> {
+        self.effect_name_order
+            .iter()
+            .filter_map(|name| {
+                self.effect_names
+                    .get(name)
+                    .copied()
+                    .map(|id| (name.as_str(), id))
+            })
+            .collect()
+    }
+
+    pub(crate) fn from_container_parts(
+        parts: ExportSummaryContainerParts,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, ResolvedBuildFailure> {
+        let resource = || ResolvedBuildFailure::TypeResource;
+        let invalid = || ResolvedBuildFailure::InvalidState;
+        let mut summary = Self::empty(parts.module);
+
+        work.charge(parts.terms.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        summary
+            .terms
+            .try_reserve(parts.terms.len())
+            .map_err(|_| resource())?;
+        summary
+            .term_order
+            .try_reserve_exact(parts.terms.len())
+            .map_err(|_| resource())?;
+        for (name, global) in parts.terms {
+            if summary.terms.contains_key(&name) {
+                return Err(invalid());
+            }
+            summary.term_order.push(name.clone());
+            summary.terms.insert(name, global);
+        }
+
+        work.charge(parts.nominals.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        summary
+            .nominals
+            .try_reserve(parts.nominals.len())
+            .map_err(|_| resource())?;
+        summary
+            .nominal_order
+            .try_reserve_exact(parts.nominals.len())
+            .map_err(|_| resource())?;
+        summary
+            .nominal_names_by_id
+            .try_reserve(parts.nominals.len())
+            .map_err(|_| resource())?;
+        for (name, nominal) in parts.nominals {
+            if summary.nominals.contains_key(&name) {
+                return Err(invalid());
+            }
+            summary
+                .nominal_names_by_id
+                .entry(nominal.id)
+                .or_insert_with(|| name.clone());
+            summary.nominal_order.push(name.clone());
+            summary.nominals.insert(name, nominal);
+        }
+
+        work.charge(parts.constructors.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        summary
+            .constructors
+            .try_reserve(parts.constructors.len())
+            .map_err(|_| resource())?;
+        summary
+            .constructor_order
+            .try_reserve_exact(parts.constructors.len())
+            .map_err(|_| resource())?;
+        summary
+            .constructor_names_by_id
+            .try_reserve(parts.constructors.len())
+            .map_err(|_| resource())?;
+        for (name, ctor) in parts.constructors {
+            if summary.constructors.contains_key(&name) {
+                return Err(invalid());
+            }
+            summary
+                .constructor_names_by_id
+                .entry(ctor.id)
+                .or_insert_with(|| name.clone());
+            summary.constructor_order.push(name.clone());
+            summary.constructors.insert(name, ctor);
+        }
+
+        work.charge(parts.hidden_constructors.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        summary
+            .hidden_constructors
+            .try_reserve(parts.hidden_constructors.len())
+            .map_err(|_| resource())?;
+        summary
+            .hidden_constructor_order
+            .try_reserve_exact(parts.hidden_constructors.len())
+            .map_err(|_| resource())?;
+        for (id, ctor) in parts.hidden_constructors {
+            if summary.hidden_constructors.contains_key(&id) {
+                return Err(invalid());
+            }
+            summary.hidden_constructor_order.push(id);
+            summary.hidden_constructors.insert(id, ctor);
+        }
+
+        work.charge(parts.interface_names.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        summary
+            .interface_names
+            .try_reserve(parts.interface_names.len())
+            .map_err(|_| resource())?;
+        summary
+            .interface_name_order
+            .try_reserve_exact(parts.interface_names.len())
+            .map_err(|_| resource())?;
+        for (name, id) in parts.interface_names {
+            if summary.interface_names.contains_key(&name) {
+                return Err(invalid());
+            }
+            summary.interface_name_order.push(name.clone());
+            summary.interface_names.insert(name, id);
+        }
+
+        work.charge(parts.effect_names.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        summary
+            .effect_names
+            .try_reserve(parts.effect_names.len())
+            .map_err(|_| resource())?;
+        summary
+            .effect_name_order
+            .try_reserve_exact(parts.effect_names.len())
+            .map_err(|_| resource())?;
+        for (name, id) in parts.effect_names {
+            if summary.effect_names.contains_key(&name) {
+                return Err(invalid());
+            }
+            summary.effect_name_order.push(name.clone());
+            summary.effect_names.insert(name, id);
+        }
+
+        work.charge(parts.effects.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        summary
+            .effects
+            .try_reserve_exact(parts.effects.len())
+            .map_err(|_| resource())?;
+        summary
+            .effect_positions
+            .try_reserve(parts.effects.len())
+            .map_err(|_| resource())?;
+        for eff in parts.effects {
+            let pos = summary.effects.len();
+            if summary.effect_positions.insert(eff.id, pos).is_some() {
+                return Err(invalid());
+            }
+            if let Some(sym) = eff.native_contract.as_ref() {
+                summary
+                    .native_symbols
+                    .try_reserve(1)
+                    .map_err(|_| resource())?;
+                summary
+                    .native_symbols
+                    .insert(sym.operation(), Arc::clone(sym));
+            }
+            summary.effects.push(eff);
+        }
+
+        work.charge(parts.method_names.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        summary
+            .method_names
+            .try_reserve(parts.method_names.len())
+            .map_err(|_| resource())?;
+        summary
+            .method_name_order
+            .try_reserve_exact(parts.method_names.len())
+            .map_err(|_| resource())?;
+        for (name, id) in parts.method_names {
+            if summary.method_names.contains_key(&name) {
+                return Err(invalid());
+            }
+            summary.method_name_order.push(name.clone());
+            summary.method_names.insert(name, id);
+        }
+
+        work.charge(parts.interfaces.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        summary
+            .interfaces
+            .try_reserve_exact(parts.interfaces.len())
+            .map_err(|_| resource())?;
+        summary
+            .interface_positions
+            .try_reserve(parts.interfaces.len())
+            .map_err(|_| resource())?;
+        for iface in parts.interfaces {
+            let pos = summary.interfaces.len();
+            if summary.interface_positions.insert(iface.id, pos).is_some() {
+                return Err(invalid());
+            }
+            summary.interfaces.push(iface);
+        }
+        summary.hidden_interfaces = parts.hidden_interfaces;
+
+        work.charge(parts.implementations.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        summary
+            .implementations
+            .try_reserve_exact(parts.implementations.len())
+            .map_err(|_| resource())?;
+        summary
+            .implementation_positions
+            .try_reserve(parts.implementations.len())
+            .map_err(|_| resource())?;
+        for imp in parts.implementations {
+            let pos = summary.implementations.len();
+            if summary
+                .implementation_positions
+                .insert(imp.fact().id, pos)
+                .is_some()
+            {
+                return Err(invalid());
+            }
+            summary.implementations.push(imp);
+        }
+
+        work.charge(parts.implemented_interfaces.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        summary
+            .implemented_interfaces
+            .try_reserve(parts.implemented_interfaces.len())
+            .map_err(|_| resource())?;
+        for id in parts.implemented_interfaces {
+            summary.implemented_interfaces.insert(id);
+        }
+
+        work.charge(parts.hidden_nominals.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        summary
+            .hidden_nominals
+            .try_reserve(parts.hidden_nominals.len())
+            .map_err(|_| resource())?;
+        summary
+            .hidden_nominal_order
+            .try_reserve_exact(parts.hidden_nominals.len())
+            .map_err(|_| resource())?;
+        for (id, hidden) in parts.hidden_nominals {
+            if summary.hidden_nominals.contains_key(&id) {
+                return Err(invalid());
+            }
+            summary.hidden_nominal_order.push(id);
+            summary.hidden_nominals.insert(id, hidden);
+        }
+
+        work.charge(parts.canonical_representations.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        summary
+            .canonical_representations
+            .try_reserve(parts.canonical_representations.len())
+            .map_err(|_| resource())?;
+        for (id, rep) in parts.canonical_representations {
+            summary.canonical_representations.insert(id, rep);
+        }
+
+        work.charge(parts.withheld.len().saturating_add(1))
+            .map_err(|()| resource())?;
+        for (spelling, namespace, item) in parts.withheld {
+            let owner = item.owner;
+            let group = summary.withheld.entry(spelling.clone()).or_default();
+            let constructor_index = match namespace {
+                WithheldNamespace::Term => {
+                    group.term = Some(item);
+                    None
+                }
+                WithheldNamespace::Nominal => {
+                    group.nominal = Some(item);
+                    None
+                }
+                WithheldNamespace::Constructor => {
+                    let idx = group.constructor.len();
+                    group.constructor.push(item);
+                    group.constructor_positions.insert(owner, idx);
+                    Some(idx)
+                }
+            };
+            summary.withheld_order.push(WithheldOrderEntry {
+                spelling,
+                namespace,
+                owner,
+                constructor_index,
+            });
+        }
+
+        summary.lowerings = parts.lowerings;
+        summary.authenticated_from_container = true;
+        Ok(summary)
+    }
+
     fn empty(module: ModuleId) -> Self {
         Self {
             module,
@@ -11382,6 +12051,7 @@ impl ExportSummary {
             defining_sources: Vec::new(),
             effect_coordinates: None,
             lowerings: Vec::new(),
+            authenticated_from_container: false,
         }
     }
 
@@ -11544,6 +12214,14 @@ impl ExportSummary {
             if effect.module().is_builtin_foreign() || (effect.module() != self.module) {
                 continue;
             }
+            if self.authenticated_from_container
+                && !self
+                    .defining_sources
+                    .iter()
+                    .any(|(module, _)| *module == effect.module())
+            {
+                continue;
+            }
             if !original_effects.contains_key(&effect.module()) {
                 work.charge(
                     self.defining_sources
@@ -11703,6 +12381,10 @@ impl ExportSummary {
 
     pub(crate) const fn has_effect_facts(&self) -> bool {
         !self.effects.is_empty()
+    }
+
+    pub(crate) fn all_effects(&self) -> &[ResolvedEffectDeclaration] {
+        &self.effects
     }
 
     pub(crate) fn method(&self, spelling: &str) -> Option<MethodId> {
@@ -12191,6 +12873,7 @@ impl ExportSummary {
             defining_sources: Vec::new(),
             effect_coordinates: None,
             lowerings: Vec::new(),
+            authenticated_from_container: false,
         }
     }
 
@@ -13594,6 +14277,265 @@ pub struct ResolvedRegistry {
     native_symbols: HashMap<OperationId, Arc<crate::foreign::checked_source::CheckedForeignSymbol>>,
 }
 
+pub(crate) struct ResolvedRegistryContainerParts {
+    pub(crate) nominals: Vec<ResolvedNominalType>,
+    pub(crate) constructors: Vec<ResolvedConstructor>,
+    pub(crate) lexical_nominals: Vec<ResolvedNominalType>,
+    pub(crate) lexical_constructors: Vec<ResolvedConstructor>,
+    pub(crate) effects: Vec<ResolvedEffectDeclaration>,
+    pub(crate) owner_definitions: Vec<OwnerDefinition>,
+    pub(crate) nominal_parameters: Vec<(NominalTypeId, Box<[ResolvedTypeVariable]>)>,
+    pub(crate) type_variables: Vec<(TypeVariableId, ResolvedTypeVariable)>,
+    pub(crate) global_parameter_rows: Vec<(BinderId, Box<[TypeVariableId]>)>,
+    pub(crate) abstract_nominal_names: Vec<(NominalTypeId, String)>,
+    pub(crate) abstract_nominal_kinds: Vec<(NominalTypeId, NonMaterializedNominalKindFact)>,
+    pub(crate) syntax_only_families: Vec<NominalTypeId>,
+    pub(crate) native_symbols: Vec<(
+        OperationId,
+        Arc<crate::foreign::checked_source::CheckedForeignSymbol>,
+    )>,
+}
+
+impl ResolvedRegistry {
+    pub(crate) fn container_lexical_nominals(&self) -> &[ResolvedNominalType] {
+        &self.lexical_nominals
+    }
+
+    pub(crate) fn container_lexical_constructors(&self) -> &[ResolvedConstructor] {
+        &self.lexical_constructors
+    }
+
+    pub(crate) fn container_owner_definitions(&self) -> &[OwnerDefinition] {
+        &self.owner_definitions
+    }
+
+    pub(crate) fn container_nominal_parameters(
+        &self,
+    ) -> Vec<(NominalTypeId, &[ResolvedTypeVariable])> {
+        let mut out: Vec<(NominalTypeId, &[ResolvedTypeVariable])> = self
+            .nominal_parameters
+            .iter()
+            .map(|(id, params)| (*id, params.as_ref()))
+            .collect();
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
+    pub(crate) fn container_type_variables(&self) -> Vec<(TypeVariableId, &ResolvedTypeVariable)> {
+        let mut out: Vec<(TypeVariableId, &ResolvedTypeVariable)> = self
+            .type_variables
+            .iter()
+            .map(|(id, var)| (*id, &**var))
+            .collect();
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
+    pub(crate) fn container_global_parameter_rows(&self) -> &[ResolvedGlobalParameterRow] {
+        &self.global_parameter_rows
+    }
+
+    pub(crate) fn container_abstract_nominal_names(&self) -> Vec<(NominalTypeId, &str)> {
+        let mut out: Vec<(NominalTypeId, &str)> = self
+            .abstract_nominal_names
+            .iter()
+            .map(|(id, name)| (*id, name.as_str()))
+            .collect();
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
+    pub(crate) fn container_abstract_nominal_kinds(
+        &self,
+    ) -> Vec<(NominalTypeId, &NonMaterializedNominalKindFact)> {
+        let mut out: Vec<(NominalTypeId, &NonMaterializedNominalKindFact)> = self
+            .abstract_nominal_kinds
+            .iter()
+            .map(|(id, fact)| (*id, fact))
+            .collect();
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
+    pub(crate) fn container_syntax_only_families(&self) -> Vec<NominalTypeId> {
+        let mut out: Vec<NominalTypeId> = self.syntax_only_families.iter().copied().collect();
+        out.sort_unstable();
+        out
+    }
+
+    pub(crate) fn container_native_symbols(
+        &self,
+    ) -> Vec<(
+        OperationId,
+        &Arc<crate::foreign::checked_source::CheckedForeignSymbol>,
+    )> {
+        let mut out: Vec<(
+            OperationId,
+            &Arc<crate::foreign::checked_source::CheckedForeignSymbol>,
+        )> = self
+            .native_symbols
+            .iter()
+            .map(|(op, sym)| (*op, sym))
+            .collect();
+        out.sort_by_key(|(op, _)| *op);
+        out
+    }
+
+    pub(crate) fn from_container_parts(
+        parts: ResolvedRegistryContainerParts,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, ResolvedBuildFailure> {
+        let resource = || ResolvedBuildFailure::TypeResource;
+        let invalid = || ResolvedBuildFailure::InvalidState;
+        let mut nominal_positions = HashMap::new();
+        nominal_positions
+            .try_reserve(parts.nominals.len())
+            .map_err(|_| resource())?;
+        for (i, nom) in parts.nominals.iter().enumerate() {
+            if nominal_positions.insert(nom.id, i).is_some() {
+                return Err(invalid());
+            }
+        }
+        let mut constructor_positions = HashMap::new();
+        constructor_positions
+            .try_reserve(parts.constructors.len())
+            .map_err(|_| resource())?;
+        for (i, ctor) in parts.constructors.iter().enumerate() {
+            if constructor_positions.insert(ctor.id, i).is_some() {
+                return Err(invalid());
+            }
+        }
+        let mut lexical_nominal_positions = HashMap::new();
+        lexical_nominal_positions
+            .try_reserve(parts.lexical_nominals.len())
+            .map_err(|_| resource())?;
+        for (i, nom) in parts.lexical_nominals.iter().enumerate() {
+            if lexical_nominal_positions.insert(nom.id, i).is_some() {
+                return Err(invalid());
+            }
+        }
+        let mut lexical_constructor_positions = HashMap::new();
+        lexical_constructor_positions
+            .try_reserve(parts.lexical_constructors.len())
+            .map_err(|_| resource())?;
+        for (i, ctor) in parts.lexical_constructors.iter().enumerate() {
+            if lexical_constructor_positions.insert(ctor.id, i).is_some() {
+                return Err(invalid());
+            }
+        }
+        let mut effect_positions = HashMap::new();
+        effect_positions
+            .try_reserve(parts.effects.len())
+            .map_err(|_| resource())?;
+        for (i, eff) in parts.effects.iter().enumerate() {
+            if effect_positions.insert(eff.id, i).is_some() {
+                return Err(invalid());
+            }
+        }
+        let mut owner_definition_positions = HashMap::new();
+        owner_definition_positions
+            .try_reserve(parts.owner_definitions.len())
+            .map_err(|_| resource())?;
+        let mut owner_signatures = OwnerSignatures::default();
+        for (i, def) in parts.owner_definitions.iter().enumerate() {
+            if owner_definition_positions.insert(def.owner, i).is_some() {
+                return Err(invalid());
+            }
+            let sig = OwnerSignature::from_parameters_with_budget(
+                def.owner,
+                def.parameters.as_slice(),
+                work,
+            )
+            .map_err(|()| resource())?;
+            owner_signatures.insert(sig, def.family, work)?;
+        }
+        let mut nominal_parameters = HashMap::new();
+        nominal_parameters
+            .try_reserve(parts.nominal_parameters.len())
+            .map_err(|_| resource())?;
+        for (id, params) in parts.nominal_parameters {
+            nominal_parameters.insert(id, params);
+        }
+        let mut type_variables = HashMap::new();
+        type_variables
+            .try_reserve(parts.type_variables.len())
+            .map_err(|_| resource())?;
+        for (id, var) in parts.type_variables {
+            type_variables.insert(
+                id,
+                CanonicalTypeVariable(Some(CanonicalTypeVariableValue::Owned(var))),
+            );
+        }
+        let mut global_parameter_rows = Vec::new();
+        global_parameter_rows
+            .try_reserve_exact(parts.global_parameter_rows.len())
+            .map_err(|_| resource())?;
+        let mut global_parameter_positions = HashMap::new();
+        global_parameter_positions
+            .try_reserve(parts.global_parameter_rows.len())
+            .map_err(|_| resource())?;
+        for (owner, parameters) in parts.global_parameter_rows {
+            let idx = global_parameter_rows.len();
+            if global_parameter_positions.insert(owner, idx).is_some() {
+                return Err(invalid());
+            }
+            global_parameter_rows.push(ResolvedGlobalParameterRow { owner, parameters });
+        }
+        let mut abstract_nominal_names = HashMap::new();
+        abstract_nominal_names
+            .try_reserve(parts.abstract_nominal_names.len())
+            .map_err(|_| resource())?;
+        for (id, name) in parts.abstract_nominal_names {
+            abstract_nominal_names.insert(id, name);
+        }
+        let mut abstract_nominal_kinds = HashMap::new();
+        abstract_nominal_kinds
+            .try_reserve(parts.abstract_nominal_kinds.len())
+            .map_err(|_| resource())?;
+        for (id, fact) in parts.abstract_nominal_kinds {
+            abstract_nominal_kinds.insert(id, fact);
+        }
+        let mut syntax_only_families = HashSet::new();
+        syntax_only_families
+            .try_reserve(parts.syntax_only_families.len())
+            .map_err(|_| resource())?;
+        for id in parts.syntax_only_families {
+            syntax_only_families.insert(id);
+        }
+        let mut native_symbols = HashMap::new();
+        native_symbols
+            .try_reserve(parts.native_symbols.len())
+            .map_err(|_| resource())?;
+        for (op, sym) in parts.native_symbols {
+            native_symbols.insert(op, sym);
+        }
+        Ok(Self {
+            nominals: parts.nominals.into_boxed_slice(),
+            constructors: parts.constructors.into_boxed_slice(),
+            nominal_positions,
+            constructor_positions,
+            lexical_nominals: parts.lexical_nominals.into_boxed_slice(),
+            lexical_constructors: parts.lexical_constructors.into_boxed_slice(),
+            lexical_nominal_positions,
+            lexical_constructor_positions,
+            generated_parameter_orders: HashMap::new(),
+            effects: parts.effects.into_boxed_slice(),
+            owner_signatures,
+            owner_definitions: parts.owner_definitions,
+            owner_definition_positions,
+            effect_positions,
+            nominal_parameters,
+            type_variables,
+            global_parameter_rows: global_parameter_rows.into_boxed_slice(),
+            global_parameter_positions,
+            abstract_nominal_names,
+            abstract_nominal_kinds,
+            syntax_only_families,
+            native_symbols,
+        })
+    }
+}
+
 /// Compiler-private parent identity for an independently retained owner signature.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum OwnerId {
@@ -13603,10 +14545,10 @@ pub(crate) enum OwnerId {
 
 /// Defining declaration records retained independently of the signature lookup table.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct OwnerDefinition {
-    owner: OwnerId,
-    family: Option<NominalTypeId>,
-    parameters: SharedOwnerParameters,
+pub(crate) struct OwnerDefinition {
+    pub(crate) owner: OwnerId,
+    pub(crate) family: Option<NominalTypeId>,
+    pub(crate) parameters: SharedOwnerParameters,
 }
 
 /// Ordered canonical binder identities; kinds remain authoritative in the
@@ -13740,13 +14682,13 @@ impl NonMaterializedNominalKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct NonMaterializedNominalKindFact {
-    usage: crate::types::ValueUsage,
-    support: Option<ScopeSupport>,
+pub(crate) struct NonMaterializedNominalKindFact {
+    pub(crate) usage: crate::types::ValueUsage,
+    pub(crate) support: Option<ScopeSupport>,
     /// Exact defining parameter identities needed to instantiate support templates.
-    parameters: Box<[TypeVariableId]>,
-    kind: NonMaterializedNominalKind,
-    origin: Span,
+    pub(crate) parameters: Box<[TypeVariableId]>,
+    pub(crate) kind: NonMaterializedNominalKind,
+    pub(crate) origin: Span,
 }
 
 pub(crate) enum CanonicalNominalKind<'a> {
@@ -14212,7 +15154,80 @@ fn retained_kind_record_work(kind: &Kind) -> Result<usize, ResolvedBuildFailure>
     Ok(work)
 }
 
-fn checked_registry_counts<M: Borrow<CheckedModule>>(
+/// Retained global type-parameter row `(owner, parameters)` for verified
+/// registry combination without holding a full [`CheckedModule`].
+pub(crate) type GlobalTypeParameterRow = (BinderId, Box<[(TypeVariableId, Kind)]>);
+
+type GlobalParameterVisitor<'a> =
+    dyn FnMut(BinderId, &[(TypeVariableId, Kind)]) -> Result<(), ResolvedBuildFailure> + 'a;
+
+/// Borrowed per-module local registry input for fast-path linking of verified
+/// Core modules without re-holding a full [`CheckedModule`].
+pub(crate) struct VerifiedRegistryInput<'a> {
+    pub(crate) module: ModuleId,
+    pub(crate) registry: &'a Arc<ResolvedRegistry>,
+    pub(crate) global_type_parameters: &'a [GlobalTypeParameterRow],
+}
+
+trait RegistryCombinationSource {
+    fn source_module(&self) -> ModuleId;
+    fn source_registry(&self) -> &Arc<ResolvedRegistry>;
+    fn source_scheme_count(&self) -> usize;
+    fn for_each_global_parameters(
+        &self,
+        f: &mut GlobalParameterVisitor<'_>,
+    ) -> Result<(), ResolvedBuildFailure>;
+}
+
+impl<M: Borrow<CheckedModule>> RegistryCombinationSource for M {
+    fn source_module(&self) -> ModuleId {
+        self.borrow().module()
+    }
+
+    fn source_registry(&self) -> &Arc<ResolvedRegistry> {
+        self.borrow().registry()
+    }
+
+    fn source_scheme_count(&self) -> usize {
+        self.borrow().schemes().len()
+    }
+
+    fn for_each_global_parameters(
+        &self,
+        f: &mut GlobalParameterVisitor<'_>,
+    ) -> Result<(), ResolvedBuildFailure> {
+        for scheme in self.borrow().schemes() {
+            f(scheme.binder, &scheme.scheme.type_parameters)?;
+        }
+        Ok(())
+    }
+}
+
+impl RegistryCombinationSource for VerifiedRegistryInput<'_> {
+    fn source_module(&self) -> ModuleId {
+        self.module
+    }
+
+    fn source_registry(&self) -> &Arc<ResolvedRegistry> {
+        self.registry
+    }
+
+    fn source_scheme_count(&self) -> usize {
+        self.global_type_parameters.len()
+    }
+
+    fn for_each_global_parameters(
+        &self,
+        f: &mut GlobalParameterVisitor<'_>,
+    ) -> Result<(), ResolvedBuildFailure> {
+        for (binder, params) in self.global_type_parameters {
+            f(*binder, params)?;
+        }
+        Ok(())
+    }
+}
+
+fn checked_registry_counts<M: RegistryCombinationSource>(
     modules: &[M],
 ) -> Result<CombinedRegistryCounts, ResolvedBuildFailure> {
     let mut counts = CombinedRegistryCounts {
@@ -14220,8 +15235,7 @@ fn checked_registry_counts<M: Borrow<CheckedModule>>(
         ..CombinedRegistryCounts::default()
     };
     for checked in modules {
-        let checked = checked.borrow();
-        let registry = checked.registry();
+        let registry = checked.source_registry();
         checked_accumulate(&mut counts.nominals, registry.nominals.len())?;
         checked_accumulate(&mut counts.constructors, registry.constructors.len())?;
         checked_accumulate(
@@ -14249,7 +15263,7 @@ fn checked_registry_counts<M: Borrow<CheckedModule>>(
                 type_accumulate(&mut counts.retention_type_work, operation_work.used())?;
             }
         }
-        checked_accumulate(&mut counts.schemes, checked.schemes().len())?;
+        checked_accumulate(&mut counts.schemes, checked.source_scheme_count())?;
         checked_accumulate(&mut counts.type_variables, registry.type_variables.len())?;
 
         for nominal in registry
@@ -14288,15 +15302,13 @@ fn checked_registry_counts<M: Borrow<CheckedModule>>(
                 type_accumulate(&mut counts.retention_type_work, payload_work.used())?;
             }
         }
-        for scheme in checked.schemes() {
-            if !scheme.scheme.type_parameters.is_empty() {
+        checked.for_each_global_parameters(&mut |_binder, params| {
+            if !params.is_empty() {
                 checked_accumulate(&mut counts.global_rows, 1)?;
             }
-            checked_accumulate(
-                &mut counts.global_parameters,
-                scheme.scheme.type_parameters.len(),
-            )?;
-        }
+            checked_accumulate(&mut counts.global_parameters, params.len())?;
+            Ok(())
+        })?;
         // Retention clones canonical records from the registry map, not from
         // the independently retained interface, global, or implementation
         // mirrors. Price those exact sources so deferred mirror rejection
@@ -14374,7 +15386,7 @@ impl<M> ValidatedCheckedRegistries<'_, M> {
     }
 }
 
-fn validate_checked_registries<'a, M: Borrow<CheckedModule>>(
+fn validate_checked_registries<'a, M: RegistryCombinationSource>(
     modules: &'a [M],
     counts: &CombinedRegistryCounts,
     _type_work: &mut TypeWorkBudget,
@@ -14418,9 +15430,8 @@ fn validate_checked_registries<'a, M: Borrow<CheckedModule>>(
         .try_reserve(counts.global_rows)
         .map_err(|_| ResolvedBuildFailure::ConstraintResource)?;
     for checked in modules {
-        let checked = checked.borrow();
-        let module = checked.module();
-        let registry = checked.registry();
+        let module = checked.source_module();
+        let registry = checked.source_registry();
         if !module_ids.insert(module) {
             return Err(ResolvedBuildFailure::InvalidState);
         }
@@ -14448,13 +15459,14 @@ fn validate_checked_registries<'a, M: Borrow<CheckedModule>>(
                 return Err(ResolvedBuildFailure::InvalidState);
             }
         }
-        for scheme in checked.schemes() {
-            if !scheme.scheme.type_parameters.is_empty()
-                && (scheme.binder.module() != Some(module) || !global_owners.insert(scheme.binder))
+        checked.for_each_global_parameters(&mut |binder, params| {
+            if !params.is_empty()
+                && (binder.module() != Some(module) || !global_owners.insert(binder))
             {
                 return Err(ResolvedBuildFailure::InvalidState);
             }
-        }
+            Ok(())
+        })?;
         constraint_work
             .charge(registry.type_variables.capacity())
             .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
@@ -14518,13 +15530,12 @@ fn clone_type_variable_row_after_combined_precharge(
     Ok(cloned.into_vec().into_boxed_slice())
 }
 
-fn retain_checked_registries<M: Borrow<CheckedModule>>(
+fn retain_checked_registries<M: RegistryCombinationSource>(
     validated: ValidatedCheckedRegistries<'_, M>,
     mut builder: CombinedRegistryBuilder,
 ) -> Result<ResolvedRegistry, ResolvedBuildFailure> {
     for checked in validated.modules {
-        let checked = checked.borrow();
-        let registry = checked.registry();
+        let registry = checked.source_registry();
         for nominal in registry.nominals() {
             let position = builder.nominals.0.len();
             let retained = ResolvedNominalType {
@@ -14672,15 +15683,12 @@ fn retain_checked_registries<M: Borrow<CheckedModule>>(
             }
             builder.effects.push(retained);
         }
-        for scheme in checked.schemes() {
-            if !scheme.scheme.type_parameters.is_empty() {
-                builder.retain_global_parameter_row(
-                    &validated,
-                    scheme.binder,
-                    &scheme.scheme.type_parameters,
-                )?;
+        checked.for_each_global_parameters(&mut |binder, params| {
+            if !params.is_empty() {
+                builder.retain_global_parameter_row(&validated, binder, params)?;
             }
-        }
+            Ok(())
+        })?;
         for canonical in registry.type_variables.values() {
             builder
                 .canonical_variables
@@ -15157,7 +16165,7 @@ impl ResolvedRegistry {
             || effect
                 .native_contract
                 .as_ref()
-                .is_some_and(|original| !Arc::ptr_eq(original, &symbol))
+                .is_some_and(|original| !original.same_contract(&symbol))
         {
             return Err(ResolvedBuildFailure::InvalidState);
         }
@@ -15167,7 +16175,7 @@ impl ResolvedRegistry {
                 entry.insert(symbol);
             }
             std::collections::hash_map::Entry::Occupied(entry)
-                if Arc::ptr_eq(entry.get(), &symbol) => {}
+                if entry.get().same_contract(&symbol) => {}
             _ => return Err(ResolvedBuildFailure::InvalidState),
         }
         Ok(())
@@ -16493,6 +17501,230 @@ impl ResolvedRegistry {
         type_work: &mut TypeWorkBudget,
         constraint_work: &mut crate::interface::InterfaceConstraintBudget,
     ) -> Result<Self, ResolvedBuildFailure> {
+        Self::combine_registry_sources(modules, type_work, constraint_work)
+    }
+
+    pub(crate) fn combine_verified(
+        modules: &[VerifiedRegistryInput<'_>],
+        type_work: &mut TypeWorkBudget,
+        constraint_work: &mut crate::interface::InterfaceConstraintBudget,
+    ) -> Result<Self, ResolvedBuildFailure> {
+        Self::combine_registry_sources(modules, type_work, constraint_work)
+    }
+
+    /// Clones a module's checker-view registry and populates `global_parameter_rows`
+    /// for its local polymorphic globals so independent module-local Core validation
+    /// can authenticate resolved global type abstractions directly.
+    pub(crate) fn clone_with_local_global_parameter_rows(
+        &self,
+        module: ModuleId,
+        schemes: &[CheckedGlobalScheme],
+        budget: &mut TypeWorkBudget,
+    ) -> Result<Self, ResolvedBuildFailure> {
+        let mut nominals = ResolvedNominalBuffer(Vec::new());
+        nominals
+            .0
+            .try_reserve_exact(self.nominals.len())
+            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+        for nominal in self.nominals.iter() {
+            nominals.0.push(ResolvedNominalType {
+                representation_provenance: nominal.representation_provenance.clone(),
+                id: nominal.id,
+                declaration_kind: nominal.declaration_kind,
+                usage: nominal.usage,
+                support: clone_optional_support_with_budget(nominal.support.as_ref(), budget)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                spelling: nominal.spelling.clone(),
+                constructors: nominal.constructors.clone(),
+                representation: nominal
+                    .representation
+                    .as_ref()
+                    .map(|ty| clone_type_with_budget(ty, budget))
+                    .transpose()
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                origin: nominal.origin.clone(),
+            });
+        }
+        let mut constructors = ResolvedConstructorBuffer(Vec::new());
+        constructors
+            .0
+            .try_reserve_exact(self.constructors.len())
+            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+        for constructor in self.constructors.iter() {
+            constructors.0.push(ResolvedConstructor {
+                id: constructor.id,
+                owner: constructor.owner,
+                spelling: constructor.spelling.clone(),
+                payload: constructor
+                    .payload
+                    .as_ref()
+                    .map(|ty| clone_type_with_budget(ty, budget))
+                    .transpose()
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                origin: constructor.origin.clone(),
+            });
+        }
+        let mut lexical_nominals = ResolvedNominalBuffer(Vec::new());
+        lexical_nominals
+            .0
+            .try_reserve_exact(self.lexical_nominals.len())
+            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+        for nominal in self.lexical_nominals.iter() {
+            lexical_nominals.0.push(ResolvedNominalType {
+                representation_provenance: nominal.representation_provenance.clone(),
+                id: nominal.id,
+                declaration_kind: nominal.declaration_kind,
+                usage: nominal.usage,
+                support: clone_optional_support_with_budget(nominal.support.as_ref(), budget)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                spelling: nominal.spelling.clone(),
+                constructors: nominal.constructors.clone(),
+                representation: nominal
+                    .representation
+                    .as_ref()
+                    .map(|ty| clone_type_with_budget(ty, budget))
+                    .transpose()
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                origin: nominal.origin.clone(),
+            });
+        }
+        let mut lexical_constructors = ResolvedConstructorBuffer(Vec::new());
+        lexical_constructors
+            .0
+            .try_reserve_exact(self.lexical_constructors.len())
+            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+        for constructor in self.lexical_constructors.iter() {
+            lexical_constructors.0.push(ResolvedConstructor {
+                id: constructor.id,
+                owner: constructor.owner,
+                spelling: constructor.spelling.clone(),
+                payload: constructor
+                    .payload
+                    .as_ref()
+                    .map(|ty| clone_type_with_budget(ty, budget))
+                    .transpose()
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                origin: constructor.origin.clone(),
+            });
+        }
+        let mut effects = ResolvedEffectBuffer(Vec::new());
+        effects
+            .0
+            .try_reserve_exact(self.effects.len())
+            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+        for effect in self.effects.iter() {
+            effects.0.push(
+                clone_resolved_effect_with_budget(effect, budget)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+            );
+        }
+        let mut nominal_parameters = HashMap::new();
+        nominal_parameters
+            .try_reserve(self.nominal_parameters.len())
+            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+        for (&owner, params) in &self.nominal_parameters {
+            nominal_parameters.insert(
+                owner,
+                clone_resolved_type_variables_with_budget(params, budget)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?
+                    .into_boxed_slice(),
+            );
+        }
+        let mut type_variables = HashMap::new();
+        type_variables
+            .try_reserve(self.type_variables.len())
+            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+        for (&id, param) in &self.type_variables {
+            let cloned = if let Some(shared) = param.clone_shared_with_budget(budget)? {
+                shared
+            } else {
+                CanonicalTypeVariable::from(
+                    clone_resolved_type_variable_with_budget(param, budget)
+                        .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                )
+            };
+            type_variables.insert(id, cloned);
+        }
+        let mut abstract_nominal_kinds = HashMap::new();
+        abstract_nominal_kinds
+            .try_reserve(self.abstract_nominal_kinds.len())
+            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+        for (&id, fact) in &self.abstract_nominal_kinds {
+            abstract_nominal_kinds.insert(
+                id,
+                NonMaterializedNominalKindFact {
+                    usage: fact.usage,
+                    support: clone_optional_support_with_budget(fact.support.as_ref(), budget)
+                        .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                    parameters: fact.parameters.clone(),
+                    kind: fact
+                        .kind
+                        .clone_with_budget(budget)
+                        .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                    origin: fact.origin,
+                },
+            );
+        }
+        let mut global_parameter_rows = Vec::new();
+        let mut global_parameter_positions = HashMap::new();
+        for scheme in schemes {
+            if scheme.scheme.type_parameters.is_empty() {
+                continue;
+            }
+            if scheme.binder.module() != Some(module) {
+                return Err(ResolvedBuildFailure::InvalidState);
+            }
+            let pos = global_parameter_rows.len();
+            if global_parameter_positions
+                .insert(scheme.binder, pos)
+                .is_some()
+            {
+                return Err(ResolvedBuildFailure::InvalidState);
+            }
+            let ids: Box<[TypeVariableId]> = scheme
+                .scheme
+                .type_parameters
+                .iter()
+                .map(|(id, _)| *id)
+                .collect();
+            global_parameter_rows.push(ResolvedGlobalParameterRow {
+                owner: scheme.binder,
+                parameters: ids,
+            });
+        }
+        let mut native_symbols = HashMap::new();
+        retain_native_symbols(&mut native_symbols, &self.native_symbols, budget)?;
+        Ok(Self {
+            nominals: nominals.into_vec().into_boxed_slice(),
+            constructors: constructors.into_vec().into_boxed_slice(),
+            nominal_positions: self.nominal_positions.clone(),
+            constructor_positions: self.constructor_positions.clone(),
+            lexical_nominals: lexical_nominals.into_vec().into_boxed_slice(),
+            lexical_constructors: lexical_constructors.into_vec().into_boxed_slice(),
+            lexical_nominal_positions: self.lexical_nominal_positions.clone(),
+            lexical_constructor_positions: self.lexical_constructor_positions.clone(),
+            generated_parameter_orders: self.generated_parameter_orders.clone(),
+            effects: effects.into_vec().into_boxed_slice(),
+            owner_signatures: self.owner_signatures.clone(),
+            owner_definitions: self.owner_definitions.clone(),
+            owner_definition_positions: self.owner_definition_positions.clone(),
+            effect_positions: self.effect_positions.clone(),
+            nominal_parameters,
+            type_variables,
+            global_parameter_rows: global_parameter_rows.into_boxed_slice(),
+            global_parameter_positions,
+            abstract_nominal_names: self.abstract_nominal_names.clone(),
+            abstract_nominal_kinds,
+            syntax_only_families: self.syntax_only_families.clone(),
+            native_symbols,
+        })
+    }
+
+    fn combine_registry_sources<M: RegistryCombinationSource>(
+        modules: &[M],
+        type_work: &mut TypeWorkBudget,
+        constraint_work: &mut crate::interface::InterfaceConstraintBudget,
+    ) -> Result<Self, ResolvedBuildFailure> {
         let counts = checked_registry_counts(modules)?;
         let validated = validate_checked_registries(modules, &counts, type_work, constraint_work)?;
         type_work
@@ -16501,16 +17733,14 @@ impl ResolvedRegistry {
         let builder = CombinedRegistryBuilder::with_counts(&counts)?;
         let mut registry = retain_checked_registries(validated, builder)?;
         for module in modules {
-            let module = module.borrow();
             retain_native_symbols(
                 &mut registry.native_symbols,
-                &module.registry().native_symbols,
+                &module.source_registry().native_symbols,
                 type_work,
             )?;
         }
         for checked in modules {
-            let checked = checked.borrow();
-            let defining = checked.registry();
+            let defining = checked.source_registry();
             type_work
                 .charge(defining.owner_definitions.len())
                 .map_err(|()| ResolvedBuildFailure::TypeResource)?;
@@ -18252,6 +19482,10 @@ impl ResolvedTypeProvenance {
             root,
             diagnostics: None,
         }
+    }
+
+    pub(crate) fn container_nodes(&self) -> (&[ResolvedTypeProvenanceNode], usize) {
+        (&self.nodes, self.root)
     }
 
     pub(crate) fn with_diagnostics(mut self, diagnostics: TypeOccurrenceDiagnostics) -> Self {
@@ -30301,6 +31535,7 @@ mod tests {
             defining_sources: Vec::new(),
             effect_coordinates: None,
             lowerings: Vec::new(),
+            authenticated_from_container: false,
         };
         let checked = CheckedModule::new(
             resolved,

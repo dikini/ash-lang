@@ -16,6 +16,7 @@ fn fixture(directory: &str, name: &str) -> RunConfiguration {
             .join(directory)
             .join(name),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }
 }
 
@@ -43,6 +44,7 @@ impl SourceTree {
         RunConfiguration {
             entry: entry.to_owned(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         }
     }
 }
@@ -135,6 +137,7 @@ fn declaration_service_fixture(name: &str) -> RunConfiguration {
             .join("tests/fixtures/surface-macros/declaration-service")
             .join(name),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }
 }
 

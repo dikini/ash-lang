@@ -53,6 +53,7 @@ fn connected_wire() -> (Vec<u8>, Vec<u8>, Vec<u32>) {
     let compiled = compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap();
     let (program, provenance) = compiled.effect_build_input().unwrap();
@@ -121,6 +122,7 @@ fn foreign_scope_summary_opaque_import_survives_transforms_and_checked_image() {
     let compiled = compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap();
     let (original, provenance) = compiled.effect_build_input().unwrap();

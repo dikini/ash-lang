@@ -104,6 +104,7 @@ fn driver_failure_owns_the_sources_needed_for_later_rendering() {
     let failure = run_path(RunConfiguration {
         entry: path.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap_err();
     let PipelineFailure::Typing(TypeError::Source(error)) = failure.pipeline_failure().unwrap()
@@ -216,6 +217,7 @@ fn driver_retains_the_dependency_source_not_just_the_entry_file() {
     let failure = run_path(RunConfiguration {
         entry: entry.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap_err();
     let PipelineFailure::Typing(TypeError::Source(error)) = failure.pipeline_failure().unwrap()

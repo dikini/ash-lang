@@ -4,11 +4,17 @@
 mod continuation_control_tests;
 #[cfg(test)]
 mod generic_capture_tests;
+pub(crate) mod incremental_cache;
 #[cfg(test)]
 mod managed_construction_tests;
 mod native_entry;
 #[cfg(test)]
 mod scoped_resource_tests;
+
+pub use incremental_cache::{
+    IncrementalCacheStats, PrebuiltCompileError, compile_path_with_local_artifacts,
+    compile_path_with_prebuilt_modules,
+};
 
 use std::{collections::HashMap, error::Error, fmt, io, path::PathBuf, sync::Arc};
 
@@ -51,6 +57,28 @@ pub struct RunConfiguration {
     pub entry: PathBuf,
     /// Explicit named module roots.
     pub roots: ModuleRoots,
+    /// Optional opt-in private incremental verified module cache directory
+    /// (`--cache-dir` / `ASH_CACHE_DIR`). Default `None` writes nothing to disk.
+    pub cache_dir: Option<PathBuf>,
+}
+
+impl RunConfiguration {
+    /// Creates a side-effect-free configuration with no on-disk incremental cache.
+    #[must_use]
+    pub fn new(entry: PathBuf, roots: ModuleRoots) -> Self {
+        Self {
+            entry,
+            roots,
+            cache_dir: None,
+        }
+    }
+
+    /// Selects an opt-in private incremental cache directory.
+    #[must_use]
+    pub fn with_cache_dir(mut self, cache_dir: PathBuf) -> Self {
+        self.cache_dir = Some(cache_dir);
+        self
+    }
 }
 
 type SourceProvenance = [(ModuleId, Arc<SourceFile>)];
@@ -82,7 +110,7 @@ pub struct CompiledProgram {
 }
 
 #[derive(Clone, Copy)]
-enum ProvenanceRetention {
+pub(crate) enum ProvenanceRetention {
     Retain,
     Discard,
 }
@@ -731,21 +759,57 @@ impl Error for PipelineFailure {}
 #[derive(Debug)]
 pub struct PipelineDiagnostic {
     compilation_work: Box<crate::compiler_work::CompilationWork>,
-    failure: Box<PipelineFailure>,
+    payload: Box<PipelineDiagnosticPayload>,
     sources: Box<[SourceFile]>,
+}
+
+#[derive(Debug)]
+struct PipelineDiagnosticPayload {
+    failure: PipelineFailure,
+    prebuilt: Option<Box<PrebuiltDiagnosticContext>>,
+}
+
+#[derive(Debug)]
+struct PrebuiltDiagnosticContext {
+    provenance: Box<
+        [(
+            SourceId,
+            crate::core::module_container::DecodedProvenanceSection,
+        )],
+    >,
+    syntax_sources: Box<[Arc<SourceFile>]>,
 }
 
 impl PipelineDiagnostic {
     /// Returns the unchanged phase failure.
     #[must_use]
     pub const fn failure(&self) -> &PipelineFailure {
-        &self.failure
+        &self.payload.failure
     }
 
     /// Consumes context when a caller needs only the semantic phase failure.
     #[must_use]
     pub fn into_failure(self) -> PipelineFailure {
-        *self.failure
+        self.payload.failure
+    }
+
+    pub(crate) fn provenance_fallbacks(
+        &self,
+    ) -> &[(
+        SourceId,
+        crate::core::module_container::DecodedProvenanceSection,
+    )] {
+        self.payload
+            .prebuilt
+            .as_ref()
+            .map_or(&[], |context| &context.provenance)
+    }
+
+    pub(crate) fn prebuilt_syntax_sources(&self) -> &[Arc<SourceFile>] {
+        self.payload
+            .prebuilt
+            .as_ref()
+            .map_or(&[], |context| &context.syntax_sources)
     }
 }
 
@@ -776,7 +840,10 @@ impl From<PipelineFailure> for FileFailure {
     fn from(failure: PipelineFailure) -> Self {
         Self::Pipeline(PipelineDiagnostic {
             compilation_work: Default::default(),
-            failure: Box::new(failure),
+            payload: Box::new(PipelineDiagnosticPayload {
+                failure,
+                prebuilt: None,
+            }),
             sources: Box::default(),
         })
     }
@@ -846,7 +913,7 @@ impl FileFailure {
     #[must_use]
     pub fn pipeline_failure(&self) -> Option<&PipelineFailure> {
         match self {
-            Self::Pipeline(context) => Some(&context.failure),
+            Self::Pipeline(context) => Some(context.failure()),
             _ => None,
         }
     }
@@ -867,7 +934,7 @@ impl FileFailure {
     pub fn is_source_rejection(&self) -> bool {
         match self {
             Self::Graph(error) => error.is_source_rejection(),
-            Self::Pipeline(context) => context.failure.is_source_rejection(),
+            Self::Pipeline(context) => context.failure().is_source_rejection(),
             Self::Read { .. } | Self::InvalidUtf8 { .. } | Self::Source(_) => false,
         }
     }
@@ -889,7 +956,7 @@ impl FileFailure {
             Self::Read { .. } => "input.read".to_owned(),
             Self::InvalidUtf8 { .. } => "input.invalid-utf8".to_owned(),
             Self::Source(_) => "input.source-model".to_owned(),
-            Self::Pipeline(context) => context.failure.reason_code(),
+            Self::Pipeline(context) => context.failure().reason_code(),
         }
     }
 }
@@ -925,7 +992,7 @@ impl fmt::Display for FileFailure {
                 write!(formatter, "{} is not a UTF-8 source file", path.display())
             }
             Self::Source(error) => error.fmt(formatter),
-            Self::Pipeline(context) => context.failure.fmt(formatter),
+            Self::Pipeline(context) => context.failure().fmt(formatter),
         }
     }
 }
@@ -959,6 +1026,12 @@ pub fn run_path(configuration: RunConfiguration) -> Result<Observation, FileFail
 /// Returns the structured input and compiler-stage failures of [`run_path`],
 /// retaining their original source context and observed compilation work.
 pub fn compile_path(configuration: RunConfiguration) -> Result<CompiledProgram, FileFailure> {
+    if configuration.cache_dir.is_some() {
+        return incremental_cache::compile_path_incremental(
+            configuration,
+            ProvenanceRetention::Retain,
+        );
+    }
     compile_path_with_consumers_internal(
         configuration,
         &mut InterfaceConstraintBudget::default(),
@@ -967,6 +1040,139 @@ pub fn compile_path(configuration: RunConfiguration) -> Result<CompiledProgram, 
         true,
         ProvenanceRetention::Retain,
     )
+}
+
+/// Loads, checks, producer-verifies each module independently, and fast-path
+/// links the verified modules into a validated Effect Core program (`AD-0019`
+/// / `TASK-0078`).
+///
+/// Unlike [`compile_path`], this validates each module once against its own
+/// [`SourceFile`] and direct imported [`crate::core::VerifiedModuleSummary`]
+/// premises, derives per-module execution metadata without cross-module body
+/// peeking, checks summary-only link obligations, and relocates the verified
+/// Core fragments and metadata without re-running whole-program validation.
+///
+/// # Errors
+/// Returns the structured input, checking, producer-validation, or link
+/// failures of the modular pipeline.
+pub fn compile_path_verified_modular(
+    configuration: RunConfiguration,
+) -> Result<CompiledProgram, FileFailure> {
+    if configuration.cache_dir.is_some() {
+        return incremental_cache::compile_path_incremental(
+            configuration,
+            ProvenanceRetention::Retain,
+        );
+    }
+    compile_path_verified_modular_internal(configuration, None)
+}
+
+/// Snapshot of one checked module and its source metadata for modular Core tests.
+#[cfg(test)]
+pub(crate) struct CheckedModuleSnapshot {
+    pub module: ModuleId,
+    pub canonical_id: crate::module::CanonicalModuleId,
+    pub source: Arc<SourceFile>,
+    pub checked: Arc<crate::resolved::CheckedModule>,
+}
+
+/// Loads and checks every module in a source graph in topological order without
+/// running Core validation or linking.
+#[cfg(test)]
+pub(crate) fn check_path_modules_for_test(
+    configuration: RunConfiguration,
+) -> Result<(Vec<CheckedModuleSnapshot>, ModuleId), FileFailure> {
+    check_path_modules_with_dialect_for_test(configuration, true)
+}
+
+/// Loads and checks every module in a source graph in Pure Core mode in
+/// topological order without running Core validation or linking.
+#[cfg(test)]
+pub(crate) fn check_path_pure_modules_for_test(
+    configuration: RunConfiguration,
+) -> Result<(Vec<CheckedModuleSnapshot>, ModuleId), FileFailure> {
+    check_path_modules_with_dialect_for_test(configuration, false)
+}
+
+#[cfg(test)]
+fn check_path_modules_with_dialect_for_test(
+    configuration: RunConfiguration,
+    select_effect_core: bool,
+) -> Result<(Vec<CheckedModuleSnapshot>, ModuleId), FileFailure> {
+    let mut graph =
+        discover_headers(&configuration.entry, &configuration.roots).map_err(FileFailure::Graph)?;
+    let mut compilation_work = crate::compiler_work::CompilationWork::default();
+    let mut constraint_work = InterfaceConstraintBudget::default();
+    let mut snapshots = Vec::new();
+    let mut entry_id = None;
+    let result = compile_graph_with_report(
+        &mut CompilationInput::Staged(&mut graph),
+        &mut constraint_work,
+        validate_interface_evidence_with_budget,
+        validate_modular_effect_core,
+        select_effect_core,
+        ProvenanceRetention::Retain,
+        ModularCoreLinkMode::CaptureChecked(&mut snapshots, &mut entry_id),
+        &mut compilation_work,
+    );
+    if let Some(entry) = entry_id {
+        return Ok((snapshots, entry));
+    }
+    result?;
+    Err(internal_file_failure())
+}
+
+/// Loads, checks, and independently producer-verifies every module in a source
+/// graph, returning the topologically ordered verified modules and entry ID
+/// without requiring fast-path linking to succeed.
+#[cfg(test)]
+pub(crate) fn verify_path_modules_for_test(
+    configuration: RunConfiguration,
+) -> Result<(Vec<crate::core::VerifiedEffectModule>, ModuleId), FileFailure> {
+    let mut captured = Vec::new();
+    let mut entry_id = None;
+    let result =
+        compile_path_verified_modular_internal(configuration, Some((&mut captured, &mut entry_id)));
+    if let Some(entry) = entry_id {
+        return Ok((captured, entry));
+    }
+    result?;
+    Err(internal_file_failure())
+}
+
+fn compile_path_verified_modular_internal(
+    configuration: RunConfiguration,
+    capture: Option<(
+        &mut Vec<crate::core::VerifiedEffectModule>,
+        &mut Option<ModuleId>,
+    )>,
+) -> Result<CompiledProgram, FileFailure> {
+    let mut graph =
+        discover_headers(&configuration.entry, &configuration.roots).map_err(FileFailure::Graph)?;
+    let mut compilation_work = crate::compiler_work::CompilationWork::default();
+    let mut constraint_work = InterfaceConstraintBudget::default();
+    let result = compile_graph_with_report(
+        &mut CompilationInput::Staged(&mut graph),
+        &mut constraint_work,
+        validate_interface_evidence_with_budget,
+        validate_modular_effect_core,
+        true,
+        ProvenanceRetention::Retain,
+        ModularCoreLinkMode::VerifiedFastPath(capture),
+        &mut compilation_work,
+    )
+    .map_err(|failure| failure.with_compilation_work(compilation_work));
+    match result {
+        Err(FileFailure::Pipeline(mut context))
+            if !matches!(context.failure(), PipelineFailure::Runtime(_)) =>
+        {
+            if context.sources.is_empty() {
+                context.sources = graph.into_sources();
+            }
+            Err(FileFailure::Pipeline(context))
+        }
+        other => other,
+    }
 }
 
 #[cfg(test)]
@@ -1028,6 +1234,12 @@ pub(crate) fn compile_path_with_effect_validation_for_test(
 fn compile_path_for_execution(
     configuration: RunConfiguration,
 ) -> Result<CompiledProgram, FileFailure> {
+    if configuration.cache_dir.is_some() {
+        return incremental_cache::compile_path_incremental(
+            configuration,
+            ProvenanceRetention::Discard,
+        );
+    }
     compile_path_with_consumers_internal(
         configuration,
         &mut InterfaceConstraintBudget::default(),
@@ -1309,7 +1521,7 @@ where
     }
     match result {
         Err(FileFailure::Pipeline(mut context))
-            if !matches!(context.failure.as_ref(), PipelineFailure::Runtime(_)) =>
+            if !matches!(context.failure(), PipelineFailure::Runtime(_)) =>
         {
             if context.sources.is_empty() {
                 context.sources = graph.into_sources();
@@ -1478,6 +1690,18 @@ impl CompilationInput<'_> {
     }
 }
 
+enum ModularCoreLinkMode<'a> {
+    WholeProgram,
+    VerifiedFastPath(
+        Option<(
+            &'a mut Vec<crate::core::VerifiedEffectModule>,
+            &'a mut Option<ModuleId>,
+        )>,
+    ),
+    #[cfg(test)]
+    CaptureChecked(&'a mut Vec<CheckedModuleSnapshot>, &'a mut Option<ModuleId>),
+}
+
 fn compile_input_with_consumers<I, V>(
     input: &mut CompilationInput<'_>,
     constraint_work: &mut InterfaceConstraintBudget,
@@ -1507,6 +1731,7 @@ where
         validator,
         select_effect_core,
         retention,
+        ModularCoreLinkMode::WholeProgram,
         &mut compilation_work,
     )
     .map_err(|failure| failure.with_compilation_work(compilation_work))
@@ -1658,6 +1883,7 @@ fn selected_syntax_reaches_quote_dependency(
     Ok(redundant.is_some())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_graph_with_report<I, V>(
     input: &mut CompilationInput<'_>,
     constraint_work: &mut InterfaceConstraintBudget,
@@ -1665,6 +1891,7 @@ fn compile_graph_with_report<I, V>(
     validator: V,
     select_effect_core: bool,
     retention: ProvenanceRetention,
+    link_mode: ModularCoreLinkMode<'_>,
     compilation_work: &mut crate::compiler_work::CompilationWork,
 ) -> Result<CompiledProgram, FileFailure>
 where
@@ -2047,64 +2274,19 @@ where
                                 Some(&mut *loan.budget),
                                 Some(&mut *loan.owners),
                             );
-                            return match evaluated {
-                                Ok((
-                                    crate::syntax::TransformerOutput::Expanded(output),
-                                    fresh_count,
-                                )) => {
-                                    #[cfg(test)]
-                                    if let Some(observe) = TRANSFORMER_OUTPUT_OBSERVER.get() {
-                                        observe(selection, captures, &output);
-                                    }
-                                    let Some(contexts) = contexts.as_deref() else {
-                                        transformer_failure = Some(internal_file_failure());
-                                        return Err(span);
-                                    };
-                                    match crate::parser::parse_macro_expression_with_quotes(
-                                        module.source(),
-                                        span,
-                                        output,
-                                        contexts,
-                                        frame,
-                                        loan.budget,
-                                        next_quote_ordinal,
-                                        quote_introduction,
-                                    ) {
-                                        Ok(mut expression) => {
-                                            expression.expression.span = span;
-                                            Ok((expression, fresh_count))
-                                        }
-                                        Err(crate::parser::MacroParseFailure::Syntax {
-                                            diagnostics,
-                                            resource,
-                                        }) => {
-                                            transformer_failure = Some(FileFailure::from(
-                                                PipelineFailure::SyntaxParse(SyntaxParseFailure {
-                                                    diagnostics,
-                                                    resource,
-                                                    invocation: span,
-                                                    definition: selection.declaration.span,
-                                                    teardown: None,
-                                                }),
-                                            ));
-                                            Err(span)
-                                        }
-                                        Err(crate::parser::MacroParseFailure::Invalid) => Err(span),
-                                    }
-                                }
-                                Ok((crate::syntax::TransformerOutput::Rejected(failure), _)) => {
-                                    transformer_failure = Some(FileFailure::from(
-                                        PipelineFailure::SyntaxExpansion(failure),
-                                    ));
-                                    Err(span)
-                                }
-                                Ok((crate::syntax::TransformerOutput::SyntaxRejected(failure), _)) => {
-                                    transformer_failure =
-                                        Some(FileFailure::from(PipelineFailure::SyntaxParse(failure)));
-                                    Err(span)
-                                }
+                            return match finish_quoted_expression_output(
+                                evaluated,
+                                selection,
+                                captures,
+                                module.source(),
+                                frame,
+                                contexts.as_deref(),
+                                loan.budget,
+                                (next_quote_ordinal, quote_introduction),
+                            ) {
+                                Ok(result) => Ok(result),
                                 Err(error) => {
-                                    transformer_failure = Some(error);
+                                    transformer_failure = error;
                                     Err(span)
                                 }
                             };
@@ -2753,6 +2935,40 @@ where
         checking_type_work.limit(),
         true,
     );
+    #[cfg(test)]
+    if let ModularCoreLinkMode::CaptureChecked(out_snapshots, out_entry) = link_mode {
+        let loaded_by_id: HashMap<ModuleId, &crate::module::LoadedModule> = graph
+            .modules()
+            .iter()
+            .map(|module| (module.id(), module))
+            .collect();
+        for checked_mod in checked {
+            let loaded = loaded_by_id
+                .get(&checked_mod.module())
+                .copied()
+                .ok_or_else(internal_file_failure)?;
+            out_snapshots.push(CheckedModuleSnapshot {
+                module: checked_mod.module(),
+                canonical_id: loaded.canonical_id().clone(),
+                source: Arc::clone(loaded.retained_source()),
+                checked: checked_mod,
+            });
+        }
+        *out_entry = Some(graph.entry());
+        return Err(internal_file_failure());
+    }
+    if let ModularCoreLinkMode::VerifiedFastPath(capture) = link_mode {
+        return compile_verified_core(
+            graph,
+            &checked,
+            constraint_work,
+            result_type,
+            provenance,
+            compilation_work,
+            capture,
+        );
+    }
+
     let linking_phase = crate::calibration::Phase::start("module-linking");
     let checked = checked
         .into_iter()
@@ -2838,6 +3054,106 @@ where
     .map(|mut compiled| {
         compiled.provenance = provenance;
         compiled
+    })
+}
+
+// Reserve verified link scratch only on the opt-in Core path. The source
+// checker also expands syntax before reaching this point on the small stack.
+#[inline(never)]
+fn compile_verified_core(
+    graph: &ModuleGraph,
+    checked: &[Arc<crate::resolved::CheckedModule>],
+    constraint_work: &mut InterfaceConstraintBudget,
+    result_type: &Type,
+    provenance: RetainedSources,
+    compilation_work: &crate::compiler_work::CompilationWork,
+    capture: Option<(
+        &mut Vec<crate::core::VerifiedEffectModule>,
+        &mut Option<ModuleId>,
+    )>,
+) -> Result<CompiledProgram, FileFailure> {
+    let mut verified_modules: Vec<crate::core::VerifiedEffectModule> =
+        Vec::with_capacity(checked.len());
+    let mut verified_index: HashMap<ModuleId, usize> = HashMap::with_capacity(checked.len());
+    let loaded_by_id: HashMap<ModuleId, &crate::module::LoadedModule> = graph
+        .modules()
+        .iter()
+        .map(|module| (module.id(), module))
+        .collect();
+    let sources: Vec<&SourceFile> = graph.modules().iter().map(|m| m.source()).collect();
+    let (mut core_work, _, _) = modular_phase_work(
+        crate::compiler_work::CompilationPhase::IndependentCore,
+        &sources,
+    )
+    .map_err(|()| internal_file_failure())?;
+
+    for checked_mod in checked {
+        let loaded = loaded_by_id
+            .get(&checked_mod.module())
+            .copied()
+            .ok_or_else(internal_file_failure)?;
+        let mut dep_summaries = Vec::with_capacity(checked_mod.direct_dependencies().len());
+        let mut dep_seen = std::collections::HashSet::new();
+        for dep in checked_mod.direct_dependencies() {
+            if !dep_seen.insert(dep.target()) {
+                continue;
+            }
+            let &idx = verified_index
+                .get(&dep.target())
+                .ok_or_else(internal_file_failure)?;
+            dep_summaries.push(verified_modules[idx].summary().as_ref());
+        }
+        let verified = crate::core::validate::validate_effect_module_with_work(
+            checked_mod,
+            loaded.canonical_id().clone(),
+            loaded.source(),
+            &dep_summaries,
+            crate::core::ProducerValidationOptions::default(),
+            &mut core_work,
+        )
+        .map_err(PipelineFailure::Validation)
+        .map_err(FileFailure::from)?;
+        verified_index.insert(checked_mod.module(), verified_modules.len());
+        verified_modules.push(verified);
+    }
+
+    let (verified_slice, entry_id) = if let Some((out_modules, out_entry)) = capture {
+        *out_modules = verified_modules;
+        *out_entry = Some(graph.entry());
+        (out_modules.as_slice(), graph.entry())
+    } else {
+        (verified_modules.as_slice(), graph.entry())
+    };
+    let refs: Vec<&crate::core::VerifiedEffectModule> = verified_slice.iter().collect();
+    let mut link_type_work =
+        TypeWorkBudget::with_limit(core_work.remaining().max(crate::types::TYPE_WORK_LIMIT));
+    let (validated, quote_guards) =
+        crate::core::verified_module::link_verified_effect_modules_with_budgets(
+            &refs,
+            entry_id,
+            &mut link_type_work,
+            constraint_work,
+        )
+        .map_err(|err| {
+            FileFailure::from(PipelineFailure::Validation(ValidationError::new(
+                if err.reason() == crate::core::LinkValidationReason::ResourceExhausted {
+                    crate::core::ValidationReason::Resource
+                } else {
+                    crate::core::ValidationReason::Registry
+                },
+                None,
+            )))
+        })?;
+    let main_ty = crate::types::clone_type_with_budget(result_type, &mut link_type_work)
+        .map_err(|()| internal_file_failure())?;
+    let ty = IterativeTypeOwner::new(main_ty);
+    let type_display = validated.registry().display_type(&ty);
+    Ok(CompiledProgram {
+        core: CompiledCore::Effect(validated, Arc::from(quote_guards.into_boxed_slice())),
+        ty,
+        type_display,
+        compilation_work: *compilation_work,
+        provenance,
     })
 }
 
@@ -3543,6 +3859,70 @@ fn evaluate_prepared_transformer(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn finish_quoted_expression_output(
+    evaluated: Result<(crate::syntax::TransformerOutput, usize), FileFailure>,
+    selection: &crate::syntax::SelectedSyntax,
+    captures: &[crate::surface::SurfaceSyntaxCapture],
+    source: &SourceFile,
+    frame: &Arc<crate::syntax::ExpansionFrame>,
+    contexts: Option<&crate::syntax::SyntaxContexts>,
+    budget: &mut crate::syntax_resource::SyntaxBudget,
+    (next_quote_ordinal, quote_introduction): (&mut usize, usize),
+) -> Result<(crate::syntax::ExpandedExpression, usize), Option<FileFailure>> {
+    let invocation = frame.invocation;
+    let (output, fresh_count) = match evaluated {
+        Ok((crate::syntax::TransformerOutput::Expanded(output), fresh_count)) => {
+            (output, fresh_count)
+        }
+        other => {
+            return finish_ordinary_expression_output(
+                other,
+                selection,
+                captures,
+                source,
+                invocation,
+                contexts,
+                frame,
+                Some(budget),
+            );
+        }
+    };
+    #[cfg(test)]
+    if let Some(observe) = TRANSFORMER_OUTPUT_OBSERVER.get() {
+        observe(selection, captures, &output);
+    }
+    let contexts = contexts.ok_or_else(|| Some(internal_file_failure()))?;
+    match crate::parser::parse_macro_expression_with_quotes(
+        source,
+        invocation,
+        output,
+        contexts,
+        frame,
+        budget,
+        next_quote_ordinal,
+        quote_introduction,
+    ) {
+        Ok(mut expression) => {
+            expression.expression.span = invocation;
+            Ok((expression, fresh_count))
+        }
+        Err(crate::parser::MacroParseFailure::Syntax {
+            diagnostics,
+            resource,
+        }) => Err(Some(FileFailure::from(PipelineFailure::SyntaxParse(
+            SyntaxParseFailure {
+                diagnostics,
+                resource,
+                invocation,
+                definition: selection.declaration.span,
+                teardown: None,
+            },
+        )))),
+        Err(crate::parser::MacroParseFailure::Invalid) => Err(None),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn finish_ordinary_expression_output(
     evaluated: Result<(crate::syntax::TransformerOutput, usize), FileFailure>,
     selection: &crate::syntax::SelectedSyntax,
@@ -3683,6 +4063,60 @@ impl GeneratorDiagnosticCapsule<'_> {
     }
 }
 
+fn validate_generator_advance_sites(
+    entry: &crate::core::validate::ValidatedMacroEntry,
+    binder: crate::resolved::BinderId,
+    advance_sites: Vec<crate::elaborate::CheckedAdvanceSite>,
+    output: &mut Vec<crate::elaborate::CheckedAdvanceSite>,
+    budget: &mut crate::syntax_resource::SyntaxBudget,
+) -> Result<(), FileFailure> {
+    budget
+        .charge_units(advance_sites.len())
+        .map_err(quote_resource_failure)?;
+    output
+        .try_reserve_exact(advance_sites.len())
+        .map_err(|_| internal_file_failure())?;
+    for site in advance_sites {
+        // Charge owner, arena, node-kind and direct parent comparisons first.
+        budget.charge_units(6).map_err(quote_resource_failure)?;
+        let application = entry
+            .program
+            .node(site.application)
+            .ok_or_else(internal_file_failure)?;
+        let completion = entry
+            .program
+            .node(site.completion)
+            .ok_or_else(internal_file_failure)?;
+        if site.owner != binder
+            || !matches!(
+                &application.kind,
+                crate::core::EffectExprKind::Pure(crate::core::PureExprKind::Computation(
+                    crate::core::PureComputation::Apply(_)
+                ))
+            )
+        {
+            return Err(internal_file_failure());
+        }
+        let crate::core::EffectExprKind::Pure(crate::core::PureExprKind::Computation(
+            crate::core::PureComputation::Match(matched),
+        )) = &completion.kind
+        else {
+            return Err(internal_file_failure());
+        };
+        if matched.scrutinee() != site.application {
+            return Err(internal_file_failure());
+        }
+        for previous in output.iter() {
+            budget.charge_units(2).map_err(quote_resource_failure)?;
+            if previous.application == site.application || previous.completion == site.completion {
+                return Err(internal_file_failure());
+            }
+        }
+        output.push(site);
+    }
+    Ok(())
+}
+
 fn prepare_transformer_entry(
     owner: &crate::resolved::CheckedModule,
     binder: crate::resolved::BinderId,
@@ -3794,52 +4228,7 @@ fn prepare_transformer_entry(
         let budget = syntax_work
             .as_deref_mut()
             .ok_or_else(internal_file_failure)?;
-        budget
-            .charge_units(advance_sites.len())
-            .map_err(quote_resource_failure)?;
-        output
-            .try_reserve_exact(advance_sites.len())
-            .map_err(|_| internal_file_failure())?;
-        for site in advance_sites {
-            // Charge owner, arena, node-kind and direct parent comparisons first.
-            budget.charge_units(6).map_err(quote_resource_failure)?;
-            let application = entry
-                .program
-                .node(site.application)
-                .ok_or_else(internal_file_failure)?;
-            let completion = entry
-                .program
-                .node(site.completion)
-                .ok_or_else(internal_file_failure)?;
-            if site.owner != binder
-                || !matches!(
-                    &application.kind,
-                    crate::core::EffectExprKind::Pure(crate::core::PureExprKind::Computation(
-                        crate::core::PureComputation::Apply(_)
-                    ))
-                )
-            {
-                return Err(internal_file_failure());
-            }
-            let crate::core::EffectExprKind::Pure(crate::core::PureExprKind::Computation(
-                crate::core::PureComputation::Match(matched),
-            )) = &completion.kind
-            else {
-                return Err(internal_file_failure());
-            };
-            if matched.scrutinee() != site.application {
-                return Err(internal_file_failure());
-            }
-            for previous in output.iter() {
-                budget.charge_units(2).map_err(quote_resource_failure)?;
-                if previous.application == site.application
-                    || previous.completion == site.completion
-                {
-                    return Err(internal_file_failure());
-                }
-            }
-            output.push(site);
-        }
+        validate_generator_advance_sites(&entry, binder, advance_sites, output, budget)?;
     }
     if !quote_sites.is_empty() {
         let budget = syntax_work.ok_or_else(internal_file_failure)?;
@@ -4405,6 +4794,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/machine-numerics/direct_checked_operands.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap();
         let CompiledCore::Effect(core, _) = &compiled.core else {
@@ -4981,6 +5371,7 @@ mod tests {
         let failure = compile_path(RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_err();
         let Some(LoadGraphError::Syntax(error)) = failure.graph_failure() else {
@@ -5746,6 +6137,7 @@ mod tests {
             let program = compile_path(RunConfiguration {
                 entry,
                 roots: ModuleRoots::empty(),
+                cache_dir: None,
             })
             .unwrap_or_else(|failure| panic!("{name}: {failure:?}"));
             let value = execute(&program).unwrap();
@@ -5758,6 +6150,7 @@ mod tests {
         let failure = compile_path(RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_err();
         let Some(PipelineFailure::Resolution(error)) = failure.pipeline_failure() else {
@@ -5796,6 +6189,7 @@ mod tests {
         let program = compile_path(RunConfiguration {
             entry: entry.0.clone(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("the template can contain expression syntax selected by its defining module");
         assert_eq!(execute(&program).unwrap().value_display(), "42");
@@ -5953,6 +6347,7 @@ mod tests {
             RunConfiguration {
                 entry: self.0.clone(),
                 roots: ModuleRoots::empty(),
+                cache_dir: None,
             }
         }
     }
@@ -6703,6 +7098,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/escapes/early_categories.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("the unchanged early categories graph compiles");
         GENERATOR_OWNER_OBSERVER.set(None);
@@ -6852,6 +7248,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/escapes/freshness.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         let baseline = compile_path(configuration()).expect("the unobserved graph compiles");
         let baseline_work = *baseline.compilation_work();
@@ -6987,6 +7384,7 @@ mod tests {
             let result = compile_path(RunConfiguration {
                 entry: directory.join(entry),
                 roots: ModuleRoots::empty(),
+                cache_dir: None,
             });
             LOADED_QUOTE_OBSERVER.set(None);
             let program = result.unwrap_or_else(|failure| panic!("{entry}: {failure:?}"));
@@ -7182,6 +7580,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/surface-macros/quote-constructed/control_twice.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         });
         hooks::TRANSFORMER_EVALUATION_OBSERVER.set(None);
         TRANSFORMER_OUTPUT_OBSERVER.set(None);
@@ -7415,6 +7814,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/surface-macros/quote-constructed/control_twice.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         });
         let counts = OrdinaryQuotePhaseCounts::current();
         let observation =
@@ -7536,6 +7936,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/escapes/freshness.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("the original completed-caller control compiles");
         assert_eq!(execute(&control).unwrap().value_display(), "20");
@@ -7555,6 +7956,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/escapes/wrong_category.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("an Expression fragment cannot be admitted as a type");
         TRANSFORMER_OUTPUT_OBSERVER.set(None);
@@ -7579,6 +7981,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/escapes/atomic.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("the later escape exceeds the existing execution bound");
         TRANSFORMER_OUTPUT_OBSERVER.set(None);
@@ -7759,6 +8162,7 @@ mod tests {
             let result = compile_path(RunConfiguration {
                 entry,
                 roots: ModuleRoots::empty(),
+                cache_dir: None,
             });
             STAGED_MODULE_OBSERVER.set(None);
             TRANSFORMER_OUTPUT_OBSERVER.set(None);
@@ -7873,6 +8277,7 @@ mod tests {
             let result = compile_path(RunConfiguration {
                 entry,
                 roots: ModuleRoots::empty(),
+                cache_dir: None,
             });
             STAGED_MODULE_OBSERVER.set(None);
             TRANSFORMER_OUTPUT_OBSERVER.set(None);
@@ -7987,6 +8392,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/generator-advance-experiment/later-escape/diverging.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("the later escape diverges");
         GENERATOR_OWNER_OBSERVER.set(None);
@@ -8045,6 +8451,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/generator-advance-experiment/generated-step/diverging.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("the generated step diverges");
         hooks::ADVANCE_CALLABLE_OBSERVER.set(None);
@@ -8196,6 +8603,7 @@ mod tests {
             let compiled = compile_path(RunConfiguration {
                 entry: fixtures.join(entry),
                 roots: ModuleRoots::empty(),
+                cache_dir: None,
             })
             .expect("the unchanged generator graph compiles");
             GENERATOR_OWNER_OBSERVER.set(None);
@@ -8245,6 +8653,7 @@ mod tests {
         let compiled = compile_path(RunConfiguration {
             entry: fixtures.join("main.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("the unchanged I17 graph compiles");
         GENERATOR_OWNER_OBSERVER.set(None);
@@ -8383,6 +8792,7 @@ mod tests {
         let compiled = compile_path(RunConfiguration {
             entry: fixtures.join("mixed_depth.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("the unchanged mixed-depth graph compiles");
         GENERATOR_OWNER_OBSERVER.set(None);
@@ -8493,12 +8903,13 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/derives/generated_failure.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("the nested checked derive rejects");
         let FileFailure::Pipeline(context) = &mut failure else {
             panic!("the checked host produces a pipeline failure");
         };
-        let PipelineFailure::SyntaxExpansion(rejection) = context.failure.as_mut() else {
+        let PipelineFailure::SyntaxExpansion(rejection) = &mut context.payload.failure else {
             panic!("the authored rejection remains intact");
         };
         let location = rejection
@@ -8555,6 +8966,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/surface-macros/derive-bounded/main.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         });
         TRANSFORMER_OUTPUT_OBSERVER.set(None);
         let failure = result.expect_err("recursive derived output must not publish a module");
@@ -8588,6 +9000,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/derives/main.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         });
         G1_CAPTURE_OBSERVER.set(None);
         STAGED_MODULE_OBSERVER.set(None);
@@ -8669,6 +9082,7 @@ mod tests {
                     .join("docs/design/macros/fixtures/indexed")
                     .join(entry),
                 roots: ModuleRoots::empty(),
+                cache_dir: None,
             });
             TRANSFORMER_OUTPUT_OBSERVER.set(None);
             let compiled = result.unwrap_or_else(|failure| panic!("{entry}: {failure:?}"));
@@ -8769,6 +9183,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/surface-macros/derive-import/ordered.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         });
         TRANSFORMER_OUTPUT_OBSERVER.set(None);
         let failure = result.expect_err("Import output must not publish a module");
@@ -8916,6 +9331,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/surface-macros/derive-source-forward/main.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("ordinary source siblings and the forwarded declaration compile together");
         let registry = match &compiled.core {
@@ -8998,6 +9414,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/surface-macros/s3-transfer/entry.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         });
         let observed = TRANSFORMER_OUTPUT_OBSERVER.replace(None).is_none();
         let failure = result.expect_err("declaration output cannot be admitted as an expression");
@@ -9224,6 +9641,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/surface-macros/identity-roundtrip/entry.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         let compiled = compile_path(configuration).expect("the identity graph compiles");
         assert!(TRANSFORMER_OUTPUT_OBSERVER.get().is_none());
@@ -9294,6 +9712,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/escapes/quote_roundtrip.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         let compiled = compile_path(configuration).expect("the fixed quote roundtrip compiles");
         assert!(TRANSFORMER_OUTPUT_OBSERVER.get().is_none());
@@ -9346,6 +9765,7 @@ wrong input = {
                 .join("tests/fixtures/surface-macros/fresh-term")
                 .join(name),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         };
         let compiled = compile_path(fixture("distinct.ash")).expect("fresh names compile");
         let (program, provenance) = compiled.effect_build_input().unwrap();
@@ -11255,6 +11675,7 @@ wrong input = {
         let result = compile_path(RunConfiguration {
             entry: fixture.join("literal_public_main.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         });
         STAGED_MODULE_OBSERVER.set(None);
         let compiled = result.expect("the original public-name importer compiles");
@@ -11385,6 +11806,7 @@ wrong input = {
         let failure = compile_path(RunConfiguration {
             entry: fixture.join("literal_public_duplicate.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("the original duplicate cannot publish a completed caller");
         assert_eq!(failure.reason_code(), "resolve.duplicate-global");

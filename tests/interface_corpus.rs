@@ -50,6 +50,7 @@ fn observe(entry: &Path, value: &str, ty: Type) {
     let observation = run_path(RunConfiguration {
         entry: entry.to_path_buf(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the interface corpus program should run");
 

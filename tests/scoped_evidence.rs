@@ -86,6 +86,7 @@ main () = {{
     let observation = run_path(RunConfiguration {
         entry: fixture.0.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("scoped evidence should complete the modular pipeline");
     assert_eq!(observation.value_display(), "42");

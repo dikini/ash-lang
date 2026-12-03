@@ -58,6 +58,7 @@ fn malformed_unused_quote_reports_the_missing_operand_in_its_definition() {
     let failure = compile_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("the imported unused malformed quote must reject");
     let Some(LoadGraphError::Syntax(syntax)) = failure.graph_failure() else {
@@ -81,6 +82,7 @@ fn fixed_wrong_category_reaches_output_syntax_admission() {
     let failure = compile_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("an expression fragment cannot occupy a type position");
     let Some(LoadGraphError::Syntax(output)) = failure.graph_failure() else {
@@ -98,6 +100,7 @@ fn constructed_quote_declarations_survive_targeted_syntax_imports() {
         let program = compile_path(RunConfiguration {
             entry: directory.join(entry),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_or_else(|failure| panic!("{entry}: {failure:?}"));
         let result = execute(&program).unwrap_or_else(|failure| panic!("{entry}: {failure:?}"));
@@ -114,6 +117,7 @@ fn ordinary_transformers_can_call_handwritten_and_constructed_quotes() {
         let program = compile_path(RunConfiguration {
             entry: directory.join(entry),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap_or_else(|failure| panic!("{entry}: {failure:?}"));
         let result = execute(&program).unwrap_or_else(|failure| panic!("{entry}: {failure:?}"));

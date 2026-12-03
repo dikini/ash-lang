@@ -275,6 +275,7 @@ fn adapter_omits_only_the_exact_private_syntax_edge_without_quotes() {
             let caller = RefCell::new(None);
             let loan = StagedModuleLoan {
                 id: staged.id,
+                canonical_id: &staged.canonical_id,
                 source_id: staged.source.id(),
                 canonical_path: &staged.canonical_path,
                 imports: &staged.surface.imports,
@@ -478,6 +479,7 @@ fn staged_adapter_source_snapshot_is_paid_shared_and_dropped() {
     let caller_slot = RefCell::new(None);
     let loan = StagedModuleLoan {
         id: staged.id,
+        canonical_id: &staged.canonical_id,
         source_id: staged.source.id(),
         canonical_path: &staged.canonical_path,
         imports: &staged.surface.imports,
@@ -511,6 +513,7 @@ fn staged_adapter_source_snapshot_is_paid_shared_and_dropped() {
     let caller_slot = RefCell::new(None);
     let loan = StagedModuleLoan {
         id: staged.id,
+        canonical_id: &staged.canonical_id,
         source_id: staged.source.id(),
         canonical_path: &staged.canonical_path,
         imports: &staged.surface.imports,
@@ -673,6 +676,7 @@ fn caller_quote_record_snapshot_is_prepaid_shared_and_retryable() {
         let owner_slot = RefCell::new(None);
         let loan = StagedModuleLoan {
             id: staged.id,
+            canonical_id: &staged.canonical_id,
             source_id: staged.source.id(),
             canonical_path: &staged.canonical_path,
             imports: &staged.surface.imports,
@@ -726,6 +730,7 @@ fn caller_quote_record_snapshot_is_prepaid_shared_and_retryable() {
     let owner_slot = RefCell::new(None);
     let loan = StagedModuleLoan {
         id: staged.id,
+        canonical_id: &staged.canonical_id,
         source_id: staged.source.id(),
         canonical_path: &staged.canonical_path,
         imports: &staged.surface.imports,
@@ -1291,7 +1296,7 @@ fn expression_host_real_source_capture_roundtrips_on_a_512k_stack() {
             let expression = format!("{}42{}", "(".repeat(groups), ")".repeat(groups));
             let entry = tree.write("main.ash", &format!("import forms (syntax emit_expression)\nemit_expression result yields {expression}\nmain : Unit -> Int\nmain () = result(())\n"));
             G1_CAPTURE_OBSERVER.set(Some(observe));
-            let result = compile_path(RunConfiguration { entry, roots: ModuleRoots::empty() });
+            let result = compile_path(RunConfiguration { entry, roots: ModuleRoots::empty(), cache_dir: None });
             G1_CAPTURE_OBSERVER.set(None);
             if groups == 64 {
                 let program = result.expect("the real grouped Expression graph compiles");
@@ -1387,7 +1392,7 @@ fn pattern_real_source_capture_roundtrips_on_a_512k_stack() {
                 "import forms (syntax emit_pattern)\nemit_pattern identity matching {pattern} yields value\nmain : Unit -> Int\nmain () = identity(42)\n"
             ));
             G1_CAPTURE_OBSERVER.set(Some(observe));
-            let result = compile_path(RunConfiguration { entry, roots: ModuleRoots::empty() });
+            let result = compile_path(RunConfiguration { entry, roots: ModuleRoots::empty(), cache_dir: None });
             G1_CAPTURE_OBSERVER.set(None);
             if groups == 15 {
                 let program = result.expect("the real grouped Pattern graph compiles");
@@ -1492,6 +1497,7 @@ fn identifier_and_type_captures_can_return_pattern_nodes() {
         let result = compile_path(RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         });
         G1_CAPTURE_OBSERVER.set(None);
         let program = result.expect("the identifier-built PatternNode compiles");
@@ -1562,6 +1568,7 @@ fn pattern_source_capture_keeps_binder_and_read_context() {
         let result = compile_path(RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         });
         G1_CAPTURE_OBSERVER.set(None);
         let program = result.expect("the imported Pattern graph compiles");

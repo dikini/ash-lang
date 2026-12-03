@@ -48,6 +48,7 @@ fn run(entry: &Path) -> Result<ash::driver::Observation, ash::driver::FileFailur
     let result = run_path(RunConfiguration {
         entry: entry.to_path_buf(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     });
     if let Err(failure) = &result
         && let Some(PipelineFailure::Entry(error)) = failure.pipeline_failure()

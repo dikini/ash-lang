@@ -12,6 +12,7 @@ fn fixture(path: &str) -> RunConfiguration {
     RunConfiguration {
         entry: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }
 }
 

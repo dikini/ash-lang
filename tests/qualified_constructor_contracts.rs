@@ -32,6 +32,7 @@ impl Fixture {
         let program = compile_path(RunConfiguration {
             entry: self.0.join("entry.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("constructor contracts survive Source, publication and Core admission");
         assert_eq!(execute(&program).unwrap().value_display(), expected);
@@ -86,6 +87,7 @@ fn later_constructor_result_constraints_cannot_erase_argument_support() {
     let failure = compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("solving the result index must replay the argument's retained-support check");
     assert!(

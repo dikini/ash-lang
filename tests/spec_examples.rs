@@ -712,6 +712,7 @@ fn run(name: &str, text: &str) -> Result<ash::driver::Observation, PipelineFailu
     match run_path(RunConfiguration {
         entry: source.path.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     }) {
         Ok(observation) => Ok(observation),
         Err(FileFailure::Pipeline(context)) => Err(context.into_failure()),
@@ -808,8 +809,12 @@ fn assert_module_tree(
     for (path, text) in dependencies {
         tree.write(path, text);
     }
-    run_path(RunConfiguration { entry, roots })
-        .expect("the documented module tree should be accepted")
+    run_path(RunConfiguration {
+        entry,
+        roots,
+        cache_dir: None,
+    })
+    .expect("the documented module tree should be accepted")
 }
 
 fn exact_range(source: &str, needle: &str) -> (u32, u32) {
@@ -843,6 +848,7 @@ fn overview_name_only_import_has_structured_unsatisfied_constraint() {
     let failure = run_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("a name-only import should not make implementation evidence available");
     let PipelineFailure::Typing(TypeError::Interface(diagnostic)) =

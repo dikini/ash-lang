@@ -3660,7 +3660,71 @@ pub struct EvidenceSelection {
     root: EvidenceNodeId,
 }
 
+#[derive(Debug)]
+pub(crate) enum ContainerEvidenceNode {
+    Lexical {
+        source: LexicalEvidenceId,
+        methods: Box<[MethodId]>,
+    },
+    Abstract {
+        requirement: RequirementId,
+        methods: Box<[MethodId]>,
+    },
+    Implementation {
+        implementation: ImplId,
+        substitution: Box<[EvidenceSubstitution]>,
+        prerequisites: Box<[EvidenceNodeId]>,
+        methods: Box<[ImplMethodId]>,
+    },
+}
+
 impl EvidenceSelection {
+    pub(crate) fn from_container_parts(
+        application: InterfaceApplication,
+        nodes: Vec<ContainerEvidenceNode>,
+        root: EvidenceNodeId,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, ()> {
+        if root.0 >= nodes.len() {
+            return Err(());
+        }
+        work.charge(nodes.len().checked_add(1).ok_or(())?)?;
+        let mut owned = Vec::new();
+        owned.try_reserve_exact(nodes.len()).map_err(|_| ())?;
+        for node in nodes {
+            owned.push(match node {
+                ContainerEvidenceNode::Lexical { source, methods } => {
+                    EvidenceNodeData::Lexical { source, methods }
+                }
+                ContainerEvidenceNode::Abstract {
+                    requirement,
+                    methods,
+                } => EvidenceNodeData::Abstract {
+                    requirement,
+                    methods,
+                },
+                ContainerEvidenceNode::Implementation {
+                    implementation,
+                    substitution,
+                    prerequisites,
+                    methods,
+                } => EvidenceNodeData::Implementation {
+                    implementation,
+                    substitution,
+                    prerequisites,
+                    methods,
+                },
+            });
+        }
+        Ok(Self {
+            plan: Arc::new(EvidencePlan {
+                application,
+                nodes: owned.into_boxed_slice(),
+            }),
+            root,
+        })
+    }
+
     /// Returns the checked interface obligation authenticated by this selection.
     #[must_use]
     pub fn interface(&self) -> InterfaceId {
@@ -4017,6 +4081,14 @@ impl FinalOccurrenceOwner {
     }
 }
 
+pub(crate) type FilledEvidenceSlotParts<'a> = (
+    Option<MethodId>,
+    &'a InterfaceApplication,
+    &'a [Type],
+    Option<&'a Type>,
+    &'a EvidenceSelection,
+);
+
 /// Atomic checked-goal and evidence state owned by one constrained occurrence.
 pub struct EvidenceSlot {
     filled: Arc<OnceLock<FilledEvidenceSlot>>,
@@ -4071,6 +4143,17 @@ impl EvidenceSlot {
             &filled.checked_application,
             &filled.method_arguments,
             filled.checked_value_type.as_ref()?,
+            &filled.selection,
+        ))
+    }
+
+    pub(crate) fn container_filled_parts(&self) -> Option<FilledEvidenceSlotParts<'_>> {
+        let filled = self.filled.get()?;
+        Some((
+            filled.checked_method,
+            &filled.checked_application,
+            &filled.method_arguments,
+            filled.checked_value_type.as_ref(),
             &filled.selection,
         ))
     }
@@ -4229,6 +4312,22 @@ pub struct CheckedRequirement {
     pub origin: Origin,
     /// Complete source requirement span.
     pub span: Span,
+}
+
+impl CheckedRequirement {
+    pub(crate) fn clone_with_budget(
+        &self,
+        type_work: &mut TypeWorkBudget,
+        constraint_work: &mut InterfaceConstraintBudget,
+    ) -> Result<Self, ()> {
+        constraint_work.charge(1)?;
+        Ok(Self {
+            id: self.id,
+            application: self.application.clone_with_budget(type_work)?,
+            origin: self.origin.clone(),
+            span: self.span,
+        })
+    }
 }
 
 impl Drop for CheckedRequirement {

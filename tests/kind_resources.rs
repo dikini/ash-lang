@@ -54,6 +54,7 @@ impl WideKindFixture {
         run_path(RunConfiguration {
             entry: self.0.clone(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
     }
 }

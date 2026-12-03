@@ -218,6 +218,11 @@ macro_rules! define_kind_site_profiles {
 }
 
 define_kind_site_profiles! {
+    // Producer validation checks published facts against borrowed imported summaries.
+    FieldVerifiedSummary => (Field, Owned, Summary, CarrierRetention, PreservedCarrier, CoreValidation, CoreType, SummaryTree),
+    FieldImportedVerifiedSummary => (Field, Borrowed, Summary, CarrierRetention, PreservedCarrier, CoreValidation, CoreType, SummaryTree),
+    FieldProducerCheckedBorrow => (Field, Borrowed, Checked, CarrierRetention, PreservedCarrier, CoreValidation, CoreType, CheckedTree),
+    FieldDecodedModuleSummary => (Field, Shared, Summary, CarrierRetention, PreservedCarrier, CoreAdmission, Type, SummaryTree),
     // Build/image work uses the cumulative TypeWorkBudget. Borrowed encoder
     // trees and identity indices retain original owners; restored buffers guard
     // canonical trees until reconstruction transfers them.
@@ -443,6 +448,168 @@ const TASK_4_PHASE_CONSTRAINT: &str = "kind inference is intentionally absent on
 
 #[rustfmt::skip]
 const KIND_SITES: &[KindSite] = &[
+    // Verified Core exports share their original module authority.
+    kind_site!("src/core/mod.rs::ExternalVerifiedDefinition.$alias", FieldVerifiedSummary),
+    kind_site!("src/core/mod.rs::ProducerValidationOptions.$alias", FieldTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeTransientWork, Borrowed),
+    kind_site!("src/core/mod.rs::VerifiedCoreFragment.$alias", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
+    kind_site!("src/core/mod.rs::VerifiedCoreModule.$alias", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
+    kind_site!("src/core/mod.rs::VerifiedDefinitionFact.$alias", FieldVerifiedSummary),
+    kind_site!("src/core/mod.rs::VerifiedEffectModule.$alias", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
+    kind_site!("src/core/mod.rs::VerifiedLinkPlan.$alias", FieldTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork, Mixed),
+    kind_site!("src/core/mod.rs::VerifiedModuleSummary.$alias", FieldVerifiedSummary, Mixed),
+    kind_site!("src/core/mod.rs::VerifiedPureModule.$alias", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
+    // Container encoding borrows producer facts and decoding owns reconstruction buffers.
+    kind_site!("src/core/module_container/codec.rs::$impl_KindEncoderTable::$fn_intern::Frame.Visit.0", FieldBuildKindBorrow),
+    kind_site!("src/core/module_container/codec.rs::$impl_SectionEncoder::$fn_intern_type::Frame.VisitInstance.0", FieldBuildTypeBorrow),
+    kind_site!("src/core/module_container/codec.rs::$impl_SectionEncoder::$fn_intern_type::Frame.VisitRow.0", FieldBuildTypeBorrow),
+    kind_site!("src/core/module_container/codec.rs::$impl_SectionEncoder::$fn_intern_type::Frame.VisitType.0", FieldBuildTypeBorrow),
+    kind_site!("src/core/module_container/codec.rs::SectionDecoder.kinds", FieldBuildKindBorrow, Owned),
+    kind_site!("src/core/module_container/codec.rs::SectionDecoder.types", FieldBuildTypeOwned),
+    kind_site!("src/core/module_container/core_codec.rs::$fn_decode_pattern::Frame.FinishCtor.ty", FieldBuildTypeOwned),
+    kind_site!("src/core/module_container/core_codec.rs::$fn_decode_pattern::Frame.FinishTuple.ty", FieldBuildTypeOwned),
+    kind_site!("src/core/module_container/core_codec.rs::FragmentFooter.anchors", FieldBuildCoreOwned),
+    kind_site!("src/core/module_container/core_codec.rs::FragmentFooter.bindings", FieldBuildCoreOwned),
+    kind_site!("src/core/module_container/core_codec.rs::FragmentFooter.generated_type_variables", FieldBuildCoreOwned),
+    kind_site!("src/core/module_container/core_codec.rs::FragmentFooter.global_type_parameters", FieldBuildRegistryOwned),
+    kind_site!("src/core/module_container/core_codec.rs::FragmentFooter.quote_sites", FieldBuildCoreOwned, Shared),
+    kind_site!("src/core/module_container/mod.rs::DecodedSummarySection.export_summary", FieldDecodedModuleSummary),
+    kind_site!("src/core/module_container/mod.rs::DecodedSummarySection.summary", FieldDecodedModuleSummary),
+    kind_site!("src/core/module_container/mod.rs::DecodedSyntaxSection.declarations", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/core/module_container/mod.rs::DecodedSyntaxSection.owner_bindings", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Mixed),
+    kind_site!("src/core/module_container/mod.rs::EncodeModuleInput.export_summary", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Borrowed),
+    kind_site!("src/core/module_container/mod.rs::EncodeModuleInput.loaded_module", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Borrowed),
+    kind_site!("src/core/module_container/mod.rs::EncodeModuleInput.syntax_declarations", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Borrowed),
+    kind_site!("src/core/module_container/mod.rs::EncodeModuleInput.syntax_owner_bindings", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Borrowed),
+    kind_site!("src/core/module_container/mod.rs::EncodeModuleInput.verified", FieldBuildCoreBorrow),
+    kind_site!("src/core/module_container/mod.rs::ModuleRemapper.shared_constructor_registries", FieldBuildRegistryMixed, Shared),
+    kind_site!("src/core/module_container/mod.rs::ModuleRemapper.shared_foreign_symbols", FieldBuildNativeFactsShared),
+    kind_site!("src/core/module_container/mod.rs::ModuleRemapper.shared_global_publications", FieldCompletedFactShared),
+    kind_site!("src/core/module_container/mod.rs::ModuleRemapper.shared_lowerings", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree, Shared),
+    kind_site!("src/core/module_container/summary_codec.rs::$fn_attach_constructor_originals::ModuleRegistryParts.$alias", FieldBuildRegistryMixed, Owned),
+    kind_site!("src/core/module_container/summary_codec.rs::CaptureGraphTable.graphs", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeSummaryTree),
+    kind_site!("src/core/module_container/summary_codec.rs::CaptureGraphTable.ptrs", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeSummaryTree),
+    kind_site!("src/core/module_container/syntax_codec.rs::$fn_decode_macro_output_nodes::Frame.FinishRepeat.generators", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    // Producer verification authenticates private and imported premises.
+    kind_site!("src/core/validate.rs::ProducerValidationOptions.$alias", FieldTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeTransientWork, Borrowed),
+    kind_site!("src/core/validate.rs::Validator.module_context", FieldTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeTransientWork, Borrowed),
+    kind_site!("src/core/validate/module_producer.rs::ExternalVerifiedBinding.core_type", FieldTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeTransientWork),
+    kind_site!("src/core/validate/module_producer.rs::ModuleValidationContext.external_constructors", FieldImportedVerifiedSummary),
+    kind_site!("src/core/validate/module_producer.rs::ModuleValidationContext.external_definitions", FieldTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeTransientWork),
+    kind_site!("src/core/validate/module_producer.rs::ModuleValidationContext.external_effects", FieldImportedVerifiedSummary),
+    kind_site!("src/core/validate/module_producer.rs::ModuleValidationContext.external_interfaces", FieldImportedVerifiedSummary),
+    kind_site!("src/core/validate/module_producer.rs::ModuleValidationContext.external_nominals", FieldImportedVerifiedSummary),
+    kind_site!("src/core/validate/module_producer.rs::ModuleValidationContext.external_type_variable_kinds", FieldTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeTransientWork),
+    kind_site!("src/core/validate/module_producer.rs::ModuleValidationContext.local_definitions", FieldProducerCheckedBorrow),
+    kind_site!("src/core/validate/module_producer.rs::ModuleValidationContext.local_schemes", FieldProducerCheckedBorrow),
+    kind_site!("src/core/validate/module_producer.rs::ProducerValidationOptions.extra_external_definitions", FieldTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeTransientWork, Borrowed),
+    // Verified summaries retain the published contracts, and link fragments retain Core owners.
+    kind_site!("src/core/verified_module.rs::$fn_link_verified_macro_entry_with_budgets::MacroModuleGroup.members", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
+    kind_site!("src/core/verified_module.rs::$fn_link_verified_modules_impl::ModuleRuntimePlan.Compacted.live_anchors", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
+    kind_site!("src/core/verified_module.rs::$fn_link_verified_modules_impl::RelocatedModuleGroup.members", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
+    kind_site!("src/core/verified_module.rs::$impl_SemanticHasher::$fn_ty::Item.Arg.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
+    kind_site!("src/core/verified_module.rs::$impl_SemanticHasher::$fn_ty::Item.Instance.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
+    kind_site!("src/core/verified_module.rs::$impl_SemanticHasher::$fn_ty::Item.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
+    kind_site!("src/core/verified_module.rs::$impl_SemanticHasher::$fn_ty::Item.Type.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
+    kind_site!("src/core/verified_module.rs::ExternalVerifiedDefinition.core_type", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::LinkedVerifiedMacroEntry.entry", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
+    kind_site!("src/core/verified_module.rs::LinkedVerifiedMacroEntry.quote_sites", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
+    kind_site!("src/core/verified_module.rs::VerifiedBinding.binder", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
+    kind_site!("src/core/verified_module.rs::VerifiedConstructorFact.payload", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedCoreFragment.bindings", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
+    kind_site!("src/core/verified_module.rs::VerifiedCoreFragment.generated_type_variables", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
+    kind_site!("src/core/verified_module.rs::VerifiedCoreFragment.global_type_parameters", FieldRegistryCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeRegistryTree),
+    kind_site!("src/core/verified_module.rs::VerifiedCoreFragment.local_registry", FieldRegistryCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeRegistryTree, Shared),
+    kind_site!("src/core/verified_module.rs::VerifiedCoreFragment.method_evidence", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
+    kind_site!("src/core/verified_module.rs::VerifiedCoreFragment.method_evidence_anchors", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
+    kind_site!("src/core/verified_module.rs::VerifiedCoreFragment.nodes", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
+    kind_site!("src/core/verified_module.rs::VerifiedCoreFragment.quote_sites", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
+    kind_site!("src/core/verified_module.rs::VerifiedCoreModule.export_summary", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Shared),
+    kind_site!("src/core/verified_module.rs::VerifiedCoreModule.fragment", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
+    kind_site!("src/core/verified_module.rs::VerifiedCoreModule.summary", FieldVerifiedSummary, Shared),
+    kind_site!("src/core/verified_module.rs::VerifiedDefinitionFact.core_type", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedDefinitionFact.scheme", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedEffectFact.native_contract", FieldVerifiedSummary, Shared),
+    kind_site!("src/core/verified_module.rs::VerifiedEffectFact.operations", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedEffectFact.parameters", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedEffectModule.$alias", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
+    kind_site!("src/core/verified_module.rs::VerifiedEffectOperationFact.ty", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedImplementationFact.application", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedImplementationFact.head_parameters", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedImplementationFact.methods", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedImplementationFact.prerequisites", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedImplementationMethodFact.core_type", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedImplementationMethodFact.scheme", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedInterfaceFact.methods", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedInterfaceFact.parameters", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedInterfaceMethodFact.type_parameters", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedInterfaceMethodFact.value_type", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedLinkPlan.main_result_type", FieldTransientValueTypeValueCoreAdmissionCoreTypeTransientWork),
+    kind_site!("src/core/verified_module.rs::VerifiedLinkPlan.native_entry_effects", FieldNativeCoreFactsShared, Mixed),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummary.constructors", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummary.definitions", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummary.effects", FieldVerifiedSummary, Mixed),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummary.implementations", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummary.interfaces", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummary.nominals", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummary.reexported_definitions", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.constructors", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.definitions", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.effects", FieldVerifiedSummary, Mixed),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.implementations", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.interfaces", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.nominals", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.reexported_definitions", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedNominalFact.parameters", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedNominalFact.representation", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedPureModule.$alias", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
+    // Driver slots carry summaries and checked or verified module state between stages.
+    kind_site!("src/driver.rs::ModularCoreLinkMode.VerifiedFastPath.0", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree, Borrowed),
+    kind_site!("src/driver.rs::PrebuiltCompileError.$alias", FieldTransientCarrierRetentionPreservedCarrierPipelineObservationPipelineTypeObservation),
+    kind_site!("src/driver/incremental_cache.rs::AttemptError.Compile.0", FieldTransientCarrierRetentionPreservedCarrierPipelineObservationPipelineTypeObservation),
+    kind_site!("src/driver/incremental_cache.rs::ModuleSlot.checked_module", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree, Shared),
+    kind_site!("src/driver/incremental_cache.rs::ModuleSlot.summary", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Shared),
+    kind_site!("src/driver/incremental_cache.rs::ModuleSlot.summary_view", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree, Shared),
+    kind_site!("src/driver/incremental_cache.rs::ModuleSlot.syntax_imports", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/driver/incremental_cache.rs::ModuleSlot.syntax_section", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/driver/incremental_cache.rs::ModuleSlot.verified_module", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
+    kind_site!("src/driver/incremental_cache.rs::PrebuiltCompileError.Compile.0", FieldTransientCarrierRetentionPreservedCarrierPipelineObservationPipelineTypeObservation),
+    // Prepared producer Core owns relocated nodes and retains checked site data.
+    kind_site!("src/elaborate.rs::PreparedModuleCore.bindings", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
+    kind_site!("src/elaborate.rs::PreparedModuleCore.generated_type_variables", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
+    kind_site!("src/elaborate.rs::PreparedModuleCore.global_type_parameters", FieldRegistryCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeRegistryTree),
+    kind_site!("src/elaborate.rs::PreparedModuleCore.program", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
+    kind_site!("src/elaborate.rs::PreparedModuleCore.quote_sites", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
+    // Reconstructed evidence retains checked substitutions.
+    kind_site!("src/interface.rs::ContainerEvidenceNode.Implementation.substitution", FieldEvidenceCarrierRetentionPreservedCarrierEvidenceValidationEvidenceTypeEvidenceTree),
+    kind_site!("src/interface.rs::FilledEvidenceSlotParts.$alias", FieldBorrowedEvidenceCarrierRetentionPreservedCarrierEvidenceSelectionEvidenceTypeEvidenceTree),
+    // Container restoration publishes existing registry and export owners.
+    kind_site!("src/resolved.rs::ExportSummaryContainerParts.canonical_representations", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
+    kind_site!("src/resolved.rs::ExportSummaryContainerParts.constructors", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Mixed),
+    kind_site!("src/resolved.rs::ExportSummaryContainerParts.effects", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Mixed),
+    kind_site!("src/resolved.rs::ExportSummaryContainerParts.hidden_constructors", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Mixed),
+    kind_site!("src/resolved.rs::ExportSummaryContainerParts.hidden_interfaces", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Shared),
+    kind_site!("src/resolved.rs::ExportSummaryContainerParts.hidden_nominals", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
+    kind_site!("src/resolved.rs::ExportSummaryContainerParts.implementations", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Mixed),
+    kind_site!("src/resolved.rs::ExportSummaryContainerParts.interfaces", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Shared),
+    kind_site!("src/resolved.rs::ExportSummaryContainerParts.lowerings", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree, Shared),
+    kind_site!("src/resolved.rs::ExportSummaryContainerParts.nominals", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
+    kind_site!("src/resolved.rs::ExportSummaryContainerParts.terms", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Mixed),
+    kind_site!("src/resolved.rs::GlobalParameterVisitor.$alias", FieldRegistryCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeRegistryTree, Borrowed),
+    kind_site!("src/resolved.rs::GlobalTypeParameterRow.$alias", FieldRegistryCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeRegistryTree),
+    kind_site!("src/resolved.rs::ResolvedRegistryContainerParts.abstract_nominal_kinds", FieldBuildRegistryMixed, Owned),
+    kind_site!("src/resolved.rs::ResolvedRegistryContainerParts.constructors", FieldBuildRegistryMixed, Owned),
+    kind_site!("src/resolved.rs::ResolvedRegistryContainerParts.effects", FieldBuildRegistryMixed),
+    kind_site!("src/resolved.rs::ResolvedRegistryContainerParts.lexical_constructors", FieldBuildRegistryMixed, Owned),
+    kind_site!("src/resolved.rs::ResolvedRegistryContainerParts.lexical_nominals", FieldBuildRegistryMixed, Owned),
+    kind_site!("src/resolved.rs::ResolvedRegistryContainerParts.native_symbols", FieldBuildNativeFactsShared),
+    kind_site!("src/resolved.rs::ResolvedRegistryContainerParts.nominal_parameters", FieldBuildRegistryMixed, Owned),
+    kind_site!("src/resolved.rs::ResolvedRegistryContainerParts.nominals", FieldBuildRegistryMixed, Owned),
+    kind_site!("src/resolved.rs::ResolvedRegistryContainerParts.owner_definitions", FieldBuildRegistryMixed, Shared),
+    kind_site!("src/resolved.rs::ResolvedRegistryContainerParts.type_variables", FieldBuildRegistryMixed, Owned),
+    kind_site!("src/resolved.rs::VerifiedRegistryInput.global_type_parameters", FieldRegistryCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeRegistryTree, Borrowed),
+    kind_site!("src/resolved.rs::VerifiedRegistryInput.registry", FieldRegistryCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeRegistryTree, Borrowed),
+    // Directly checked generator seeds retain surface expressions and captured names.
+    kind_site!("src/surface.rs::SurfaceGeneratorSeed.Literal.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     // Qualified metadata adds a guarded image-decoder buffer for actual Core edges.
     kind_site!("src/build/method_evidence_image.rs::MethodEdgeBuffer.0", FieldBuildCoreOwned),
     // Source authority candidates borrow zonked inputs; independent framing below
@@ -687,8 +854,8 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/core/transform.rs::$fn_rebuild_pattern_in_context::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/transform.rs::$fn_rebuild_pattern_in_context::Task.FinishTuple.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/transform.rs::$fn_rebuild_pattern_in_context::Task.FinishConstructor.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/elaborate.rs::$fn_check_newtype_representation_cycles::$block_188_1::Value.Argument.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
-    kind_site!("src/elaborate.rs::$fn_check_newtype_representation_cycles::$block_188_1::Value.Type.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
+    kind_site!("src/elaborate.rs::$fn_check_newtype_representation_cycles::$block_189_1::Value.Argument.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
+    kind_site!("src/elaborate.rs::$fn_check_newtype_representation_cycles::$block_189_1::Value.Type.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
     kind_site!("src/build/image.rs::ArgumentBuffer.0", FieldBuildTypeOwned),
     kind_site!("src/build/image.rs::DecodedRow.value", FieldBuildTypeOwned),
     kind_site!("src/build/image.rs::Decoder.decoded_rows", FieldBuildTypeOwned),
@@ -1355,7 +1522,8 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/driver.rs::ObservationValue._heap", FieldTransientCarrierRetentionPreservedCarrierPipelineObservationPipelineTypeObservation, Shared),
     kind_site!("src/driver.rs::ObservationValue.value", FieldTransientCarrierRetentionPreservedCarrierPipelineObservationPipelineTypeObservation, Shared),
     kind_site!("src/driver.rs::PipelineFailure.Typing.0", FieldTransientCarrierRetentionPreservedCarrierPipelineObservationPipelineTypeObservation),
-    kind_site!("src/driver.rs::PipelineDiagnostic.failure", FieldTransientCarrierRetentionPreservedCarrierPipelineObservationPipelineTypeObservation),
+    kind_site!("src/driver.rs::PipelineDiagnostic.payload", FieldTransientCarrierRetentionPreservedCarrierPipelineObservationPipelineTypeObservation),
+    kind_site!("src/driver.rs::PipelineDiagnosticPayload.failure", FieldTransientCarrierRetentionPreservedCarrierPipelineObservationPipelineTypeObservation),
     kind_site!("src/elaborate.rs::$fn_compare_concrete_types::Task.Pair.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/elaborate.rs::$fn_compare_concrete_types::Task.Pair.1", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/elaborate.rs::$fn_compare_concrete_types::Task.Sequence.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
@@ -7983,6 +8151,12 @@ fn relational_vector_owners_charge_before_allocation() {
 #[test]
 fn private_core_layout_and_family_authentication_is_path_confined() {
     let allowed: &[(&str, &[&str])] = &[
+        ("shared_method_evidence", &["src/core/dialect.rs"]),
+        (
+            "live_impl_methods",
+            &["src/core/dialect/catalog_relocation.rs"],
+        ),
+        ("external_interfaces", &["src/core/validate.rs"]),
         (
             "with_registry_method_evidence_and_rewrite_work",
             &["src/core/dialect.rs", "src/core/transform.rs"],
@@ -8095,6 +8269,7 @@ fn is_allowed_private_core_method_evidence_identifier(path: &str, identifier: &s
                     | "install_completed_method_evidence"
                     | "module_method_evidence_anchors"
                     | "retain_completed_method_evidence"
+                    | "shared_method_evidence"
                     | "project_completed_method_evidence"
                     | "method_evidence_adapter_application_matches"
                     | "method_evidence_adapter_interface_matches"
@@ -8139,6 +8314,7 @@ fn is_allowed_private_core_method_evidence_identifier(path: &str, identifier: &s
                     | "RequirementId"
                     | "implementation"
                     | "implementation_owners"
+                    | "live_impl_methods"
                     | "interface"
                     | "interface_parameters"
             ),
@@ -8152,6 +8328,7 @@ fn is_allowed_private_core_method_evidence_identifier(path: &str, identifier: &s
                     | "implementation_facts"
                     | "interface_headers"
                     | "interface_effect_headers"
+                    | "external_interfaces"
                     | "authenticate_interface_effect_header"
                 // Canonical owner authentication; no runtime selection.
                     | "LexicalEvidenceId"

@@ -22,6 +22,7 @@ fn imported_grouped_repetitions_accept_an_empty_template() {
     let program = compile_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the imported grouped matcher accepts ordered, ragged source identifiers");
     assert_eq!(execute(&program).unwrap().value_display(), "42");
@@ -69,6 +70,7 @@ fn declaration_keyword_metanames_bind_and_expand_in_repetitions() {
     let program = compile_path(RunConfiguration {
         entry: directory.join("main.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("keyword metanames name declaration captures and their template reads");
     assert_eq!(execute(&program).unwrap().value_display(), "42");
@@ -81,6 +83,7 @@ fn declaration_keyword_metanames_bind_and_expand_in_repetitions() {
     let invalid_input = compile_path(RunConfiguration {
         entry: directory.join("main.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("an ident capture cannot consume the interface keyword");
     assert!(invalid_input.is_source_rejection());
@@ -98,6 +101,7 @@ fn declaration_keyword_metanames_bind_and_expand_in_repetitions() {
     let unknown = compile_path(RunConfiguration {
         entry: directory.join("main.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("an unused template cannot read an unbound keyword metaname");
     let Some(PipelineFailure::Syntax(syntax)) = unknown.pipeline_failure() else {
@@ -177,6 +181,7 @@ fn source_definitions_check_repeat_follow_through_nullable_parts() {
         let result = compile_path(RunConfiguration {
             entry: entry.clone(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         });
         if accepted {
             let program = result.unwrap_or_else(|error| panic!("{matcher}: {error:?}"));
@@ -251,6 +256,7 @@ fn live_repeat_lookahead_counts_the_existing_invocation_layer() {
                 let result = compile_path(RunConfiguration {
                     entry: entry.clone(),
                     roots: ModuleRoots::empty(),
+                    cache_dir: None,
                 });
                 if depth == 127 {
                     let program =

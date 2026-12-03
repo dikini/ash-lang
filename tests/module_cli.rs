@@ -19,9 +19,9 @@ static TEMP_IDS: AtomicU64 = AtomicU64::new(0);
 
 const USAGE_DIAGNOSTIC: &[u8] = concat!(
     "Expected: ash [--message-format human|short|json] [--locale NAME] ",
-    "[--root name=path]... <entry-file>, or ash build --output FILE ",
+    "[--cache-dir DIR] [--root name=path]... <entry-file>, or ash build --output FILE ",
     "[--backend evaluator|standalone] ",
-    "[--target TARGET] [--cargo-target-dir PATH] [--native-static PATH]... ",
+    "[--target TARGET] [--cargo-target-dir PATH] [--cache-dir DIR] [--native-static PATH]... ",
     "[--native-shared PATH]... [--native-static-for LIBRARY=PATH]... ",
     "[--native-shared-for LIBRARY=PATH]... [--root name=path]... <entry-file>. ",
     "Options must precede the entry file and may be supplied only once, except roots and native inputs.\n",
@@ -147,6 +147,7 @@ fn cli_renders_the_structured_interface_diagnostic_without_reclassifying_it() {
     let structured = run_path(RunConfiguration {
         entry: entry.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("the interface obligation should remain unsatisfied");
     let PipelineFailure::Typing(TypeError::Interface(diagnostic)) =
@@ -182,6 +183,7 @@ fn method_parameter_cli_diagnostics_preserve_library_structure_exactly() {
     let absent_failure = run_path(RunConfiguration {
         entry: absent_entry.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("an absent method binder list should retain predecessor rejection");
     let PipelineFailure::Typing(TypeError::Interface(absent)) =
@@ -236,6 +238,7 @@ fn method_parameter_cli_diagnostics_preserve_library_structure_exactly() {
     let recursive_failure = run_path(RunConfiguration {
         entry: recursive_entry.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("a method-local recursive self-use must remain monomorphic");
     let PipelineFailure::Typing(TypeError::Source(recursive)) = recursive_failure
@@ -317,6 +320,7 @@ fn cli_renders_a_selected_facade_prerequisite_route_without_reclassifying_it() {
     let structured = run_path(RunConfiguration {
         entry: entry.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect_err("the selected implementation prerequisite should remain unsatisfied");
     let PipelineFailure::Typing(TypeError::Interface(diagnostic)) =
@@ -399,6 +403,7 @@ fn cli_renders_each_structured_kind_reason_without_reclassifying_it() {
         let structured = run_path(RunConfiguration {
             entry: entry.clone(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect_err("the fixture should fail during kind checking");
         let PipelineFailure::Kind(KindFailure::Source(diagnostic)) =
@@ -799,6 +804,7 @@ fn linked_polymorphic_method_product_has_exact_library_and_cli_observations() {
     let observation = run_path(RunConfiguration {
         entry: entry.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the linked polymorphic method product should evaluate through the library");
     assert_eq!(observation.value_display(), "(Box(true), Box(42))");

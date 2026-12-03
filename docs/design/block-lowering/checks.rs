@@ -37,6 +37,7 @@ pub(super) fn compile(entry: &Path) -> CompiledProgram {
     compile_path(RunConfiguration {
         entry: entry.to_path_buf(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("fixture passes the normal file compiler and independent Core validation")
 }
@@ -395,6 +396,7 @@ pub(super) fn compile_handler(entry: &Path) -> (CompiledProgram, Result<FixedSlo
         RunConfiguration {
             entry: entry.to_path_buf(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         },
         |linked| slot = Some(FixedSlot::from_linked(linked)),
     )

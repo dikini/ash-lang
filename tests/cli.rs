@@ -203,6 +203,7 @@ fn false_literal_has_exact_library_and_cli_observations() {
     let observation = run_path(RunConfiguration {
         entry: source.path().to_path_buf(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("false should run end to end");
     assert!(matches!(observation.value(), Value::Boolean(false)));

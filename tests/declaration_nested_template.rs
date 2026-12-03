@@ -58,6 +58,7 @@ fn unused_fixed_i20_nested_template_is_admitted_without_expansion() {
     let program = compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the exact unused I20 nested template is admitted");
     assert_eq!(execute(&program).unwrap().value_display(), "42");

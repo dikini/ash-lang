@@ -58,10 +58,7 @@ pub struct CheckedForeignSymbol {
 }
 impl PartialEq for CheckedForeignSymbol {
     fn eq(&self, other: &Self) -> bool {
-        self.library == other.library
-            && self.symbol_index == other.symbol_index
-            && self.operation == other.operation
-            && Arc::ptr_eq(&self.prepared, &other.prepared)
+        self.same_contract(other)
     }
 }
 impl Eq for CheckedForeignSymbol {}
@@ -95,6 +92,49 @@ impl CheckedForeignSymbol {
     }
     pub(crate) const fn result(&self) -> NativeResult {
         self.result
+    }
+    pub(crate) const fn operation_span(&self) -> Span {
+        self.operation_span
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_container_parts(
+        library: NativeLibraryId,
+        prepared: Arc<PreparedForeignLibrary>,
+        symbol_index: usize,
+        operation: OperationId,
+        parameters: Box<[TypeVariableId]>,
+        source_signature: Type,
+        arguments: Box<[NativeArgument]>,
+        result: NativeResult,
+        operation_span: Span,
+    ) -> Option<Self> {
+        if symbol_index >= prepared.symbols().len() {
+            return None;
+        }
+        Some(Self {
+            library,
+            prepared,
+            symbol_index,
+            operation,
+            parameters,
+            source_signature: IterativeTypeOwner::new(source_signature),
+            arguments,
+            result,
+            operation_span,
+        })
+    }
+    /// Structural contract equality usable across freshly constructed and
+    /// deserialized cached modules (falling back from `Arc::ptr_eq`).
+    pub(crate) fn same_contract(&self, other: &Self) -> bool {
+        self.library == other.library
+            && self.symbol_index == other.symbol_index
+            && self.operation == other.operation
+            && self.parameters == other.parameters
+            && self.arguments == other.arguments
+            && self.result == other.result
+            && *self.source_signature == *other.source_signature
+            && (Arc::ptr_eq(&self.prepared, &other.prepared)
+                || self.prepared.same_contract(&other.prepared))
     }
     pub(crate) fn same_source_provenance(
         &self,

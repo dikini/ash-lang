@@ -103,6 +103,7 @@ fn check_transformed_scoped_program(entry: &str, extra_sources: &[(&str, &str)],
     let mut compiled = compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap();
     let (original, provenance) = compiled.effect_build_input().unwrap();

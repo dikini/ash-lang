@@ -74,6 +74,115 @@ pub(crate) fn source_work_for_sources<'a>(
     Ok((work, bytes))
 }
 
+/// Resident-input work budget floor for per-module checking (`AD-0019`).
+pub const MODULAR_CHECK_FLOOR: usize = 65_536;
+/// Calibrated per-byte coefficient for per-module checking (`S_M + B_imports`).
+/// Matches `AD-0013`'s `SourceChecking` coefficient (`10_000`) while exceeding
+/// the 25% reserve over the 13-fixture corpus peak (`16.993 units/byte`).
+pub const MODULAR_CHECK_PER_BYTE: usize = 10_000;
+/// Resident-input work budget floor for producer Core validation (`AD-0019`).
+pub const MODULAR_CORE_FLOOR: usize = 65_536;
+/// Calibrated per-byte coefficient for producer Core validation (`S_M + B_imports`).
+/// Matches `AD-0013`'s `IndependentCore` coefficient (`25_000`) while exceeding
+/// the 25% reserve over the 13-fixture corpus peak (`55.615 units/byte`).
+pub const MODULAR_CORE_PER_BYTE: usize = 25_000;
+/// Calibrated per-byte coefficient for untrusted container section decoding (`B_section`).
+/// Conservative integer choice above the 25% reserve (`ceil(1.25 * 1.211) = 2`)
+/// measured across the 13-fixture corpus slice (`AD-0019` / `AD-0013`).
+pub const SECTION_DECODE_PER_BYTE: usize = 32;
+/// Resident-input work budget floor for summary-only fast-path linking (`AD-0019`).
+pub const FAST_LINK_FLOOR: usize = 65_536;
+/// Calibrated per-byte coefficient for summary-only fast-path linking (`B_summaries`).
+/// Conservative integer choice above the 25% reserve (`ceil(1.25 * 0.104) = 1`)
+/// measured across the 13-fixture corpus slice (`AD-0019` / `AD-0013`).
+pub const FAST_LINK_PER_BYTE: usize = 64;
+
+fn size_resident_module_work(
+    source_bytes: usize,
+    import_summary_bytes: impl ExactSizeIterator<Item = usize>,
+    floor: usize,
+    per_byte: usize,
+) -> Result<(TypeWorkBudget, usize), ()> {
+    let bootstrap = import_summary_bytes.len().checked_add(2).ok_or(())?;
+    let mut work = TypeWorkBudget::with_limit(bootstrap);
+    work.charge(1)?;
+    let mut total_bytes = source_bytes;
+    for summary_bytes in import_summary_bytes {
+        work.charge(1)?;
+        total_bytes = total_bytes.checked_add(summary_bytes).ok_or(())?;
+    }
+    work.charge(1)?;
+    let scaled = total_bytes.checked_mul(per_byte).ok_or(())?;
+    let total = scaled.max(floor);
+    work.finish_sizing(total)?;
+    Ok((work, total_bytes))
+}
+
+/// Sizes per-module checking work from resident module source UTF-8 bytes `S_M`
+/// plus direct imported verified summary bytes `B_imports`:
+/// `max(FLOOR, k_check * (S_M + B_imports))`, with a paid census, checked
+/// arithmetic, and no refills (`AD-0019`).
+pub(crate) fn modular_checking_work(
+    source_bytes: usize,
+    import_summary_bytes: impl ExactSizeIterator<Item = usize>,
+) -> Result<(TypeWorkBudget, usize), ()> {
+    size_resident_module_work(
+        source_bytes,
+        import_summary_bytes,
+        MODULAR_CHECK_FLOOR,
+        MODULAR_CHECK_PER_BYTE,
+    )
+}
+
+/// Sizes producer-side module Core validation work from resident module source
+/// UTF-8 bytes `S_M` plus direct imported verified summary bytes `B_imports`:
+/// `max(FLOOR, k_core * (S_M + B_imports))`, with a paid census, checked
+/// arithmetic, and no refills (`AD-0019`).
+pub(crate) fn modular_producer_core_work(
+    source_bytes: usize,
+    import_summary_bytes: impl ExactSizeIterator<Item = usize>,
+) -> Result<(TypeWorkBudget, usize), ()> {
+    size_resident_module_work(
+        source_bytes,
+        import_summary_bytes,
+        MODULAR_CORE_FLOOR,
+        MODULAR_CORE_PER_BYTE,
+    )
+}
+
+/// Sizes untrusted container section decoding work strictly linearly in actual
+/// resident encoded section bytes `B_section`: `k_decode * B_section`, with no
+/// floor, checked overflow, and no refills (`AD-0019`).
+pub(crate) fn section_decode_work(section_bytes: usize) -> Result<TypeWorkBudget, ()> {
+    let total = section_bytes
+        .checked_mul(SECTION_DECODE_PER_BYTE)
+        .ok_or(())?;
+    Ok(TypeWorkBudget::with_limit(total))
+}
+
+/// Sizes summary-only fast-path linking work from resident summary bytes across
+/// the linked graph: `max(FLOOR, k_link * B_summaries)`, with a paid census,
+/// checked arithmetic, and no refills (`AD-0019`).
+pub(crate) fn fast_path_link_work(
+    summary_bytes: impl ExactSizeIterator<Item = usize>,
+) -> Result<(TypeWorkBudget, usize), ()> {
+    if summary_bytes.len() == 0 {
+        return Err(());
+    }
+    let bootstrap = summary_bytes.len().checked_add(1).ok_or(())?;
+    let mut work = TypeWorkBudget::with_limit(bootstrap);
+    work.charge(1)?;
+    let mut total_bytes = 0usize;
+    for bytes in summary_bytes {
+        work.charge(1)?;
+        total_bytes = total_bytes.checked_add(bytes).ok_or(())?;
+    }
+    let scaled = total_bytes.checked_mul(FAST_LINK_PER_BYTE).ok_or(())?;
+    let total = scaled.max(FAST_LINK_FLOOR);
+    work.finish_sizing(total)?;
+    Ok((work, total_bytes))
+}
+
 pub(crate) fn resident_phase_work(
     phase: CompilationPhase,
     sources: &[&SourceFile],
@@ -419,5 +528,61 @@ mod tests {
             assert_eq!(work.charge(usize::MAX), Err(()));
             assert_eq!(work.used(), phase.hard_limit());
         }
+    }
+
+    #[test]
+    fn ad0019_resident_input_budgets_pay_census_apply_floor_and_refuse_overflow() {
+        let (mut check_small, bytes_small) = modular_checking_work(1, [2].into_iter()).unwrap();
+        assert_eq!(bytes_small, 3);
+        assert_eq!(
+            (check_small.used(), check_small.limit()),
+            (3, MODULAR_CHECK_FLOOR)
+        );
+        check_small.charge(check_small.remaining()).unwrap();
+        assert!(check_small.charge(1).is_err());
+
+        let (check_scaled, bytes_scaled) =
+            modular_checking_work(100, [50, 50].into_iter()).unwrap();
+        assert_eq!(bytes_scaled, 200);
+        assert_eq!(
+            (check_scaled.used(), check_scaled.limit()),
+            (4, 200 * MODULAR_CHECK_PER_BYTE)
+        );
+        assert!(
+            modular_checking_work(usize::MAX / MODULAR_CHECK_PER_BYTE + 1, std::iter::empty())
+                .is_err()
+        );
+
+        let (core_small, core_bytes) = modular_producer_core_work(1, std::iter::empty()).unwrap();
+        assert_eq!(core_bytes, 1);
+        assert_eq!(
+            (core_small.used(), core_small.limit()),
+            (2, MODULAR_CORE_FLOOR)
+        );
+        let (core_scaled, _) = modular_producer_core_work(10, [10].into_iter()).unwrap();
+        assert_eq!(core_scaled.limit(), 20 * MODULAR_CORE_PER_BYTE);
+        assert!(
+            modular_producer_core_work(usize::MAX / MODULAR_CORE_PER_BYTE + 1, std::iter::empty())
+                .is_err()
+        );
+
+        let mut decode_zero = section_decode_work(0).unwrap();
+        assert_eq!((decode_zero.used(), decode_zero.limit()), (0, 0));
+        assert!(decode_zero.charge(1).is_err());
+        let decode_nonzero = section_decode_work(512).unwrap();
+        assert_eq!(decode_nonzero.limit(), 512 * SECTION_DECODE_PER_BYTE);
+        assert!(section_decode_work(usize::MAX / SECTION_DECODE_PER_BYTE + 1).is_err());
+
+        assert!(fast_path_link_work(std::iter::empty()).is_err());
+        let (link_small, link_bytes) = fast_path_link_work([100, 200].into_iter()).unwrap();
+        assert_eq!(link_bytes, 300);
+        assert_eq!(
+            (link_small.used(), link_small.limit()),
+            (3, FAST_LINK_FLOOR)
+        );
+        let (link_scaled, scaled_bytes) = fast_path_link_work([2_000, 3_000].into_iter()).unwrap();
+        assert_eq!(scaled_bytes, 5_000);
+        assert_eq!(link_scaled.limit(), 5_000 * FAST_LINK_PER_BYTE);
+        assert!(fast_path_link_work([usize::MAX / FAST_LINK_PER_BYTE + 1].into_iter()).is_err());
     }
 }

@@ -138,6 +138,7 @@ fn build_case(
     let compiled = compile_path(RunConfiguration {
         entry: directory.join("entry.ash"),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap();
     let compilation_work = *compiled.compilation_work();
@@ -472,6 +473,7 @@ main () = match M.usize_from_int 16 {
         compile_path(RunConfiguration {
             entry: entry.clone(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap()
     };
@@ -595,6 +597,7 @@ main () = {body}
         let compiled = compile_path(RunConfiguration {
             entry: entry.clone(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .unwrap();
         let core = ash::driver::execute(&compiled).unwrap();
@@ -742,6 +745,7 @@ main () = (F.is_null(make(())), F.is_null(another(())), F.is_null(other(())), 20
     let quoted = compile_path(RunConfiguration {
         entry: quoted_entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .unwrap();
     let mut configuration = BuildConfiguration::new(fixture.0.join("quoted"));

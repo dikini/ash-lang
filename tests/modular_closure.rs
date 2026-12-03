@@ -476,6 +476,7 @@ fn integer_equality_paths_complete_the_pipeline_with_one_observation() {
     let observation = run_path(RunConfiguration {
         entry: witness.entry().to_path_buf(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the public driver should complete the equality module tree");
 

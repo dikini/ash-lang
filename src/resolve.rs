@@ -16596,6 +16596,7 @@ mod tests {
             entry: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/generators/main.ash"),
             roots: crate::module::ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("the original checked generator graph compiles");
         CHECKED_CAPTURE_OBSERVER.with(|observer| observer.set(None));

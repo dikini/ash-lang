@@ -47,6 +47,7 @@ impl Fixture {
         run_path(RunConfiguration {
             entry: self.0.clone(),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         })
         .expect("public resource fixture should run")
     }

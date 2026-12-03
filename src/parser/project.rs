@@ -2304,7 +2304,17 @@ fn project_template_generators(
         };
         let seed = only_child_of_kind(binding, NodeKind::TemplateGeneratorSeed)?;
         let seed_node = expression_child(seed)?;
-        let seed = project_expression(source, seed_node, tokens)?;
+        let expression = project_expression(source, seed_node, tokens)?;
+        let seed = match expression.kind {
+            SurfaceExprKind::TemplateSplice(name) => {
+                crate::surface::SurfaceGeneratorSeed::Capture(name, expression.span)
+            }
+            SurfaceExprKind::Integer(_)
+            | SurfaceExprKind::FloatLiteral(_)
+            | SurfaceExprKind::Boolean(_)
+            | SurfaceExprKind::Unit => crate::surface::SurfaceGeneratorSeed::Literal(expression),
+            _ => crate::surface::SurfaceGeneratorSeed::Packet(expression.span),
+        };
         let empty_originals = std::collections::HashMap::new();
         let originals = tokens.originals.unwrap_or(&empty_originals);
         let (seed_contents, _) = capture_contents_and_type(source, seed_node, tokens, originals)?;
@@ -13539,7 +13549,7 @@ mod tests {
         assert_eq!(outer.name.text, "outer");
         assert_eq!(outer.step.member().text, "next_number");
         assert!(
-            matches!(&outer.seed.kind, SurfaceExprKind::TemplateSplice(name) if name.text == "start")
+            matches!(&outer.seed, crate::surface::SurfaceGeneratorSeed::Capture(name, _) if name.text == "start")
         );
         let repeat = declaration
             .template_contents
@@ -13559,7 +13569,13 @@ mod tests {
         };
         assert_eq!(inner.name.text, "inner");
         assert_eq!(inner.step.member().text, "next_number");
-        assert!(matches!(&inner.seed.kind, SurfaceExprKind::Integer(_)));
+        assert!(matches!(
+            &inner.seed,
+            crate::surface::SurfaceGeneratorSeed::Literal(crate::surface::SurfaceExpr {
+                kind: SurfaceExprKind::Integer(_),
+                ..
+            })
+        ));
         assert_eq!(outer.span.source(), source.id());
         assert_eq!(inner.span.source(), source.id());
     }
@@ -14344,6 +14360,7 @@ mod tests {
         let result = compile_path(RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         });
         G1_CAPTURE_OBSERVER.set(None);
         let program = result.expect("the imported source graph compiles through empty staging");
@@ -14416,6 +14433,7 @@ mod tests {
         let result = compile_path(RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         });
         G1_CAPTURE_OBSERVER.set(None);
         let program = result.expect("the imported mixed graph compiles");
@@ -15208,6 +15226,7 @@ mod tests {
             entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("docs/design/macros/fixtures/captures/main.ash"),
             roots: ModuleRoots::empty(),
+            cache_dir: None,
         });
         G1_CAPTURE_OBSERVER.set(None);
         let program = program.expect("the fixed caller declaration reaches the module collector");

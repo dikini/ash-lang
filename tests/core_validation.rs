@@ -3991,6 +3991,7 @@ fn linked_higher_kinded_core_revalidates_after_both_transforms() {
     let observation = run_path(RunConfiguration {
         entry: entry.clone(),
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the static linked product should run through the public library path");
     let Value::SmallInteger(value) = observation.value() else {
@@ -4368,6 +4369,7 @@ fn linked_relational_program_crosses_facade_diamond_transforms_and_runtime() {
     let observation = run_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
+        cache_dir: None,
     })
     .expect("the public driver path should run the body-free relational entry");
     assert_eq!(observation.ty(), &Type::Int);
