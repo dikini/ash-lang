@@ -17,11 +17,14 @@ integration; it does not make the change current.
 
 Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
-## Proposed changes
+## Accepted for implementation
 
 - [CP-0044: Algebraic index checking](CP-0044-algebraic-index-checking.md)
-  proposes ordered traces, dimensions, and bounded index inference for
+  covers ordered traces, dimensions, and bounded index inference for
   ordinary types and source-hole review.
+
+## Proposed changes
+
 - [CP-0032: Effects and Resources through Typed Interfaces](CP-0032-row-indexed-handler-contexts.md)
   preserves the integrated transition and the wider design proposals.
   [TASK-0065](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21)

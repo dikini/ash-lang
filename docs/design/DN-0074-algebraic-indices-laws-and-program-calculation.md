@@ -199,11 +199,11 @@ in a dependency, and observes the selected Core through an importing program.
 Reuse that path for the later deliveries, including review of the emitted body
 and replay of an alternative that changes the compiled result.
 
-[CP-0044](../proposals/CP-0044-algebraic-index-checking.md) proposes adding
-dimensions and traces to the checks the hole already receives. Deliver named
-laws with their evidence across an opaque module boundary, then use that
-evidence in candidate search and checked rewrites. The checks below guide
-those deliveries and comparisons of specific approaches.
+[CP-0044](../proposals/CP-0044-algebraic-index-checking.md) defines the
+accepted implementation scope for dimensions and traces in hole checking.
+Later deliveries bring named laws and their evidence across an opaque module
+boundary, then use that evidence in candidate search and checked rewrites.
+The checks below guide those deliveries and comparisons of specific approaches.
 
 1. **Index checking.** Compare explicit indices, normalization and bounded
    unification on unit cancellation, incompatible dimensions, trace order and

@@ -1,7 +1,7 @@
 # CP-0044: Algebraic index checking
 
 - ID: `CP-0044`
-- Status: proposed
+- Status: accepted
 - Related: [DN-0074][design], [AD-0019][verified-modules]
 
 ## Current behavior
