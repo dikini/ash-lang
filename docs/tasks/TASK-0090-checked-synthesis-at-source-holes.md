@@ -51,5 +51,8 @@ same selected Core on the supported executable path and check ordinary
 compiler regressions.
 
 A standalone build replaying the reviewed `right + 1` candidate returned
-`30 : Int` while the source still contained `?body`. The complete workspace
-verification receipt and retained integration evidence are pending.
+`30 : Int` while the source still contained `?body`. A fresh
+`cargo xtask verify` gate for `959d777a` passed all seven stages with
+3,749 tests passed and 81 ignored. Run `1796403035787562168-194` used
+workspace-disk scratch space after the initial native test exhausted
+temporary space. Retained integration evidence is pending.

@@ -19,6 +19,9 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
 ## Proposed changes
 
+- [CP-0044: Algebraic index checking](CP-0044-algebraic-index-checking.md)
+  proposes ordered traces, dimensions, and bounded index inference for
+  ordinary types and source-hole review.
 - [CP-0043: Checked Synthesis at Source Holes](CP-0043-checked-synthesis-at-source-holes.md)
   proposes the first delivery from
   [DN-0074](../design/DN-0074-algebraic-indices-laws-and-program-calculation.md).

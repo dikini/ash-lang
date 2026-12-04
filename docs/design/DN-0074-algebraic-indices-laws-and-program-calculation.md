@@ -5,7 +5,8 @@
 - Related: [DN-0059](DN-0059-compositional-contracts-and-evidence.md),
   [DN-0073](DN-0073-refinement-types-and-local-entailment.md),
   [DN-0075](DN-0075-resource-guarantees-from-use-cases.md),
-  [CP-0043](../proposals/CP-0043-checked-synthesis-at-source-holes.md)
+  [CP-0043](../proposals/CP-0043-checked-synthesis-at-source-holes.md),
+  [CP-0044](../proposals/CP-0044-algebraic-index-checking.md)
 
 This note sets the product direction. [CP-0043][first-delivery] proposes the
 first delivery through ordinary source compilation, Core validation and
@@ -213,10 +214,11 @@ publishes verified Core and observes the chosen body through an importing
 program. Use the same path to check that review exposes the body that was
 emitted and that an explicit alternative changes the compiled result.
 
-Add dimensions and traces to the checks the hole already receives. Deliver
-named laws with their evidence across an opaque module boundary, then use
-that evidence in candidate search and checked rewrites. The checks below
-guide those deliveries and comparisons of specific approaches.
+[CP-0044](../proposals/CP-0044-algebraic-index-checking.md) proposes adding
+dimensions and traces to the checks the hole already receives. Deliver named
+laws with their evidence across an opaque module boundary, then use that
+evidence in candidate search and checked rewrites. The checks below guide
+those deliveries and comparisons of specific approaches.
 
 1. **Index checking.** Compare explicit indices, normalization and bounded
    unification on unit cancellation, incompatible dimensions, trace order and
