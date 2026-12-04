@@ -1,7 +1,7 @@
 # TASK-0087: Default cache rollout
 
 - ID: `TASK-0087`
-- Status: implemented and verified locally, integration pending
+- Status: complete on `main`
 - Related: [AD-0019](../decisions/AD-0019-verified-core-modules-and-incremental-cache.md),
   [TASK-0078](TASK-0078-verified-core-modules-and-incremental-cache.md#acceptance-evidence),
   [TASK-0079](TASK-0079-incremental-standalone-native-modules.md#local-evidence)
@@ -53,6 +53,9 @@ The 90-fixture differential matrix passed with explicit `--no-cache`, a fresh
 default cache, and the same default cache warm. Core and standalone matched
 the expected observations or rejections in all three modes. All 62 successful
 standalone builds reused their warm runtime archive without staging runtime C.
+
+See the [main integration record](README.md#retained-delivery-evidence) for
+the retained commits and verification, including the calibration fix.
 
 ## Verification
 

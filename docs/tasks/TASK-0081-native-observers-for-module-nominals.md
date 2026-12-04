@@ -1,7 +1,7 @@
 # TASK-0081: Native observers for module nominals
 
 - ID: `TASK-0081`
-- Status: implemented and verified locally, integration pending
+- Status: complete on `main`
 - Related: [AD-0020](../decisions/AD-0020-incremental-standalone-native-modules.md#follow-on-abi-boundaries-and-explicit-exclusions),
   [DN-0079](../design/DN-0079-compiled-native-modules.md#planned-abi-extensions-beyond-the-first-scalar-profile),
   [TASK-0079](TASK-0079-incremental-standalone-native-modules.md)
@@ -39,7 +39,8 @@ without caller code generation, and cleanup after forced render-control
 failure. A separate caller also matches a tagged recursive value and its child
 across the object boundary. [TASK-0080](TASK-0080-cross-module-native-closures.md#local-verification)
 records the shared workspace gate, independent review, and warm parity results.
-Integration and retained acceptance are pending.
+See the [main integration record](README.md#retained-delivery-evidence) for
+the retained commit and combined verification.
 
 ## Verification
 

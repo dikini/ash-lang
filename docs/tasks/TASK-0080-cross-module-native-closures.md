@@ -1,7 +1,7 @@
 # TASK-0080: Cross-module native closures
 
 - ID: `TASK-0080`
-- Status: implemented and verified locally, integration pending
+- Status: complete on `main`
 - Related: [AD-0020](../decisions/AD-0020-incremental-standalone-native-modules.md#follow-on-abi-boundaries-and-explicit-exclusions),
   [DN-0079](../design/DN-0079-compiled-native-modules.md#planned-abi-extensions-beyond-the-first-scalar-profile),
   [TASK-0079](TASK-0079-incremental-standalone-native-modules.md)
@@ -32,8 +32,9 @@ environments still allocate and release through the enclosing invocation.
 The standalone integration fixture passes closures between separate provider
 and caller objects. It compares with Core, crosses 600 non-tail frames,
 checks caller reuse after a body edit, corrupts the recorded ABI revision, and
-forces a runtime work failure through the captured callback. Integration and
-retained acceptance are pending.
+forces a runtime work failure through the captured callback. See the
+[main integration record](README.md#retained-delivery-evidence) for the
+retained commit and combined verification.
 
 ## Local verification
 

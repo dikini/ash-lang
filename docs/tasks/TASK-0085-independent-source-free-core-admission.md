@@ -1,7 +1,7 @@
 # TASK-0085: Independent source-free Core admission
 
 - ID: `TASK-0085`
-- Status: implemented and verified locally, integration pending
+- Status: complete on `main`
 - Related: [AD-0019](../decisions/AD-0019-verified-core-modules-and-incremental-cache.md),
   [DN-0078](../design/DN-0078-verified-core-modules.md),
   [TASK-0078](TASK-0078-verified-core-modules-and-incremental-cache.md),
@@ -87,4 +87,6 @@ coordinate-only related label in human output. Independent review confirmed
 the fixes to binder relocation, provenance, dependency ordering, and syntax
 fingerprint checks. The term-only export projection transfers the accepted
 fields to a new summary and uses the existing iterative cleanup for the
-discarded dependency type data. Retained integration remains pending.
+discarded dependency type data. See the
+[main integration record](README.md#retained-delivery-evidence) for the
+retained commit and combined verification.

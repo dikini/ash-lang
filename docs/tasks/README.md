@@ -16,12 +16,6 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ### Incremental Core and native module follow-ups
 
-The reserved native ABI extensions build on the completed scalar profile.
-Their tasks specify the provider/consumer checks:
-
-- [TASK-0080: Cross-module native closures](TASK-0080-cross-module-native-closures.md)
-- [TASK-0081: Native observers for module nominals](TASK-0081-native-observers-for-module-nominals.md)
-
 [TASK-0082: Invocation-owned native module globals](TASK-0082-invocation-owned-native-module-globals.md)
 is deferred until a concrete library shows a need for implicit initialization.
 
@@ -40,16 +34,21 @@ and the remaining requirements for compiled members.
 uses that boundary in the proposed workspace and installed standard-library
 workflow. Both records identify the decisions needed for product delivery.
 
-[TASK-0085: Independent source-free Core admission](TASK-0085-independent-source-free-core-admission.md)
-adds explicit export and matching-toolchain admission for a bounded runtime
-profile. The library designs use that admission boundary for companion Core.
-
-[TASK-0087: Default cache rollout](TASK-0087-default-cache-rollout.md) depends on
-the recorded parity and corruption-recovery evidence. CLI cache selection is
-implemented and verified locally.
-
 ## Retained delivery evidence
 
+The four incremental-build follow-ups below are complete on `main`. The
+combined tree at [20b3631f](https://github.com/dikini/ash-lang/commit/20b3631fb8d1b907ccf7fa41f121663a211a58cf)
+passed all seven stages of `cargo xtask verify` with 3,729 passing tests.
+`python3 tools/verify_warm_native.py` passed 33 standalone tests and 12 native
+tests, with 116 warm links and zero warm runtime C compilations.
+
+- [TASK-0080: Cross-module native closures](TASK-0080-cross-module-native-closures.md)
+  and [TASK-0081: Native observers for module nominals](TASK-0081-native-observers-for-module-nominals.md)
+  landed in `333f9cb4`.
+- [TASK-0085: Independent source-free Core admission](TASK-0085-independent-source-free-core-admission.md)
+  and [TASK-0087: Default cache rollout](TASK-0087-default-cache-rollout.md)
+  landed in `13652281`. Commit `20b3631f` preserves source calibration when no
+  cache directory is explicitly selected.
 - [TASK-0088: Reconcile the incremental build trajectory](TASK-0088-reconcile-incremental-build-trajectory.md)
   records shipped incremental build support and the outstanding packaging work.
 - [TASK-0078: Verified Core modules and incremental cache](TASK-0078-verified-core-modules-and-incremental-cache.md#acceptance-evidence)
