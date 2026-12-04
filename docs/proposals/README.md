@@ -22,11 +22,6 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 - [CP-0044: Algebraic index checking](CP-0044-algebraic-index-checking.md)
   proposes ordered traces, dimensions, and bounded index inference for
   ordinary types and source-hole review.
-- [CP-0043: Checked Synthesis at Source Holes](CP-0043-checked-synthesis-at-source-holes.md)
-  proposes the first delivery from
-  [DN-0074](../design/DN-0074-algebraic-indices-laws-and-program-calculation.md).
-  It covers automatic filling during Core lowering, candidate review and
-  explicit choice through the normal compilation path.
 - [CP-0032: Effects and Resources through Typed Interfaces](CP-0032-row-indexed-handler-contexts.md)
   preserves the integrated transition and the wider design proposals.
   [TASK-0065](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21)
@@ -37,6 +32,10 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 ## Retained changes
 
 The [specification](../../spec/README.md) records current Ash.
+[Named source holes](../../spec/static-semantics.md#named-source-holes)
+were implemented under CP-0043 in `959d777a`. See
+[TASK-0090's retained evidence](../tasks/README.md#retained-delivery-evidence).
+
 [CP-0041 (history)](https://github.com/dikini/ash-lang/blob/8760aa25d000a6b234b71e3aed865e5cde128cab/docs/proposals/CP-0041-interface-level-prerequisites.md)
 was implemented on `main` at `8760aa25`. See [DN-0069](../design/DN-0069-interface-level-prerequisites.md)
 for the implemented scope and verification links.

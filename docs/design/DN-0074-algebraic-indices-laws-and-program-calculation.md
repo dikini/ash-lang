@@ -5,15 +5,13 @@
 - Related: [DN-0059](DN-0059-compositional-contracts-and-evidence.md),
   [DN-0073](DN-0073-refinement-types-and-local-entailment.md),
   [DN-0075](DN-0075-resource-guarantees-from-use-cases.md),
-  [CP-0043](../proposals/CP-0043-checked-synthesis-at-source-holes.md),
   [CP-0044](../proposals/CP-0044-algebraic-index-checking.md)
 
-This note sets the product direction. [CP-0043][first-delivery] proposes the
-first delivery through ordinary source compilation, Core validation and
-execution. It uses existing Ash types and evidence to deliver named holes,
-automatic filling and candidate review. Algebraic indices, checked laws and
-their use in calculation and optimization extend that path in later
-deliveries. The syntax sketches below include those later forms.
+Ash admits [named source holes][source-holes], automatic filling during Core
+lowering, and [candidate review][source-review]. CP-0043 delivered that path
+using existing types and evidence. This note explores extensions for algebraic
+indices, checked laws, program calculation, and optimization. The syntax
+sketches include those later forms.
 
 ## Question
 
@@ -154,39 +152,27 @@ can test the same distinction in their respective models.
 ### Hole synthesis during Core lowering
 
 Named holes let humans and language models generate and choose code.
-[CP-0043][first-delivery] defines the proposed first source positions and
-completion boundary. Source checking records each hole's lexical scope,
-expected type and effect bound, applicable facts and outstanding constraints.
-Include resource permissions when they are established. Obligations that
-depend on the missing term stay open until a candidate supplies it. With
-trace indices in a later delivery, a hole can carry this expected contract.
+[The static semantics][source-holes] specifies admitted positions and the
+closed expected computation type. With trace indices in a later delivery,
+a hole can carry this expected contract.
 
 ```text
 read_and_close : Handle -> Logged<Bytes, [Read, Close]>
 read_and_close handle = ?body
 ```
 
-The source retains `?body`. By default, Core lowering requests candidates
-from an external generator and checks them in the stored source context. A
-human or language model can also supply a candidate through the same checking
-boundary. Lowering substitutes the selected implementation at the hole and
-emits the synthesized code as ordinary Core. The completed module crosses the
-applicable [Core validation boundary][core-validation] before publication. An
-opt-out such as `--no-synthesis` disables automatic filling. An unresolved hole
-then produces a diagnostic during lowering. Exhausting the search budget
-without an accepted candidate also leaves the hole unresolved.
+Source retains `?body`. The driver tries in-scope bindings and literals by
+default. Humans and language models can supply candidates for the same
+checking path. Lowering emits the selected implementation as ordinary Core
+and publishes the module after [independent validation][core-validation].
+[Review][source-review] reports the emitted Core, checked alternatives and
+diagnostics, and callers can replay a recorded choice. `--no-synthesis`
+causes the unresolved-hole diagnostic.
 
-The build exposes the emitted Core at the original hole's location and the
-candidate's source snippet when one was supplied. Review can show multiple
-checked snippets and their assumptions. Give candidate providers and review
-tools structured checking results, including the obligation that caused a
-rejection. A recorded choice can direct a later lowering run after rechecking
-it against the current context. If it fails, report the failure for review.
-In the absence of a choice, use the first candidate that checks in the
-generator's ordered response and record it. Report candidates found within
-the search budget. Group them only when a checked law establishes equivalence
-for the hole's goal, premises and observations. A read of 64 bytes and a read
-of 4 KiB can meet the same type and trace contract and return different bytes.
+A later law-aware provider would record the premises used to check a snippet
+and group candidates only when checked evidence establishes equivalence for
+the hole's goal and observations. A read of 64 bytes and a read of 4 KiB can
+meet the same type and trace contract and return different bytes.
 
 A bounded searcher can expand a typing rule into subgoals and carry them in
 an explicit goal stack. Dimensions can prune a candidate for acceleration.
@@ -208,11 +194,10 @@ runtime cost separately from the proof that the rewrite is valid.
 
 ## Delivery and verification
 
-Begin with [CP-0043][first-delivery]. Its production acceptance path starts at
-an ordinary source entry, fills a hole in a dependency during lowering,
-publishes verified Core and observes the chosen body through an importing
-program. Use the same path to check that review exposes the body that was
-emitted and that an explicit alternative changes the compiled result.
+The CP-0043 acceptance path starts at an ordinary source entry, fills a hole
+in a dependency, and observes the selected Core through an importing program.
+Reuse that path for the later deliveries, including review of the emitted body
+and replay of an alternative that changes the compiled result.
 
 [CP-0044](../proposals/CP-0044-algebraic-index-checking.md) proposes adding
 dimensions and traces to the checks the hole already receives. Deliver named
@@ -264,7 +249,8 @@ they enter a delivery.
 [kinds]: ../../spec/static-semantics.md#kinds-monotypes-and-schemes
 [interfaces]: ../../spec/static-semantics.md#interfaces-and-constrained-schemes
 [rows]: ../../spec/static-semantics.md#computation-types-and-effect-rows
-[first-delivery]: ../proposals/CP-0043-checked-synthesis-at-source-holes.md
+[source-holes]: ../../spec/static-semantics.md#named-source-holes
+[source-review]: ../tools/ash.md#source-hole-synthesis
 [core-validation]: ../../spec/elaboration.md#validation-boundary
 [contracts]: DN-0059-compositional-contracts-and-evidence.md#propositions-laws-and-their-justification
 [refinements]: DN-0073-refinement-types-and-local-entailment.md

@@ -14,8 +14,7 @@ The type-argument grammar admits ordinary types and effect rows.
 [Static semantics][kinds]
 
 The source-hole delivery in CP-0043 supplies the lowering and review
-boundary this proposal uses. That delivery must land first.
-[Named source holes][holes]
+boundary this proposal uses. [Named source holes][holes]
 
 ## Proposed behavior
 
