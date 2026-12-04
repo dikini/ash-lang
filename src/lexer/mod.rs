@@ -451,7 +451,9 @@ pub(crate) fn lex_with_budget(
             }
             b'!' => single(&mut offset, TokenKind::Bang),
             b';' => single(&mut offset, TokenKind::Semicolon),
-            b'?' if in_syntax_matcher => single(&mut offset, TokenKind::Question),
+            b'?' if in_syntax_matcher || matches!(bytes.get(offset + 1), Some(b'a'..=b'z')) => {
+                single(&mut offset, TokenKind::Question)
+            }
             b'=' if bytes.get(offset + 1) == Some(&b'=') => {
                 offset += 2;
                 TokenKind::EqualEqual

@@ -601,6 +601,83 @@ impl ResolvedModule {
         &self.definitions
     }
 
+    #[inline(never)]
+    pub(crate) fn take_synthesis_holes(&mut self) -> Vec<ModuleHole> {
+        let mut holes = Vec::new();
+        if self.defining_sources.iter().any(|(module, source)| {
+            *module == self.module && !source.text().as_bytes().contains(&b'?')
+        }) {
+            return holes;
+        }
+        visit_module_expressions(&mut self.definitions, &mut [], false, |expression| {
+            let ResolvedExprKind::Hole(_) = &expression.kind else {
+                return true;
+            };
+            let ResolvedExprKind::Hole(mut hole) =
+                std::mem::replace(&mut expression.kind, ResolvedExprKind::Unit)
+            else {
+                unreachable!("the expression is a hole")
+            };
+            hole.discard_ill_kinded_candidates();
+            holes.push(ModuleHole {
+                span: expression.span,
+                hole: *hole,
+            });
+            false
+        });
+        holes.sort_by_key(|hole| hole.span.range().start());
+        holes
+    }
+
+    pub(crate) fn install_hole_candidates(
+        &mut self,
+        holes: &[ModuleHole],
+        choices: &[Option<usize>],
+        written_prerequisites: &[usize],
+    ) {
+        self.restore_written_prerequisites(written_prerequisites);
+        let mut replacements: HashMap<_, _> = holes
+            .iter()
+            .zip(choices)
+            .map(|(site, choice)| {
+                (
+                    site.span,
+                    choice.map(|index| &site.hole.candidates[index].expression),
+                )
+            })
+            .collect();
+        visit_module_expressions(
+            &mut self.definitions,
+            &mut self.implementations,
+            true,
+            |expression| {
+                let Some(replacement) = replacements.remove(&expression.span) else {
+                    return true;
+                };
+                let replacement = replacement.cloned().unwrap_or(ResolvedExpr {
+                    kind: ResolvedExprKind::Unit,
+                    span: expression.span,
+                    diagnostic: None,
+                });
+                discard_resolved_expression_iteratively(std::mem::replace(expression, replacement));
+                false
+            },
+        );
+        debug_assert!(replacements.is_empty());
+    }
+
+    fn restore_written_prerequisites(&mut self, lengths: &[usize]) {
+        for (implementation, &length) in self.implementations.iter_mut().zip(lengths) {
+            if implementation.prerequisites.len() > length {
+                let mut written = std::mem::take(&mut implementation.prerequisites).into_vec();
+                for implied in written.drain(length..) {
+                    discard_resolved_requirement(implied);
+                }
+                implementation.prerequisites = written.into_boxed_slice();
+            }
+        }
+    }
+
     fn take_interfaces(&mut self) -> Box<[ResolvedInterfaceDeclaration]> {
         std::mem::take(&mut self.interfaces)
     }
@@ -1114,6 +1191,7 @@ pub struct CheckedModule {
     implementation_facts: Box<[CheckedImplementationFact]>,
     exports: ExportSummary,
     typed_fragment: Option<crate::elaborate::CheckedTypedModule>,
+    pub(crate) synthesis: Vec<crate::driver::synthesis::HoleReport>,
 
     span: Span,
 }
@@ -1329,11 +1407,12 @@ impl CheckedModule {
             implementation_facts: Box::default(),
             exports,
             typed_fragment: None,
+            synthesis: Vec::new(),
             span,
         })
     }
 
-    pub(crate) fn new(mut resolved: ResolvedModule, parts: CheckedModuleParts) -> Self {
+    pub(crate) fn new(resolved: &mut ResolvedModule, parts: CheckedModuleParts) -> Self {
         assert!(
             resolved.definitions.is_empty() && resolved.implementations.is_empty(),
             "checked module construction requires checker-owned body wrappers"
@@ -1356,6 +1435,7 @@ impl CheckedModule {
             implementation_facts: parts.implementation_facts,
             exports: parts.exports,
             typed_fragment: parts.typed_fragment,
+            synthesis: Vec::new(),
 
             span: resolved.span,
         }
@@ -20551,6 +20631,7 @@ pub(crate) fn lexical_method_capture_occurrences<'a>(
         budget.charge(1)?;
         pending.try_reserve(2).map_err(|_| ())?;
         match &expression.kind {
+            ResolvedExprKind::Hole(_) => {}
             ResolvedExprKind::Occurrence(occurrence) => {
                 if let ResolvedTermName::Global(_) = occurrence.term {
                     captures.try_reserve(1).map_err(|_| ())?;
@@ -20653,6 +20734,8 @@ pub struct ResolvedExpr {
 /// The closed resolved expression family.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResolvedExprKind {
+    /// A named checked-lowering obligation with candidates resolved at its source occurrence.
+    Hole(Box<ResolvedHole>),
     /// A decoded UTF-8 string literal.
     String(String),
     /// An arbitrary-precision integer literal.
@@ -20683,6 +20766,161 @@ pub enum ResolvedExprKind {
     Function(ResolvedFunctionExpr),
     /// A structured match.
     Match(ResolvedMatchExpr),
+}
+
+/// A source hole whose proposed expressions have been resolved in its lexical scope.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedHole {
+    pub(crate) label: String,
+    pub(crate) candidates: Vec<ResolvedHoleCandidate>,
+    pub(crate) selected: Option<usize>,
+    pub(crate) selection_failed: bool,
+    pub(crate) bindings: Vec<(String, ResolvedTermName)>,
+    pub(crate) automatic: bool,
+    pub(crate) rejected: Vec<crate::driver::synthesis::CandidateReport>,
+    pub(crate) disabled: bool,
+    pub(crate) review: Option<crate::driver::synthesis::ReviewSink>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedHoleCandidate {
+    pub(crate) text: String,
+    pub(crate) expression: ResolvedExpr,
+    pub(crate) kind_error: std::sync::OnceLock<String>,
+}
+
+impl ResolvedHole {
+    fn discard_ill_kinded_candidates(&mut self) {
+        let selected = self.selected.take();
+        let mut remaining = Vec::new();
+        for (index, candidate) in std::mem::take(&mut self.candidates).into_iter().enumerate() {
+            if let Some(error) = candidate.kind_error.into_inner() {
+                self.rejected
+                    .push(crate::driver::synthesis::CandidateReport {
+                        expression: candidate.text,
+                        status: crate::driver::synthesis::CandidateStatus::Rejected,
+                        diagnostic: Some(error),
+                    });
+                discard_resolved_expression_iteratively(candidate.expression);
+            } else {
+                if selected == Some(index) {
+                    self.selected = Some(remaining.len());
+                }
+                remaining.push(ResolvedHoleCandidate {
+                    kind_error: Default::default(),
+                    ..candidate
+                });
+            }
+        }
+        self.selection_failed |= selected.is_some() && self.selected.is_none();
+        self.candidates = remaining;
+    }
+}
+
+pub(crate) struct ModuleHole {
+    pub(crate) span: Span,
+    pub(crate) hole: ResolvedHole,
+}
+
+fn visit_module_expressions(
+    definitions: &mut [ResolvedDefinition],
+    implementations: &mut [ResolvedImplementation],
+    reset_lexical: bool,
+    mut descend: impl FnMut(&mut ResolvedExpr) -> bool,
+) {
+    fn push_block<'a>(
+        block: &'a mut ResolvedBlock,
+        pending: &mut Vec<&'a mut ResolvedExpr>,
+        reset_lexical: bool,
+    ) {
+        pending.push(&mut block.result);
+        for declaration in &mut block.declarations {
+            match declaration {
+                ResolvedLocalDeclaration::Binding(binding) => {
+                    pending.push(&mut binding.initializer)
+                }
+                ResolvedLocalDeclaration::Recursive(group) => {
+                    pending.extend(
+                        group
+                            .members
+                            .iter_mut()
+                            .map(|member| &mut member.initializer),
+                    );
+                }
+                ResolvedLocalDeclaration::Evidence(evidence) => {
+                    // Lexical facts are populated while checking a body, before
+                    // the hole can suspend the trial. Each trial owns new slots.
+                    if reset_lexical && evidence.checked.get().is_some() {
+                        evidence.checked = Default::default();
+                    }
+                    for group in &mut evidence.method_groups {
+                        pending.extend(
+                            group
+                                .equations
+                                .iter_mut()
+                                .map(|equation| &mut equation.body),
+                        );
+                    }
+                }
+                ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {}
+            }
+        }
+    }
+
+    let mut pending = Vec::new();
+    for definition in definitions {
+        match &mut definition.kind {
+            ResolvedDefinitionKind::Equational(global) => {
+                pending.extend(
+                    global
+                        .equations
+                        .iter_mut()
+                        .map(|equation| &mut equation.body),
+                );
+            }
+            ResolvedDefinitionKind::InlineOperational(global) => {
+                push_block(&mut global.body, &mut pending, reset_lexical)
+            }
+            _ => {}
+        }
+    }
+    for implementation in implementations {
+        for group in &mut implementation.method_groups {
+            pending.extend(
+                group
+                    .equations
+                    .iter_mut()
+                    .map(|equation| &mut equation.body),
+            );
+        }
+    }
+    while let Some(expression) = pending.pop() {
+        if !descend(expression) {
+            continue;
+        }
+        match &mut expression.kind {
+            ResolvedExprKind::Tuple(elements) => pending.extend(elements),
+            ResolvedExprKind::Apply(application) => {
+                pending.push(&mut application.function);
+                pending.push(&mut application.argument);
+            }
+            ResolvedExprKind::Add(binary)
+            | ResolvedExprKind::Multiply(binary)
+            | ResolvedExprKind::Equal(binary) => {
+                pending.push(&mut binary.left);
+                pending.push(&mut binary.right);
+            }
+            ResolvedExprKind::Block(block) => push_block(block, &mut pending, reset_lexical),
+            ResolvedExprKind::Function(function) => {
+                push_block(&mut function.body, &mut pending, reset_lexical)
+            }
+            ResolvedExprKind::Match(matched) => {
+                pending.push(&mut matched.scrutinee);
+                pending.extend(matched.arms.iter_mut().map(|arm| &mut arm.body));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// One resolved exact effect instance occurrence.
@@ -21078,6 +21316,13 @@ fn discard_resolved_body_work(
 ) {
     while let Some(expression) = expressions.pop() {
         match expression.kind {
+            ResolvedExprKind::Hole(hole) => {
+                expressions.extend(
+                    hole.candidates
+                        .into_iter()
+                        .map(|candidate| candidate.expression),
+                );
+            }
             ResolvedExprKind::String(_)
             | ResolvedExprKind::Integer(_)
             | ResolvedExprKind::FloatLiteral(_)
@@ -22241,6 +22486,7 @@ mod tests {
             implementation_facts: Box::new([]),
             exports: summary,
             typed_fragment: None,
+            synthesis: Vec::new(),
             span,
         };
         let checked = [checked];
@@ -25492,6 +25738,7 @@ mod tests {
             implementation_facts: Box::new([]),
             exports: ExportSummary::empty(module),
             typed_fragment: None,
+            synthesis: Vec::new(),
             span,
         }]
     }
@@ -25816,6 +26063,7 @@ mod tests {
             implementation_facts: vec![implementation].into_boxed_slice(),
             exports: ExportSummary::empty(module),
             typed_fragment: None,
+            synthesis: Vec::new(),
             span,
         }]
     }
@@ -26075,6 +26323,7 @@ mod tests {
             implementation_facts: Box::new([]),
             exports: ExportSummary::empty(module),
             typed_fragment: None,
+            synthesis: Vec::new(),
             span,
         }
     }
@@ -31492,7 +31741,7 @@ mod tests {
         interface: ResolvedInterfaceDeclaration,
         exports: ExportSummary,
     ) -> CheckedModule {
-        let resolved = ResolvedModule::new(ResolvedModuleParts {
+        let mut resolved = ResolvedModule::new(ResolvedModuleParts {
             module,
             registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
             imported: ImportedFacts::default(),
@@ -31506,7 +31755,7 @@ mod tests {
             span,
         });
         CheckedModule::new(
-            resolved,
+            &mut resolved,
             CheckedModuleParts {
                 definitions: Box::new([]),
                 implementations: Box::new([]),
@@ -31664,7 +31913,7 @@ mod tests {
             AvailableImplementation::local(implementation_id),
         ]
         .into_boxed_slice();
-        let resolved = ResolvedModule::new(ResolvedModuleParts {
+        let mut resolved = ResolvedModule::new(ResolvedModuleParts {
             module,
             registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
             imported: ImportedFacts::default(),
@@ -31720,7 +31969,7 @@ mod tests {
             authenticated_from_container: false,
         };
         let checked = CheckedModule::new(
-            resolved,
+            &mut resolved,
             CheckedModuleParts {
                 definitions: vec![definition].into_boxed_slice(),
                 implementations: vec![implementation].into_boxed_slice(),

@@ -36,6 +36,13 @@ workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
 
+TASK-0090 delivered checked source-hole synthesis in `959d777a`. Independent
+review covered contextual tuple fields and the candidate-trial boundary. The
+CLI and standalone executable replayed checked selections from review. The
+full workspace gate for that implementation passed all seven stages with
+3,749 passing tests, and Git retains the proposal and task records in the
+delivery history. [Source-hole review](../tools/ash.md#source-hole-synthesis)
+
 The four incremental-build follow-ups below are complete on `main`. The
 combined tree at [20b3631f](https://github.com/dikini/ash-lang/commit/20b3631fb8d1b907ccf7fa41f121663a211a58cf)
 passed all seven stages of `cargo xtask verify` with 3,729 passing tests.

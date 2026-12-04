@@ -327,6 +327,54 @@ pub(crate) fn project_module_retaining_templates(
     project_surface_module(source, root, &ProjectionTokens::source(tokens))
 }
 
+pub(super) fn project_hole_candidate(
+    source: &SourceFile,
+    wrapper: &SourceFile,
+    tree: &ConcreteTree,
+    origin: Span,
+) -> Result<SurfaceExpr, &'static str> {
+    let (root, tokens) = validated_root(wrapper, tree)
+        .map_err(|_| "candidate is not one well-formed Ash expression")?;
+    let declarations: Vec<_> = child_nodes(root).collect();
+    let [global] = declarations.as_slice() else {
+        return Err("candidate introduced a module declaration");
+    };
+    if global.kind != NodeKind::EquationalGlobal {
+        return Err("candidate introduced a module declaration");
+    }
+    let mut equations = child_nodes(global).filter(|child| child.kind == NodeKind::Equation);
+    let equation = equations.next().ok_or("candidate expression is missing")?;
+    if equations.next().is_some() {
+        return Err("candidate introduced another equation");
+    }
+    let expression = expression_child(equation).map_err(|_| "candidate expression is missing")?;
+    let mut pending = vec![expression];
+    while let Some(node) = pending.pop() {
+        match node.kind {
+            NodeKind::NewtypeDeclaration | NodeKind::ScopeExpression => {
+                return Err("a newtype or fresh scope needs an authored source coordinate");
+            }
+            NodeKind::SyntaxInvocation
+            | NodeKind::SyntaxSuffixInvocation { .. }
+            | NodeKind::DeclarationSyntaxInvocation => {
+                return Err("candidate syntax expansion needs an authored source occurrence");
+            }
+            _ => pending.extend(child_nodes(node)),
+        }
+    }
+    // Validate the wrapper's token order before mapping its checked expression
+    // to the original hole. Generated tokens can share that causal origin.
+    let tokens: Vec<_> = tokens
+        .iter()
+        .map(|token| Token {
+            kind: token.kind.clone(),
+            span: origin,
+        })
+        .collect();
+    project_expression(source, expression, &ProjectionTokens::source(&tokens))
+        .map_err(|_| "candidate could not be projected as Ash source")
+}
+
 /// Projects the retained fixed header while the module body is still unparsed.
 pub(crate) fn project_module_header(
     source: &SourceFile,
@@ -1493,6 +1541,9 @@ fn validate_shallow_shape(
         NodeKind::PrimaryExpression => {
             if shape.peek_token_is(&TokenKind::Dollar) {
                 shape.token(&TokenKind::Dollar)?;
+                shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(_)))?;
+            } else if shape.peek_token_is(&TokenKind::Question) {
+                shape.token(&TokenKind::Question)?;
                 shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(_)))?;
             } else if shape.peek_node_is(NodeKind::SyntaxQuote)
                 || shape.peek_node_is(NodeKind::SyntaxEscape)
@@ -11071,7 +11122,7 @@ fn project_expression_with_escape_reads(
                             }
                         });
                     } else {
-                        push_result!(project_primitive(node, tokens)?);
+                        push_result!(project_primitive(source, node, tokens)?);
                     }
                 }
                 NodeKind::ParenthesizedExpression => {
@@ -11559,7 +11610,9 @@ fn project_expression_with_escape_reads(
                 let Some(expression) = projected.last_mut() else {
                     return malformed(InternalReason::UnexpectedShape);
                 };
-                expression.span = span;
+                if !matches!(expression.kind, SurfaceExprKind::Hole(_)) {
+                    expression.span = span;
+                }
             }
             ExpressionTask::FinishDiagnostic {
                 cause,
@@ -12015,9 +12068,25 @@ fn schedule_group<'a>(
 }
 
 fn project_primitive(
+    source: &SourceFile,
     node: &ConcreteNode,
     tokens: &ProjectionTokens<'_>,
 ) -> Result<SurfaceExpr, ProjectionError> {
+    let mut direct = direct_tokens(node, tokens);
+    if let Some(question) = direct
+        .next()
+        .filter(|token| token.kind == TokenKind::Question)
+    {
+        let name = surface_name(direct.next().ok_or(ProjectionError::MalformedTree(
+            InternalReason::UnexpectedShape,
+        ))?)?;
+        let span = join_spans(source, question.span, name.span)?;
+        return Ok(SurfaceExpr {
+            diagnostic: None,
+            kind: SurfaceExprKind::Hole(name),
+            span,
+        });
+    }
     let mut direct = direct_tokens(node, tokens);
     if direct
         .next()
@@ -17785,6 +17854,7 @@ mod tests {
             SurfaceExprKind::Scope(_) => "scope",
             SurfaceExprKind::Perform(_) => "perform",
             SurfaceExprKind::Handle(_) => "handle",
+            SurfaceExprKind::Hole(_) => "hole",
         }
     }
 

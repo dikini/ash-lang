@@ -484,6 +484,7 @@ fn occurrences_in_expressions(
                 }
             }
             ResolvedExprKind::String(_)
+            | ResolvedExprKind::Hole(_)
             | ResolvedExprKind::Integer(_)
             | ResolvedExprKind::FloatLiteral(_)
             | ResolvedExprKind::Boolean(_)

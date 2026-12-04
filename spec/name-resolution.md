@@ -835,6 +835,11 @@ name in the global signature must equal the name at every equation head.
 
 ## Local scope
 
+A candidate at a [named source hole](static-semantics.md#named-source-holes)
+resolves names in the lexical context at the hole, including the module's
+imports and local bindings in scope at that point. The hole label binds no
+source name.
+
 A block resolves its bindings from left to right. A local initializer uses the
 scope before its binder, so the binding is nonrecursive. The binder is visible
 in later bindings and in the block result. A local may shadow an earlier local,

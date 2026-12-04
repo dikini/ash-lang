@@ -1150,14 +1150,38 @@ fn compile_llvm(
 /// # Errors
 /// Retains source pipeline failures and returns preparation/link failures.
 pub fn build_path(
+    source: RunConfiguration,
+    configuration: BuildConfiguration,
+) -> Result<BuiltProgram, BuildFailure> {
+    build_path_in_context(source, configuration, None)
+}
+
+/// Builds an executable after compiling with explicit synthesis inputs.
+///
+/// # Errors
+/// Retains source pipeline failures and returns preparation/link failures.
+pub fn build_path_with_synthesis(
+    source: RunConfiguration,
+    configuration: BuildConfiguration,
+    synthesis: &crate::driver::synthesis::SynthesisSession,
+) -> Result<BuiltProgram, BuildFailure> {
+    build_path_in_context(source, configuration, Some(synthesis))
+}
+
+fn build_path_in_context(
     mut source: RunConfiguration,
     configuration: BuildConfiguration,
+    synthesis: Option<&crate::driver::synthesis::SynthesisSession>,
 ) -> Result<BuiltProgram, BuildFailure> {
     if source.cache_dir.is_none() {
         source.cache_dir = configuration.cache_dir.clone();
     }
     let checking_started = Instant::now();
-    let program = compile_path(source).map_err(|error| BuildFailure(Failure::Source(error)))?;
+    let program = match synthesis {
+        Some(session) => crate::driver::compile_path_with_synthesis(source, session),
+        None => compile_path(source),
+    }
+    .map_err(|error| BuildFailure(Failure::Source(error)))?;
     let checking = checking_started.elapsed();
     let mut prepared = prepare_program(&program, configuration)?;
     prepared.checking = Some(checking);

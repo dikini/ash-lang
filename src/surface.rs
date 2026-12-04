@@ -528,6 +528,8 @@ pub struct SurfaceExpr {
 /// The closed Ash expression family.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SurfaceExprKind {
+    /// A named request to synthesize an expression during lowering.
+    Hole(SurfaceName),
     /// A request for one operation of an exact source effect instance.
     Perform(Box<SurfacePerform>),
     /// A lexical installation of an ordinary effect runner.

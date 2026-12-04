@@ -1506,6 +1506,7 @@ fn compile_file_diagnostics_with_sources<'a>(
         FileFailure::Graph(context) => return compile_graph_diagnostics(context),
         FileFailure::Read { path, kind } => compile_input_diagnostic(path, Some(*kind)),
         FileFailure::InvalidUtf8 { path } => compile_input_diagnostic(path, None),
+        FileFailure::SynthesisInput(detail) => compile_synthesis_input_diagnostic(detail),
         FileFailure::Source(error) => compile_source_model_error(
             error,
             crate::source::SourceOperation::Admission,
@@ -1913,6 +1914,23 @@ pub fn compile_core_artifact_diagnostic(detail: &str) -> CompileDiagnostic<'_> {
         facts: vec![Fact {
             name: "detail",
             kind: "core-artifact-detail",
+            value: FactValue::Text(detail),
+        }],
+    }
+}
+
+/// Presents an unreadable or malformed external source-hole input.
+#[must_use]
+pub fn compile_synthesis_input_diagnostic(detail: &str) -> CompileDiagnostic<'_> {
+    CompileDiagnostic {
+        reason: "synthesis.input".into(),
+        responsibility: "invocation",
+        message: Message::synthesis_input_failure(detail),
+        primary: None,
+        related: Vec::new(),
+        facts: vec![Fact {
+            name: "detail",
+            kind: "synthesis-input-detail",
             value: FactValue::Text(detail),
         }],
     }

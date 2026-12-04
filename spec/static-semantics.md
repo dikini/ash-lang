@@ -713,6 +713,22 @@ stated explicitly. Partial union failure is
 `effect.row-union-ambiguous`. Union records requirements and does not license
 evaluation reordering.
 
+## Named source holes
+
+A named hole contributes an obligation at a closed expected computation type. It
+may be the complete body of a monomorphic equation or the final expression
+of a source block in a monomorphic global definition. This includes nested
+blocks and the body of an authored `scope` expression. Equations with fixed
+handler clauses perform continuation lowering before this boundary and are
+outside the admitted hole positions. The ordinary checking context supplies
+the expected value type, effect requirements, scoped evidence and in-scope
+bindings. The hole label binds no name. Candidate checking includes the
+enclosing definition's use, support and authority obligations. The candidate
+can use local types and scopes visible at the hole. Local `newtype`
+declarations and `scope` expressions require authored source coordinates
+and are outside the candidate form. An unresolved hole prevents publication
+of the module.
+
 ## Primitive expressions
 
 Literals and resolved variables synthesize types. Any expression that
@@ -762,8 +778,9 @@ solutions are applied.
 ## Tuples and constructors
 
 Tuple elements elaborate from left to right. When a tuple checks against a
-tuple type of the same arity, contextual floating-point literals receive
-the corresponding element types. Other elements synthesize their types.
+tuple type of the same arity, contextual floating-point literals and field
+blocks whose result ends in a named source hole receive the corresponding
+element types. Other elements synthesize their types.
 A constructor declaration under
 `Owner<A_1, ..., A_n>` contributes a scheme quantified over those declaration
 parameters and their declared kinds. The payload and fully applied owner both

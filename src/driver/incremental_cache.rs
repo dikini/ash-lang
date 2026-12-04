@@ -255,6 +255,7 @@ pub fn compile_path_with_prebuilt_modules(
         Some(prebuilt),
         None,
         None,
+        None,
     )
 }
 
@@ -276,6 +277,7 @@ pub fn compile_path_with_local_artifacts(
         None,
         &HashSet::new(),
         Some(&mut artifacts),
+        None,
     )
     .map_err(|error| match error {
         AttemptError::Compile(PrebuiltCompileError::Compile(failure)) => failure,
@@ -288,7 +290,15 @@ pub(crate) fn compile_path_incremental(
     configuration: RunConfiguration,
     retention: ProvenanceRetention,
 ) -> Result<CompiledProgram, FileFailure> {
-    match compile_path_incremental_internal(configuration, retention, None, None, None) {
+    compile_path_incremental_with_synthesis(configuration, retention, None)
+}
+
+pub(crate) fn compile_path_incremental_with_synthesis(
+    configuration: RunConfiguration,
+    retention: ProvenanceRetention,
+    synthesis: Option<&super::synthesis::SynthesisSession>,
+) -> Result<CompiledProgram, FileFailure> {
+    match compile_path_incremental_internal(configuration, retention, None, None, None, synthesis) {
         Ok(program) => Ok(program),
         Err(PrebuiltCompileError::Compile(failure)) => Err(failure),
         Err(PrebuiltCompileError::Prebuilt(_)) => Err(internal_file_failure()),
@@ -309,6 +319,7 @@ pub(crate) fn compile_path_incremental_with_stats(
         prebuilt,
         stats,
         diagnostic_ceiling,
+        None,
     )
 }
 
@@ -329,6 +340,7 @@ fn compile_path_incremental_internal(
     prebuilt: Option<&PrebuiltModuleProvider>,
     mut stats: Option<&mut IncrementalCacheStats>,
     diagnostic_ceiling: Option<usize>,
+    synthesis: Option<&super::synthesis::SynthesisSession>,
 ) -> Result<CompiledProgram, PrebuiltCompileError> {
     let mut quarantined_keys: HashSet<ModuleCacheKey> = HashSet::new();
     let mut accumulated_quarantined = 0usize;
@@ -347,6 +359,7 @@ fn compile_path_incremental_internal(
             diagnostic_ceiling,
             &quarantined_keys,
             None,
+            synthesis,
         ) {
             Ok(program) => return Ok(program),
             Err(AttemptError::Compile(err)) => return Err(err),
@@ -362,6 +375,7 @@ fn compile_path_incremental_internal(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // Prebuilt inputs, compilation controls and review have separate owners.
 fn compile_path_incremental_once(
     configuration: &RunConfiguration,
     retention: ProvenanceRetention,
@@ -370,6 +384,7 @@ fn compile_path_incremental_once(
     diagnostic_ceiling: Option<usize>,
     quarantined_keys: &HashSet<ModuleCacheKey>,
     mut producer_artifacts: Option<&mut PrebuiltModuleProvider>,
+    synthesis: Option<&super::synthesis::SynthesisSession>,
 ) -> Result<CompiledProgram, AttemptError> {
     let cache = configuration
         .cache_dir
@@ -808,22 +823,47 @@ fn compile_path_incremental_once(
                 dependency_semantic_hashes: &dep_semantic_hashes,
                 selected_syntax_hashes: &selected_syntax_hashes,
             });
+            let cache_key = synthesis
+                .and_then(|session| session.cache_input(&meta.canonical_id))
+                .map_or(cache_key, |input| cache_key.with_synthesis_input(input));
 
             // ---------------------------------------------------------------
             // 3. Try the private incremental cache with a summary-only read.
             // ---------------------------------------------------------------
             if let Some(cache) = cache.as_ref()
+                && !synthesis.is_some_and(super::synthesis::SynthesisSession::review)
                 && !quarantined_keys.contains(&cache_key)
                 && let Some(raw_bytes) = cache.read_entry(&cache_key)
             {
-                let decoded_hit = try_decode_cached_summary(
-                    &raw_bytes,
-                    &meta.canonical_id,
-                    &cache_key,
-                    &mut remapper,
-                    stats.as_deref_mut(),
-                    diagnostic_ceiling,
-                );
+                let decoded_hit = (|| {
+                    let (selections, envelope_key) = if meta.may_have_source_holes {
+                        let record = cache
+                            .read_synthesis(&cache_key)
+                            .ok_or(ContainerError::IntegrityMismatch)?;
+                        let key = cache_key
+                            .bind_selections(&record.holes)
+                            .map_err(|_| ContainerError::IntegrityMismatch)?;
+                        (Some(record), key)
+                    } else {
+                        (None, cache_key)
+                    };
+                    let (decoded, artifact_hash) = try_decode_cached_summary(
+                        &raw_bytes,
+                        &meta.canonical_id,
+                        &envelope_key,
+                        &mut remapper,
+                        stats.as_deref_mut(),
+                        diagnostic_ceiling,
+                    )?;
+                    if let Some(record) = selections
+                        && (record.artifact != artifact_hash
+                            || synthesis
+                                .is_some_and(|session| !session.admit_retained(&record.holes)))
+                    {
+                        return Err(ContainerError::IntegrityMismatch);
+                    }
+                    Ok((decoded, artifact_hash))
+                })();
                 match decoded_hit {
                     Ok((decoded, artifact_hash)) => {
                         if let Some(export_summary_arc) = decoded.export_summary {
@@ -1550,15 +1590,15 @@ fn compile_path_incremental_once(
                     Some(&mut *next_quote_ordinal).zip(module.quote_introduction()),
                     &mut expr_transformer,
                 );
-                let resolution = crate::resolve::resolve_module_with_syntax(
+                let resolution = crate::resolve::resolve_module_with_synthesis(
                     module,
                     &dependencies,
                     &mut resolution_type_work,
                     &mut constraint_work,
-                    &[],
                     &checked_views,
                     &syntax_terms_vec,
-                    Some(&mut syntax_expansion),
+                    &mut syntax_expansion,
+                    synthesis,
                 );
                 let template_parse_failure = syntax_expansion.take_parse_failure();
                 drop(syntax_expansion);
@@ -1831,6 +1871,9 @@ fn compile_path_incremental_once(
             .map_err(|err| {
                 PrebuiltCompileError::Compile(FileFailure::from(PipelineFailure::Validation(err)))
             })?;
+            if let Some(session) = synthesis {
+                session.record(&checked_arc.synthesis);
+            }
 
             if let Some(stats) = stats.as_deref_mut() {
                 stats
@@ -1843,11 +1886,18 @@ fn compile_path_incremental_once(
                 .map(|slot| (slot.canonical_id.clone(), slot.artifact_hash))
                 .collect();
 
+            let envelope_key = if cache.is_some() && meta.may_have_source_holes {
+                cache_key
+                    .bind_selections(&checked_arc.synthesis)
+                    .map_err(|_| PrebuiltCompileError::Compile(internal_file_failure()))?
+            } else {
+                cache_key
+            };
             let mut container = encode_verified_effect_module(&EncodeModuleInput {
                 selected_syntax_hashes: &selected_syntax_hashes,
                 checked_slot_modules: &checked_slot_modules,
                 verified: &verified,
-                cache_input_key: cache.as_ref().map(|_| *cache_key.as_bytes()),
+                cache_input_key: cache.as_ref().map(|_| *envelope_key.as_bytes()),
                 export_summary: Some(checked_arc.exports()),
                 source: Some(module_source_arc.as_ref()),
                 loaded_module: module,
@@ -1860,7 +1910,17 @@ fn compile_path_incremental_once(
             .map_err(|_| PrebuiltCompileError::Compile(internal_file_failure()))?;
 
             if let Some(cache) = cache.as_ref() {
-                let _ = cache.publish(&cache_key, container.as_bytes());
+                let ready = !meta.may_have_source_holes
+                    || cache
+                        .publish_synthesis(
+                            &cache_key,
+                            container.header().artifact_hash,
+                            &checked_arc.synthesis,
+                        )
+                        .is_ok();
+                if ready {
+                    let _ = cache.publish(&cache_key, container.as_bytes());
+                }
             }
             if let Some(artifacts) = producer_artifacts.as_deref_mut() {
                 container.producer_syntax = Some(Arc::new(LocalProducerSyntax {

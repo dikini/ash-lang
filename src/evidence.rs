@@ -1687,6 +1687,16 @@ impl EvidenceSelector {
         self.lexical_head
     }
 
+    pub(crate) fn active_lexical_applications(
+        &self,
+    ) -> impl Iterator<Item = &InterfaceApplication> {
+        std::iter::successors(
+            self.lexical_head.map(|index| &self.lexical_sources[index]),
+            |source| source.parent.map(|index| &self.lexical_sources[index]),
+        )
+        .map(|source| &source.application)
+    }
+
     pub(crate) fn restore_lexical_head(&mut self, head: Option<usize>) {
         self.lexical_head = head;
     }

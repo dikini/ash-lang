@@ -28,7 +28,7 @@ pub(crate) fn stage0_lower_effect(
 
 pub use host::{
     BuildBackend, BuildConfiguration, BuildFailure, BuiltProgram, NATIVE_TARGET, NativeLinkInput,
-    PreparedProgramBuild, build_path, build_prepared, prepare_program,
+    PreparedProgramBuild, build_path, build_path_with_synthesis, build_prepared, prepare_program,
 };
 
 /// Returns the cumulative count of standalone C runtime slice compilations in

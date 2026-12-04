@@ -73,6 +73,7 @@ where
             .charge(1)
             .map_err(|()| EvidenceAuditFailure::ConstraintResource)?;
         match &expression.kind {
+            ResolvedExprKind::Hole(_) => return Err(EvidenceAuditFailure::InvalidState),
             ResolvedExprKind::String(_)
             | ResolvedExprKind::Integer(_)
             | ResolvedExprKind::FloatLiteral(_)

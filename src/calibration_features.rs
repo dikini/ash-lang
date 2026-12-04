@@ -324,6 +324,7 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                     | SurfaceExprKind::FloatLiteral(_)
                     | SurfaceExprKind::Boolean(_)
                     | SurfaceExprKind::Unit
+                    | SurfaceExprKind::Hole(_)
                     | SurfaceExprKind::Name(_)
                     | SurfaceExprKind::TemplateSplice(_) => {}
                     SurfaceExprKind::SyntaxInvocation { captures, .. } => {

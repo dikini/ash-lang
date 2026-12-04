@@ -10,6 +10,7 @@ mod managed_construction_tests;
 mod native_entry;
 #[cfg(test)]
 mod scoped_resource_tests;
+pub mod synthesis;
 
 pub use incremental_cache::{
     IncrementalCacheStats, PrebuiltCompileError, compile_path_with_local_artifacts,
@@ -848,6 +849,8 @@ pub enum FileFailure {
     },
     /// The UTF-8 text cannot fit the source representation.
     Source(SourceError),
+    /// External synthesis input failed to identify its intended source occurrence.
+    SynthesisInput(String),
     /// The admitted source reached a compiler or runtime stage failure.
     Pipeline(PipelineDiagnostic),
 }
@@ -951,7 +954,10 @@ impl FileFailure {
         match self {
             Self::Graph(error) => error.is_source_rejection(),
             Self::Pipeline(context) => context.failure().is_source_rejection(),
-            Self::Read { .. } | Self::InvalidUtf8 { .. } | Self::Source(_) => false,
+            Self::Read { .. }
+            | Self::InvalidUtf8 { .. }
+            | Self::Source(_)
+            | Self::SynthesisInput(_) => false,
         }
     }
 
@@ -972,6 +978,7 @@ impl FileFailure {
             Self::Read { .. } => "input.read".to_owned(),
             Self::InvalidUtf8 { .. } => "input.invalid-utf8".to_owned(),
             Self::Source(_) => "input.source-model".to_owned(),
+            Self::SynthesisInput(_) => "synthesis.input".to_owned(),
             Self::Pipeline(context) => context.failure().reason_code(),
         }
     }
@@ -1008,6 +1015,7 @@ impl fmt::Display for FileFailure {
                 write!(formatter, "{} is not a UTF-8 source file", path.display())
             }
             Self::Source(error) => error.fmt(formatter),
+            Self::SynthesisInput(detail) => formatter.write_str(detail),
             Self::Pipeline(context) => context.failure().fmt(formatter),
         }
     }
@@ -1027,6 +1035,50 @@ pub fn run_path(configuration: RunConfiguration) -> Result<Observation, FileFail
     let observation = execute_owned_with_consumer(compiled, evaluate_compiled_core)?;
     pipeline_phase.finish(None, 0, 0);
     Ok(observation)
+}
+
+/// Compiles and runs a source graph with explicit synthesis inputs.
+///
+/// # Errors
+/// Returns ordinary compilation or execution failures.
+pub fn run_path_with_synthesis(
+    configuration: RunConfiguration,
+    synthesis: &synthesis::SynthesisSession,
+) -> Result<Observation, FileFailure> {
+    let compiled = compile_path_with_synthesis(configuration, synthesis)?;
+    execute_owned_with_consumer(compiled, evaluate_compiled_core)
+}
+
+/// Compiles a source graph with explicit candidate inputs or review enabled.
+///
+/// # Errors
+/// Returns ordinary compilation failures, including unresolved source holes.
+pub fn compile_path_with_synthesis(
+    configuration: RunConfiguration,
+    synthesis: &synthesis::SynthesisSession,
+) -> Result<CompiledProgram, FileFailure> {
+    synthesis.start_compilation();
+    let program = if configuration.cache_dir.is_some() {
+        incremental_cache::compile_path_incremental_with_synthesis(
+            configuration,
+            ProvenanceRetention::Retain,
+            Some(synthesis),
+        )
+    } else {
+        compile_path_with_consumers_internal(
+            configuration,
+            &mut InterfaceConstraintBudget::default(),
+            validate_interface_evidence_with_budget,
+            validate_modular_effect_core,
+            true,
+            ProvenanceRetention::Retain,
+            Some(synthesis),
+        )
+    }?;
+    synthesis
+        .verify_inputs()
+        .map_err(FileFailure::SynthesisInput)?;
+    Ok(program)
 }
 
 /// Loads, checks, links and independently validates one whole Ash source graph.
@@ -1055,6 +1107,7 @@ pub fn compile_path(configuration: RunConfiguration) -> Result<CompiledProgram, 
         validate_modular_effect_core,
         true,
         ProvenanceRetention::Retain,
+        None,
     )
 }
 
@@ -1130,6 +1183,7 @@ fn check_path_modules_with_dialect_for_test(
         ProvenanceRetention::Retain,
         ModularCoreLinkMode::CaptureChecked(&mut snapshots, &mut entry_id),
         &mut compilation_work,
+        None,
     );
     if let Some(entry) = entry_id {
         return Ok((snapshots, entry));
@@ -1176,6 +1230,7 @@ fn compile_path_verified_modular_internal(
         ProvenanceRetention::Retain,
         ModularCoreLinkMode::VerifiedFastPath(capture),
         &mut compilation_work,
+        None,
     )
     .map_err(|failure| failure.with_compilation_work(compilation_work));
     match result {
@@ -1202,6 +1257,7 @@ pub(crate) fn compile_path_to_pure_for_test(
         validate_modular_effect_core,
         false,
         ProvenanceRetention::Retain,
+        None,
     )
 }
 
@@ -1220,6 +1276,7 @@ pub(crate) fn compile_path_observing_linked_interfaces_for_test(
         },
         true,
         ProvenanceRetention::Retain,
+        None,
     )
 }
 
@@ -1244,6 +1301,7 @@ pub(crate) fn compile_path_with_effect_validation_for_test(
         },
         true,
         ProvenanceRetention::Retain,
+        None,
     )
 }
 
@@ -1263,6 +1321,7 @@ fn compile_path_for_execution(
         validate_modular_effect_core,
         true,
         ProvenanceRetention::Discard,
+        None,
     )
 }
 
@@ -1493,6 +1552,7 @@ where
         validator,
         select_effect_core,
         ProvenanceRetention::Discard,
+        None,
     )?;
     let observation = execute_owned_with_consumer(compiled, evaluator)?;
     pipeline_phase.finish(None, 0, 0);
@@ -1506,6 +1566,7 @@ fn compile_path_with_consumers_internal<I, V>(
     validator: V,
     select_effect_core: bool,
     retention: ProvenanceRetention,
+    synthesis: Option<&synthesis::SynthesisSession>,
 ) -> Result<CompiledProgram, FileFailure>
 where
     I: FnOnce(
@@ -1532,6 +1593,7 @@ where
         validator,
         select_effect_core,
         retention,
+        synthesis,
     );
     if result.is_ok() {
         compilation_phase.finish(None, 0, 0);
@@ -1569,6 +1631,7 @@ pub(crate) fn compile_staged_graph_for_test(
         validate_modular_effect_core,
         true,
         ProvenanceRetention::Retain,
+        None,
     )
 }
 
@@ -1726,6 +1789,7 @@ fn compile_input_with_consumers<I, V>(
     validator: V,
     select_effect_core: bool,
     retention: ProvenanceRetention,
+    synthesis: Option<&synthesis::SynthesisSession>,
 ) -> Result<CompiledProgram, FileFailure>
 where
     I: FnOnce(
@@ -1750,6 +1814,7 @@ where
         retention,
         ModularCoreLinkMode::WholeProgram,
         &mut compilation_work,
+        synthesis,
     )
     .map_err(|failure| failure.with_compilation_work(compilation_work))
 }
@@ -1910,6 +1975,7 @@ fn compile_graph_with_report<I, V>(
     retention: ProvenanceRetention,
     link_mode: ModularCoreLinkMode<'_>,
     compilation_work: &mut crate::compiler_work::CompilationWork,
+    synthesis: Option<&synthesis::SynthesisSession>,
 ) -> Result<CompiledProgram, FileFailure>
 where
     I: FnOnce(
@@ -2541,15 +2607,15 @@ where
                         )))
                     })?;
                 let resolution_phase = crate::calibration::Phase::start("resolution");
-                let resolution = crate::resolve::resolve_module_with_syntax(
+                let resolution = crate::resolve::resolve_module_with_synthesis(
                     module,
                     &dependencies,
                     &mut resolution_type_work,
                     constraint_work,
-                    &[],
                     &checked,
                     &checked_syntax_terms,
-                    Some(&mut syntax_expansion),
+                    &mut syntax_expansion,
+                    synthesis,
                 );
                 let template_parse_failure = syntax_expansion.take_parse_failure();
                 drop(syntax_expansion);
@@ -2806,6 +2872,9 @@ where
                 checked_syntax.push(module.surface().syntax_declarations.clone());
                 checked_syntax_imports.push(selected);
                 checked_syntax_terms.push(syntax_terms);
+                if let Some(session) = synthesis {
+                    session.record(&checked_module.synthesis);
+                }
                 checked.push(Arc::new(checked_module));
                 source_phase.finish(
                     Some(checking_type_work.used()),
@@ -6309,6 +6378,7 @@ mod tests {
                     validate_modular_effect_core,
                     true,
                     ProvenanceRetention::Retain,
+                    None,
                 );
                 eprintln!("deep stress constraints: aggregate={AGGREGATE}, evidence_entry={}, evidence_exit={}, total={}",
                     evidence_entry.get(), evidence_exit.get(), constraints.used());
@@ -10262,6 +10332,7 @@ wrong input = {
             validate_modular_effect_core,
             true,
             ProvenanceRetention::Retain,
+            None,
         )
         .expect("the independently generated imported ABIs compile");
         let entries = observer.finish();
@@ -11358,6 +11429,7 @@ wrong input = {
             },
             true,
             ProvenanceRetention::Retain,
+            None,
         )
         .expect("native fixture compiles")
     }
