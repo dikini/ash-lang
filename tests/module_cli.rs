@@ -1195,7 +1195,10 @@ fn cli_renders_each_structured_kind_reason_without_reclassifying_it() {
                             Box::new(Kind::Type),
                         ),
                     ),
-                    KindReason::NotApplicable | KindReason::EffectArgumentCount => {
+                    KindReason::NotApplicable
+                    | KindReason::EffectArgumentCount
+                    | KindReason::UnusedIndexParameter
+                    | KindReason::IndexFreeArgument => {
                         unreachable!("the imported fixtures cover argument and expected-type")
                     }
                 };

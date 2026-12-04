@@ -671,6 +671,7 @@ fn charge_types(types: &[Type], budget: &mut UsefulnessBudget) -> Result<(), Use
                         work.push(Task::Type(argument));
                         work.push(Task::Type(function));
                     }
+                    Type::Index(index) => index.charge(&mut |n| budget.charge(n))?,
                     Type::Bytes
                     | Type::String
                     | Type::Int
@@ -753,6 +754,7 @@ fn heads_for_type<'a>(ty: &Type, registry: &'a ResolvedRegistry) -> Option<Heads
         | Type::Function(_, _)
         | Type::EffectfulFunction(_, _)
         | Type::Variable(_)
+        | Type::Index(_)
         | Type::Inference(_)
         | Type::Forall(_, _) => None,
     }

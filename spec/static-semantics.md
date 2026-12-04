@@ -6,7 +6,7 @@ tuple contains at least two element types. A function has a value domain and a
 computation codomain `A ! epsilon` with an optional phase contract, where `A`
 is a value type and `epsilon` is an effect row. Qualified value types additionally
 retain use permissions and lexical support. Source kinds contain `Type`,
-`Scope`, `EffectRow`, and right-associative function kinds, subject to the binder
+`Scope`, `EffectRow`, `Trace`, `Dimension`, and right-associative function kinds, subject to the binder
 restrictions below.
 
 Type equality is one shared rule. `Int`, `Bool`, `Unit`, `String` and `Bytes` equal themselves;
@@ -29,12 +29,12 @@ constrained schemes. Interface methods do not have binder identities. The
 immutable method registry `MU` instead maps each resolved `MethodId` to its
 owning `InterfaceId`, ordered interface parameters, optional determinant
 positions, ordered method-local parameters, declared method value type,
-declaration order, and provenance. A constrained
-scheme has three fields:
+declaration order, and provenance. A constrained scheme has these fields.
 
 ```text
 ConstrainedScheme =
     ordered outer (TypeVariableId, Kind) parameters
+    ordered parameter positions requiring index-free arguments
     ordered interface requirements
     source value type
 ```
@@ -242,6 +242,64 @@ has kind `Type`; one occurring only as an effect-row tail has kind `EffectRow`;
 using the same name in both roles is invalid. Ash does not infer a function
 kind from use. This is the current phase-dependent language constraint, not a
 commitment against a later bounded declaration-local inference rule.
+
+### Algebraic indices
+
+`Trace` and `Dimension` are fixed kinds. A module-level `index event`
+declares a trace atom. A module-level `index unit` declares a dimension atom.
+An index argument can refer to an explicitly declared binder of its kind.
+Ordinary type constructors take these arguments according to their declared
+parameter kinds. Value positions continue to require `Type`.
+
+A trace is an ordered sequence of event identities and trace variables.
+A trace literal contains event names, and `[]` is the empty sequence.
+Concatenation with `++` appends the right sequence to the left sequence.
+Canonical equality preserves order and multiplicity.
+
+A dimension maps unit identities and dimension variables to nonzero integer
+exponents. `1` has an empty map. Multiplication adds exponents and division
+subtracts the right exponents from the left. Normalization removes zero
+terms. Equality compares the resulting maps.
+
+Normalize type arguments after substitution, and compare the normalized
+forms. An explicit global index binder must occur in the normalized
+signature. The result of an ordinary constructor preserves every declared
+owner parameter, including a parameter absent from its payload.
+
+Inference first applies known substitutions. When normalized forms differ,
+trace solving cancels a common prefix and suffix of identical resolved
+atoms. It can solve a remaining single inference-variable occurrence
+against a sequence containing no inference variables. Dimension solving
+subtracts exponent maps and can solve a remaining single inference variable
+with coefficient `1` or `-1`. Solutions satisfy the variable's kind, scope
+and occurs check.
+
+Keep unresolved equations at their source origins during inference.
+Monomorphic bindings can retain their variables. Generalization discharges
+every equation involving a variable it would quantify, and publication
+requires every remaining equation to be discharged. A resolved unequal pair
+fails conversion. A remaining open equation reports both normalized sides.
+An otherwise unsolved index variable follows ordinary ambiguity checking.
+Substitution, normalization and solving charge the cumulative structural work
+budget, including the storage required to materialize canonical forms.
+
+### Index-free scheme arguments
+
+Every positional argument of a complete interface application or effect
+instance, and every method-local actual argument, must be index-free after
+substitution. This includes dependent arguments, nested types and effect rows,
+and keys used inside a body. An index-free argument contains neither an
+algebraic index term nor a subterm whose kind contains `Trace` or
+`Dimension`. Checking a nominal argument examines its applied type and kind
+without entering the nominal representation.
+
+An ordinary polymorphic scheme restricts a parameter when its body or
+signature uses that parameter in an index-free position. Instantiating a
+restricted position propagates the restriction to any rigid parameters in
+the substituted argument. An inference variable carries this obligation
+until its type is determined. Close the obligations before publication and
+compute the least set of restrictions across local and mutually dependent
+schemes. An unrestricted position accepts any well-kinded actual argument.
 
 ### Value usage permissions
 

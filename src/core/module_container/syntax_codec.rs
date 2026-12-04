@@ -1868,6 +1868,9 @@ pub(super) fn write_token_kind(
         TokenKind::Question => out.write_u8(55),
         TokenKind::LineEnd => out.write_u8(56),
         TokenKind::EndOfFile => out.write_u8(57),
+        TokenKind::LeftBracket => out.write_u8(58),
+        TokenKind::RightBracket => out.write_u8(59),
+        TokenKind::PlusPlus => out.write_u8(60),
     }
     Ok(())
 }
@@ -1951,6 +1954,9 @@ pub(super) fn read_token_kind(
         55 => TokenKind::Question,
         56 => TokenKind::LineEnd,
         57 => TokenKind::EndOfFile,
+        58 => TokenKind::LeftBracket,
+        59 => TokenKind::RightBracket,
+        60 => TokenKind::PlusPlus,
         _ => return Err(ContainerError::InvalidRecord),
     })
 }

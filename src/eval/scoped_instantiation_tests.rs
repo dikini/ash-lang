@@ -8,6 +8,45 @@ use crate::{
     },
 };
 
+#[test]
+fn trace_instantiation_expansion_uses_the_cumulative_type_ledger() {
+    use crate::types::{AlgebraicIndex, IndexAtom};
+
+    let variable = TypeVariableId::generated(815);
+    let parameters = [(variable, Kind::Trace)];
+    let event = IndexAtom::Generator(NominalTypeId::new(ModuleId::new(815), 0));
+    let seed = Type::Index(Box::new(AlgebraicIndex::Trace(vec![event])));
+    let initial = Instantiation::default();
+    let mut work = TypeWorkBudget::with_limit(512);
+    let mut context = initial
+        .apply(&initial, &parameters, &[seed], &[], &mut work)
+        .unwrap();
+    let twice = [Type::Index(Box::new(AlgebraicIndex::Trace(vec![
+        IndexAtom::Rigid(variable),
+        IndexAtom::Rigid(variable),
+    ])))];
+    for _ in 0..5 {
+        context = initial
+            .apply(&context, &parameters, &twice, &[], &mut work)
+            .unwrap();
+    }
+    let mut short = TypeWorkBudget::with_limit(32);
+    let RuntimeFailure::Report(report) = initial
+        .apply(&context, &parameters, &twice, &[], &mut short)
+        .unwrap_err()
+    else {
+        panic!("trace expansion must report a resource failure");
+    };
+    assert_eq!(
+        report.primary.resource().unwrap().cause,
+        super::super::ResourceFailureCause::WorkBudgetExhausted,
+    );
+    assert_eq!(
+        context.ty(&Type::Variable(variable), &mut work).unwrap(),
+        Type::Index(Box::new(AlgebraicIndex::Trace(vec![event; 32]))),
+    );
+}
+
 fn scope(local: u32) -> NominalTypeId {
     NominalTypeId::new(ModuleId::new(812), local)
 }

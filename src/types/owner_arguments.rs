@@ -161,6 +161,7 @@ pub(super) fn charge_structural<B: TypeWorkMeter>(
                     charge_kinded_type_parameters(parameters, budget)?;
                     schedule(&mut pending, StructuralRoot::Type(body), budget)?;
                 }
+                Type::Index(index) => index.charge(budget)?,
                 Type::Bytes
                 | Type::String
                 | Type::Int
@@ -329,6 +330,9 @@ fn clone_compound_structural_with_failure<B: TypeWorkMeter>(
                 Type::Inference(id) => values.push(StructuralValue::new(StructuralOwned::Type(
                     Type::Inference(*id),
                 ))),
+                Type::Index(index) => {
+                    values.push(StructuralValue::type_value(Type::Index(index.clone())));
+                }
                 Type::Tuple(elements) => {
                     pending
                         .try_reserve(
@@ -619,6 +623,8 @@ pub(super) fn clone_kind_precharged<B: TypeWorkMeter>(
             Task::Visit(Kind::Type) => values.push(Kind::Type),
             Task::Visit(Kind::EffectRow) => values.push(Kind::EffectRow),
             Task::Visit(Kind::Scope) => values.push(Kind::Scope),
+            Task::Visit(Kind::Trace) => values.push(Kind::Trace),
+            Task::Visit(Kind::Dimension) => values.push(Kind::Dimension),
             Task::Visit(Kind::Arrow(domain, codomain)) => {
                 pending.push(Task::Arrow);
                 pending.push(Task::Visit(codomain));

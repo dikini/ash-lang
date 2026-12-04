@@ -4124,6 +4124,7 @@ impl EvidenceSelector {
 
                 Type::Tuple(elements) => pending.extend(elements.iter().rev()),
                 Type::Forall(_, body) => pending.push(body),
+                Type::Index(_) => {}
                 Type::Bytes
                 | Type::String
                 | Type::Int
@@ -4367,7 +4368,7 @@ fn validate_candidate_scope(
                     .map_err(|_| SelectionFailure::ConstraintResource)?;
                 pending.extend(elements.iter().rev());
             }
-            Type::Tuple(_) | Type::Inference(_) | Type::Forall(_, _) => {
+            Type::Index(_) | Type::Tuple(_) | Type::Inference(_) | Type::Forall(_, _) => {
                 return Err(SelectionFailure::InvalidState);
             }
             Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit | Type::Nominal(_) => {
@@ -4674,6 +4675,7 @@ fn type_is_inference_free(
             .map_err(|()| SelectionFailure::ConstraintResource)?;
         match ty {
             Type::Qualified(shape, _, _) => pending.push(shape),
+            Type::Index(_) => return Err(SelectionFailure::InvalidState),
             Type::Inference(_) => return Ok(false),
 
             Type::Tuple(elements) => {
@@ -5171,7 +5173,7 @@ fn goal_key(
                 Type::Inference(_) => {
                     return Err(SelectionFailure::Reason(InterfaceReason::Ambiguous));
                 }
-                Type::Forall(_, _) => return Err(SelectionFailure::InvalidState),
+                Type::Index(_) | Type::Forall(_, _) => return Err(SelectionFailure::InvalidState),
                 Type::Tuple(elements) => {
                     cells.push(GoalCell::Tuple(elements.len()));
                     constraint_work

@@ -119,13 +119,13 @@ impl<'scope> KindVariableObserver<'scope> {
 
 pub(crate) fn binder_kind_is_admitted(kind: &Kind, allow_effect_row: bool) -> bool {
     match kind {
-        Kind::Type | Kind::Scope => true,
+        Kind::Type | Kind::Scope | Kind::Trace | Kind::Dimension => true,
         Kind::EffectRow => allow_effect_row,
         Kind::Arrow(_, _) => {
             let mut work = vec![kind];
             while let Some(kind) = work.pop() {
                 match kind {
-                    Kind::Type | Kind::Scope => {}
+                    Kind::Type | Kind::Scope | Kind::Trace | Kind::Dimension => {}
                     Kind::EffectRow => return false,
                     Kind::Arrow(domain, codomain) => {
                         work.push(codomain);
@@ -195,6 +195,10 @@ pub enum KindReason {
     Argument,
     /// A written effect instance supplied a different argument count.
     EffectArgumentCount,
+    /// An explicitly bound index has no occurrence in its normalized signature.
+    UnusedIndexParameter,
+    /// One interface argument or effect instance argument contains an algebraic index.
+    IndexFreeArgument,
 }
 
 impl fmt::Display for KindReason {
@@ -204,6 +208,8 @@ impl fmt::Display for KindReason {
             Self::NotApplicable => "kind.not-applicable",
             Self::Argument => "kind.argument",
             Self::EffectArgumentCount => "effect.argument-count",
+            Self::UnusedIndexParameter => "kind.unused-index-parameter",
+            Self::IndexFreeArgument => "kind.index-free-argument",
         })
     }
 }
@@ -225,10 +231,20 @@ pub enum KindExpectation {
     Function { domain: Kind },
     /// The original effect header requires this complete argument count.
     EffectArguments { expected: usize, supplied: usize },
+    /// The complete argument cannot contain algebraic indices.
+    IndexFree,
+    /// A declared index parameter must occur after normalization.
+    IndexOccurrence,
 }
 
 impl KindError {
     pub(crate) fn message(&self) -> Option<crate::message::Message<'_>> {
+        if self.diagnostic.reason == KindReason::UnusedIndexParameter {
+            return Some(crate::message::Message::kind_unused_index_parameter());
+        }
+        if self.diagnostic.reason == KindReason::IndexFreeArgument {
+            return Some(crate::message::Message::kind_index_free_argument());
+        }
         if let Some((expected, supplied)) = self.argument_counts() {
             return Some(crate::message::Message::effect_argument_count(
                 expected, supplied,
@@ -241,7 +257,9 @@ impl KindError {
             KindReason::Argument => {
                 crate::message::Message::kind_argument(self.diagnostic.expected.as_deref()?, found)
             }
-            KindReason::EffectArgumentCount => return None,
+            KindReason::EffectArgumentCount
+            | KindReason::UnusedIndexParameter
+            | KindReason::IndexFreeArgument => return None,
         })
     }
 
@@ -257,7 +275,9 @@ impl KindError {
                     expected,
                 ))
             }
-            KindReason::EffectArgumentCount => None,
+            KindReason::EffectArgumentCount
+            | KindReason::UnusedIndexParameter
+            | KindReason::IndexFreeArgument => None,
             KindReason::ExpectedType | KindReason::NotApplicable => {
                 let found = self.diagnostic.found.as_deref()?;
                 Some((
@@ -280,7 +300,10 @@ impl KindError {
     pub const fn expected_kind(&self) -> Option<&Kind> {
         match &self.expectation {
             KindExpectation::Exact(kind) => Some(kind),
-            KindExpectation::Function { .. } | KindExpectation::EffectArguments { .. } => None,
+            KindExpectation::Function { .. }
+            | KindExpectation::EffectArguments { .. }
+            | KindExpectation::IndexFree
+            | KindExpectation::IndexOccurrence => None,
         }
     }
 
@@ -2210,6 +2233,55 @@ impl<'a> KindEnvironments<'a> {
         )?)))
     }
 
+    fn expect_index_free_argument(
+        &self,
+        argument: &KindedArgument,
+        span: Span,
+        budget: &mut SynthesisLedger<'_>,
+    ) -> Result<(), KindFailure> {
+        use crate::types::TypeStructureNode;
+        let found = crate::types::visit_argument_structure_with_budget(
+            argument,
+            &mut |n| budget.charge(n),
+            |node, work| {
+                let kind = match node {
+                    TypeStructureNode::Type(Type::Index(_)) => return Ok(true),
+                    TypeStructureNode::Type(Type::Variable(id)) => {
+                        self.delta.get(id).map(|fact| fact.fact.kind)
+                    }
+                    TypeStructureNode::Type(Type::Inference(id)) => {
+                        self.omega.get(id).map(|fact| fact.kind)
+                    }
+                    TypeStructureNode::Type(Type::Nominal(id)) => {
+                        self.xi.get(id).map(|fact| &fact.kind)
+                    }
+                    _ => None,
+                };
+                match kind {
+                    Some(kind) => crate::types::kind_contains_index_with_charge(kind, work),
+                    None => Ok(false),
+                }
+            },
+        )
+        .map_err(|()| {
+            KindFailure::resource(
+                span,
+                "index-free argument checking exceeded its work budget",
+            )
+        })?;
+        if found {
+            return Err(KindFailure::Source(Box::new(KindError {
+                diagnostic: Diagnostic::new(
+                    KindReason::IndexFreeArgument,
+                    SourceLabel::new(span, "this argument must be index-free"),
+                ),
+                expectation: KindExpectation::IndexFree,
+                found: None,
+            })));
+        }
+        Ok(())
+    }
+
     pub(crate) fn expect_interface_argument(
         &self,
         argument: &crate::resolved::ResolvedOwnerArgument,
@@ -3523,6 +3595,7 @@ impl<'a> KindEnvironments<'a> {
                 | Type::Unit
                 | Type::Variable(_)
                 | Type::Inference(_)
+                | Type::Index(_)
                 | Type::Nominal(_) => {
                     require_fact_node(node, span, budget)?;
                 }
@@ -4221,6 +4294,75 @@ impl<'a> KindEnvironments<'a> {
                             State::Complete(KindFact {
                                 kind: &TYPE_KIND,
 
+                                origin: None,
+                                occurrence: span,
+                            })
+                        }
+                        Type::Index(index) => {
+                            require_fact_node(node, span, budget)?;
+                            index.charge(&mut |n| budget.charge(n)).map_err(|()| {
+                                KindFailure::resource(
+                                    span,
+                                    "index formation exceeded its work budget",
+                                )
+                            })?;
+                            if let Some(mirror) = type_mirror {
+                                let Type::Index(mirror) = mirror else {
+                                    return Err(KindFailure::internal_cause(
+                                        span,
+                                        KindInternalCause::LinkedValueType,
+                                    ));
+                                };
+                                let order = index
+                                    .compare(mirror, &mut |n| budget.charge(n))
+                                    .map_err(|()| {
+                                        KindFailure::resource(
+                                            span,
+                                            "index comparison exceeded its work budget",
+                                        )
+                                    })?;
+                                if !order.is_eq() {
+                                    return Err(KindFailure::internal_cause(
+                                        span,
+                                        KindInternalCause::LinkedValueType,
+                                    ));
+                                }
+                            }
+                            if !index.is_canonical() {
+                                return Err(KindFailure::internal_cause(
+                                    span,
+                                    KindInternalCause::InvalidTypeProvenance,
+                                ));
+                            }
+                            use crate::types::IndexAtom;
+                            for atom in index.atoms() {
+                                charge_lookup_attempt(span, budget)?;
+                                let kind = match atom {
+                                    IndexAtom::Generator(id) => {
+                                        self.xi.get(&id).map(|fact| &fact.kind)
+                                    }
+                                    IndexAtom::Rigid(id) => {
+                                        if !variables.observe(id) {
+                                            return Err(KindFailure::internal_cause(
+                                                span,
+                                                KindInternalCause::BodyFreeConstructorOwner,
+                                            ));
+                                        }
+                                        self.delta.get(&id).map(|fact| fact.fact.kind)
+                                    }
+                                    IndexAtom::Inference(id) => {
+                                        self.omega.get(&id).map(|fact| fact.kind)
+                                    }
+                                };
+                                if kind.is_none_or(|kind| kind != index.kind()) {
+                                    return Err(KindFailure::internal_cause(
+                                        span,
+                                        KindInternalCause::InvalidTypeProvenance,
+                                    ));
+                                }
+                            }
+                            State::Complete(KindFact {
+                                kind: index.kind(),
                                 origin: None,
                                 occurrence: span,
                             })
@@ -5149,6 +5291,43 @@ pub(crate) fn canonical_body_free_environments<'a>(
                     )
                     .map_err(map_canonical_environment_retention_failure)?;
             }
+            Type::Index(index) => {
+                index
+                    .charge(&mut |n| discovery_budget.charge(n))
+                    .map_err(|()| CanonicalEnvironmentFailure::ConstraintResource)?;
+                for atom in index.atoms() {
+                    use crate::types::IndexAtom;
+                    match atom {
+                        IndexAtom::Generator(id) if !environments.contains_nominal(id) => {
+                            let Some(CanonicalNominalKind::Frozen { kind, origin }) =
+                                registry.nominal_kind(id)
+                            else {
+                                return Err(CanonicalEnvironmentFailure::InvalidState);
+                            };
+                            environments
+                                .insert_frozen_nominal(id, kind, origin, retention_budget)
+                                .map_err(map_canonical_environment_retention_failure)?;
+                        }
+                        IndexAtom::Rigid(id) if !environments.delta.contains_key(&id) => {
+                            let parameter = registry
+                                .type_variable(id)
+                                .ok_or(CanonicalEnvironmentFailure::InvalidState)?;
+                            environments
+                                .insert_declared(
+                                    id,
+                                    &parameter.kind,
+                                    parameter.origin.primary_span(),
+                                    retention_budget,
+                                )
+                                .map_err(map_canonical_environment_retention_failure)?;
+                        }
+                        IndexAtom::Inference(_) => {
+                            return Err(CanonicalEnvironmentFailure::InvalidState);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             Type::Nominal(identity) => {
                 discovery_budget
                     .charge(1)
@@ -5354,7 +5533,14 @@ fn prepare_module_representation_kinds_inner<'a>(
             budget,
         )?;
         authenticate_owner_parameters(&module.registry, parameters, budget)?;
-        if nominal.declaration_kind == crate::resolved::ResolvedNominalDeclarationKind::Scope {
+        let fixed_kind = match nominal.declaration_kind {
+            crate::resolved::ResolvedNominalDeclarationKind::Scope => Some(&Kind::Scope),
+            crate::resolved::ResolvedNominalDeclarationKind::IndexGenerator { kind, .. } => {
+                Some(kind.kind())
+            }
+            _ => None,
+        };
+        if let Some(fixed_kind) = fixed_kind {
             if !parameters.is_empty()
                 || !nominal.constructors.is_empty()
                 || nominal.representation.is_some()
@@ -5366,7 +5552,7 @@ fn prepare_module_representation_kinds_inner<'a>(
             }
             environments.insert_frozen_nominal(
                 nominal.id,
-                &Kind::Scope,
+                fixed_kind,
                 nominal.origin.primary_span(),
                 budget,
             )?;
@@ -5936,12 +6122,21 @@ fn authenticate_imported_environments<'a>(
             nominal.origin.primary_span(),
             budget,
         )?;
-        environments.insert_nominal(
-            nominal.id,
-            &nominal.parameters,
-            nominal.origin.primary_span(),
-            budget,
-        )?;
+        match nominal.declaration_kind {
+            ResolvedNominalDeclarationKind::IndexGenerator { kind, .. } => environments
+                .insert_frozen_nominal(
+                    nominal.id,
+                    kind.kind(),
+                    nominal.origin.primary_span(),
+                    budget,
+                )?,
+            _ => environments.insert_nominal(
+                nominal.id,
+                &nominal.parameters,
+                nominal.origin.primary_span(),
+                budget,
+            )?,
+        }
     }
     for imported_interface in imported.interface_imports() {
         let interface = &imported_interface.fact;
@@ -6263,6 +6458,11 @@ fn check_interface_application_kinds(
             parameter.origin.primary_span(),
             budget,
         )?;
+        environments.expect_index_free_argument(
+            &argument.ty,
+            argument.span,
+            &mut SynthesisLedger::Resolved(budget),
+        )?;
     }
     Ok(())
 }
@@ -6535,6 +6735,11 @@ fn check_definition<'a>(
                 &mut determined,
                 budget,
             )?;
+            check_index_parameter_occurrences(
+                &global.interface.type_parameters,
+                &determined,
+                budget,
+            )?;
             for requirement in &global.interface.requirements {
                 let Some(checked) = authenticate_interface_application(
                     &requirement.application,
@@ -6584,6 +6789,7 @@ fn check_definition<'a>(
                 &mut determined,
                 budget,
             )?;
+            check_index_parameter_occurrences(&global.header.type_parameters, &determined, budget)?;
             for requirement in &global.header.requirements {
                 let Some(checked) = authenticate_interface_application(
                     &requirement.application,
@@ -6607,6 +6813,33 @@ fn check_definition<'a>(
         }
     }
     Ok(DeclarationKindOutcome::Checked)
+}
+
+fn check_index_parameter_occurrences(
+    parameters: &[crate::resolved::ResolvedTypeVariable],
+    present: &[TypeVariableId],
+    budget: &mut TypeWorkBudget,
+) -> Result<(), KindFailure> {
+    for parameter in parameters {
+        if !matches!(parameter.kind, Kind::Trace | Kind::Dimension) {
+            continue;
+        }
+        let span = parameter.origin.primary_span();
+        if !contains_type_variable_with_budget(present, parameter.id, span, budget)? {
+            return Err(KindFailure::Source(Box::new(KindError {
+                diagnostic: Diagnostic::new(
+                    KindReason::UnusedIndexParameter,
+                    SourceLabel::new(
+                        span,
+                        "this binder has no occurrence in the normalized signature",
+                    ),
+                ),
+                expectation: KindExpectation::IndexOccurrence,
+                found: None,
+            })));
+        }
+    }
+    Ok(())
 }
 
 fn collect_type_variables(
@@ -6733,6 +6966,19 @@ fn collect_type_variables(
                     span,
                     KindInternalCause::SchemeInDetermination,
                 ));
+            }
+            Type::Index(index) => {
+                index.charge(budget).map_err(|()| {
+                    KindFailure::resource(
+                        span,
+                        "index occurrence collection exceeded its work budget",
+                    )
+                })?;
+                for atom in index.atoms() {
+                    if let crate::types::IndexAtom::Rigid(id) = atom {
+                        retain_determined_variable(id, output, span, budget)?;
+                    }
+                }
             }
             Type::Bytes
             | Type::String
@@ -7548,7 +7794,7 @@ fn charge_kind_descendants_with_ledger(
         return charge_kind_descendants(kind, type_work);
     }
     match kind {
-        Kind::Type | Kind::EffectRow | Kind::Scope => Ok(()),
+        Kind::Type | Kind::EffectRow | Kind::Scope | Kind::Trace | Kind::Dimension => Ok(()),
         Kind::Arrow(domain, codomain) => {
             charge_kind_with_charge(domain, || budget.charge(1))?;
             charge_kind_with_charge(codomain, || budget.charge(1))
@@ -8284,8 +8530,9 @@ mod tests {
         // The arity and positional-kind passes each visit two declarations
         // and authenticate one application shape plus its IOTA membership
         // (eight). Positional synthesis and exact Type-kind comparison add
-        // three more.
-        const EXACT_WORK: usize = 11;
+        // three more. Checking for indices pays for the argument and its
+        // primitive type node.
+        const EXACT_WORK: usize = 13;
         let mut measured = TypeWorkBudget::unbounded();
         assert_eq!(preflight(&mut measured), Ok(true));
         assert_eq!(measured.used(), EXACT_WORK);

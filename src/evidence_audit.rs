@@ -3,10 +3,11 @@
 use crate::{
     interface::{ConstrainedScheme, EvidenceSlot, InterfaceConstraintBudget, MethodId},
     resolved::{
-        BinderId, ResolvedBlock, ResolvedDefinition, ResolvedDefinitionKind, ResolvedExpr,
-        ResolvedExprKind, ResolvedImplementation, ResolvedLocalDeclaration, ResolvedOccurrence,
-        ResolvedTermName,
+        BinderId, CheckedDefinition, CheckedImplementationBody, ResolvedBlock, ResolvedDefinition,
+        ResolvedDefinitionKind, ResolvedExpr, ResolvedExprKind, ResolvedImplementation,
+        ResolvedLocalDeclaration, ResolvedOccurrence, ResolvedTermName,
     },
+    types::TypeWorkBudget,
 };
 
 /// Failure while authenticating structural evidence before checked wrapping.
@@ -68,10 +69,89 @@ where
         }
     }
 
+    visit_body(&mut pending, budget, |expression, budget| {
+        if let ResolvedExprKind::Occurrence(occurrence) = &expression.kind {
+            audit_occurrence(
+                occurrence,
+                &mut global_scheme,
+                &mut method_known,
+                &mut slot_ready,
+                budget,
+            )?;
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn visit_checked_bodies(
+    definitions: &[CheckedDefinition],
+    implementations: &[CheckedImplementationBody],
+    budget: &mut TypeWorkBudget,
+    mut visit: impl FnMut(
+        BinderId,
+        &ResolvedExpr,
+        &mut TypeWorkBudget,
+    ) -> Result<(), EvidenceAuditFailure>,
+) -> Result<(), EvidenceAuditFailure> {
+    let mut pending = Vec::new();
+    for definition in definitions {
+        budget.pay(1)?;
+        let binder = match definition.kind() {
+            ResolvedDefinitionKind::Equational(global)
+            | ResolvedDefinitionKind::ForeignConstant(global) => {
+                reserve_and_push_equations(&mut pending, &global.equations, budget)?;
+                global.interface.name.id
+            }
+            ResolvedDefinitionKind::InlineOperational(global) => {
+                push_block(&mut pending, &global.body, budget)?;
+                global.header.name.id
+            }
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => continue,
+        };
+        visit_body(&mut pending, budget, |expression, budget| {
+            visit(binder, expression, budget)
+        })?;
+    }
+    for implementation in implementations {
+        budget.pay(1)?;
+        for group in implementation.method_groups() {
+            budget.pay(1)?;
+            reserve_and_push_equations(&mut pending, &group.equations, budget)?;
+            visit_body(&mut pending, budget, |expression, budget| {
+                visit(group.binder.id, expression, budget)
+            })?;
+        }
+    }
+    Ok(())
+}
+
+trait BodyWork {
+    fn pay(&mut self, work: usize) -> Result<(), EvidenceAuditFailure>;
+}
+
+impl BodyWork for InterfaceConstraintBudget {
+    fn pay(&mut self, work: usize) -> Result<(), EvidenceAuditFailure> {
+        self.charge(work)
+            .map_err(|()| EvidenceAuditFailure::ConstraintResource)
+    }
+}
+
+impl BodyWork for TypeWorkBudget {
+    fn pay(&mut self, work: usize) -> Result<(), EvidenceAuditFailure> {
+        self.charge(work)
+            .map_err(|()| EvidenceAuditFailure::ConstraintResource)
+    }
+}
+
+fn visit_body<'a, B: BodyWork>(
+    pending: &mut Vec<&'a ResolvedExpr>,
+    budget: &mut B,
+    mut visit: impl FnMut(&'a ResolvedExpr, &mut B) -> Result<(), EvidenceAuditFailure>,
+) -> Result<(), EvidenceAuditFailure> {
     while let Some(expression) = pending.pop() {
-        budget
-            .charge(1)
-            .map_err(|()| EvidenceAuditFailure::ConstraintResource)?;
+        budget.pay(1)?;
+        visit(expression, budget)?;
         match &expression.kind {
             ResolvedExprKind::Hole(_) => return Err(EvidenceAuditFailure::InvalidState),
             ResolvedExprKind::String(_)
@@ -80,21 +160,13 @@ where
             | ResolvedExprKind::Boolean(_)
             | ResolvedExprKind::Unit
             | ResolvedExprKind::Constructor(_) => {}
-            ResolvedExprKind::Occurrence(occurrence) => {
-                audit_occurrence(
-                    occurrence,
-                    &mut global_scheme,
-                    &mut method_known,
-                    &mut slot_ready,
-                    budget,
-                )?;
-            }
+            ResolvedExprKind::Occurrence(_) => {}
             ResolvedExprKind::Tuple(elements) => {
-                reserve_and_extend(&mut pending, elements.iter(), budget)?;
+                reserve_and_extend(pending, elements.iter(), budget)?;
             }
             ResolvedExprKind::Apply(application) => {
                 reserve_and_extend(
-                    &mut pending,
+                    pending,
                     [application.function.as_ref(), application.argument.as_ref()],
                     budget,
                 )?;
@@ -103,14 +175,14 @@ where
             | ResolvedExprKind::Multiply(binary)
             | ResolvedExprKind::Equal(binary) => {
                 reserve_and_extend(
-                    &mut pending,
+                    pending,
                     [binary.left.as_ref(), binary.right.as_ref()],
                     budget,
                 )?;
             }
-            ResolvedExprKind::Block(block) => push_block(&mut pending, block, budget)?,
+            ResolvedExprKind::Block(block) => push_block(pending, block, budget)?,
             ResolvedExprKind::Function(function) => {
-                push_block(&mut pending, &function.body, budget)?;
+                push_block(pending, &function.body, budget)?;
             }
             ResolvedExprKind::Match(matched) => {
                 let additional = matched
@@ -118,7 +190,7 @@ where
                     .len()
                     .checked_add(1)
                     .ok_or(EvidenceAuditFailure::ConstraintResource)?;
-                reserve_work(&mut pending, additional, budget)?;
+                reserve_work(pending, additional, budget)?;
                 pending.push(matched.scrutinee.as_ref());
                 pending.extend(matched.arms.iter().map(|arm| &arm.body));
             }
@@ -171,7 +243,7 @@ where
 fn reserve_and_push_equations<'a>(
     pending: &mut Vec<&'a ResolvedExpr>,
     equations: &'a [crate::resolved::ResolvedEquation],
-    budget: &mut InterfaceConstraintBudget,
+    budget: &mut impl BodyWork,
 ) -> Result<(), EvidenceAuditFailure> {
     reserve_and_extend(
         pending,
@@ -183,18 +255,14 @@ fn reserve_and_push_equations<'a>(
 fn push_block<'a>(
     pending: &mut Vec<&'a ResolvedExpr>,
     block: &'a ResolvedBlock,
-    budget: &mut InterfaceConstraintBudget,
+    budget: &mut impl BodyWork,
 ) -> Result<(), EvidenceAuditFailure> {
     let mut additional = 1usize;
     for declaration in &block.declarations {
-        budget
-            .charge(1)
-            .map_err(|()| EvidenceAuditFailure::ConstraintResource)?;
+        budget.pay(1)?;
         let initializers = match declaration {
             ResolvedLocalDeclaration::Evidence(source) => {
-                budget
-                    .charge(source.method_groups.len())
-                    .map_err(|()| EvidenceAuditFailure::ConstraintResource)?;
+                budget.pay(source.method_groups.len())?;
                 source
                     .method_groups
                     .iter()
@@ -237,7 +305,7 @@ fn push_block<'a>(
 fn reserve_and_extend<'a, I>(
     pending: &mut Vec<&'a ResolvedExpr>,
     expressions: I,
-    budget: &mut InterfaceConstraintBudget,
+    budget: &mut impl BodyWork,
 ) -> Result<(), EvidenceAuditFailure>
 where
     I: IntoIterator<Item = &'a ResolvedExpr>,
@@ -252,11 +320,9 @@ where
 fn reserve_work<T>(
     pending: &mut Vec<T>,
     additional: usize,
-    budget: &mut InterfaceConstraintBudget,
+    budget: &mut impl BodyWork,
 ) -> Result<(), EvidenceAuditFailure> {
-    budget
-        .charge(additional)
-        .map_err(|()| EvidenceAuditFailure::ConstraintResource)?;
+    budget.pay(additional)?;
     pending
         .try_reserve(additional)
         .map_err(|_| EvidenceAuditFailure::ConstraintResource)
@@ -377,6 +443,7 @@ mod tests {
         span: Span,
     ) -> ConstrainedScheme {
         ConstrainedScheme {
+            index_free_parameters: Box::new([]),
             type_parameters: Box::new([]),
             requirements: vec![CheckedRequirement {
                 id: RequirementId::new(RequirementOwner::Global(owner), 0),

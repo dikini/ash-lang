@@ -2682,6 +2682,7 @@ fn collect_hygienic_validation_premises<'a>(
                         binder: def.binder,
                         defining_module: owner_slot.canonical_id.clone(),
                         core_type: def.core_type.clone(),
+                        index_free_parameters: def.scheme.index_free_parameters.clone(),
                         runtime_safe: def.runtime_safe,
                         direct_intrinsic: direct_map.get(&def.binder).copied(),
                     });

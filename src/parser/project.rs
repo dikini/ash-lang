@@ -666,6 +666,7 @@ fn validate_shallow_shape(
             while shape.peek_node_is(NodeKind::ForeignLibrary)
                 || shape.peek_node_is(NodeKind::ForeignAbstractDeclaration)
                 || shape.peek_node_is(NodeKind::TypeDeclaration)
+                || shape.peek_node_is(NodeKind::IndexDeclaration)
                 || shape.peek_node_is(NodeKind::NewtypeDeclaration)
                 || shape.peek_node_is(NodeKind::InterfaceDeclaration)
                 || shape.peek_node_is(NodeKind::EffectDeclaration)
@@ -1146,6 +1147,16 @@ fn validate_shallow_shape(
                     })?;
                 }
             }
+        }
+        NodeKind::IndexDeclaration => {
+            shape.optional_token(&TokenKind::Pub)?;
+            shape.token_matching(
+                |kind| matches!(kind, TokenKind::Identifier(name) if name == "index"),
+            )?;
+            shape.token_matching(
+                |kind| matches!(kind, TokenKind::Identifier(name) if matches!(name.as_str(), "event" | "unit")),
+            )?;
+            shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
         }
         NodeKind::TypeDeclaration => {
             if shape.peek_token_is(&TokenKind::Pub) {
@@ -1660,12 +1671,13 @@ fn validate_shallow_shape(
             shape.node(NodeKind::Type)?;
         }
         NodeKind::Type => {
-            if shape.peek_node_is(NodeKind::QualifiedType) {
-                shape.node(NodeKind::QualifiedType)?;
-            } else {
-                shape.node(NodeKind::AtomicType)?;
-            }
-            if shape.peek_token_is(&TokenKind::Arrow) {
+            shape.atomic_type()?;
+            if shape.peek_token_matches(|kind| index_operator(kind).is_some()) {
+                while shape.peek_token_matches(|kind| index_operator(kind).is_some()) {
+                    shape.token_matching(|kind| index_operator(kind).is_some())?;
+                    shape.atomic_type()?;
+                }
+            } else if shape.peek_token_is(&TokenKind::Arrow) {
                 shape.token(&TokenKind::Arrow)?;
                 shape.node(NodeKind::Type)?;
                 if shape.peek_token_is(&TokenKind::Bang) {
@@ -1781,7 +1793,7 @@ fn validate_shallow_shape(
             } else {
                 shape.token_matching(|kind| {
                     matches!(kind, TokenKind::UpperIdentifier(name)
-                        if name == "Type" || name == "EffectRow" || name == "Scope")
+                        if matches!(name.as_str(), "Type" | "EffectRow" | "Scope" | "Trace" | "Dimension"))
                 })?;
             }
             if shape.peek_token_is(&TokenKind::Arrow) {
@@ -1797,6 +1809,14 @@ fn validate_shallow_shape(
         NodeKind::AtomicType => {
             if shape.peek_node_is(NodeKind::ParenthesizedType) {
                 shape.node(NodeKind::ParenthesizedType)?;
+            } else if shape.peek_node_is(NodeKind::TraceLiteral) {
+                shape.node(NodeKind::TraceLiteral)?;
+            } else if shape.peek_token_matches(
+                |kind| matches!(kind, TokenKind::Integer(value) if value.to_i64() == Some(1)),
+            ) {
+                shape.token_matching(
+                    |kind| matches!(kind, TokenKind::Integer(value) if value.to_i64() == Some(1)),
+                )?;
             } else {
                 if shape.peek_node_is(NodeKind::QualifiedName) {
                     shape.node(NodeKind::QualifiedName)?;
@@ -1823,6 +1843,24 @@ fn validate_shallow_shape(
                     shape.token(&TokenKind::Greater)?;
                 }
             }
+        }
+        NodeKind::TraceLiteral => {
+            shape.token(&TokenKind::LeftBracket)?;
+            if !shape.peek_token_is(&TokenKind::RightBracket) {
+                loop {
+                    if shape.peek_node_is(NodeKind::QualifiedName) {
+                        shape.node(NodeKind::QualifiedName)?;
+                    } else {
+                        shape
+                            .token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
+                    }
+                    if !shape.peek_token_is(&TokenKind::Comma) {
+                        break;
+                    }
+                    shape.token(&TokenKind::Comma)?;
+                }
+            }
+            shape.token(&TokenKind::RightBracket)?;
         }
         NodeKind::ParenthesizedType => {
             shape.token(&TokenKind::LeftParen)?;
@@ -2090,6 +2128,14 @@ impl<'a> ShapeCursor<'a> {
         }
     }
 
+    fn atomic_type(&mut self) -> Result<(), ProjectionError> {
+        if self.peek_node_is(NodeKind::QualifiedType) {
+            self.node(NodeKind::QualifiedType)
+        } else {
+            self.node(NodeKind::AtomicType)
+        }
+    }
+
     fn any_node(&mut self) -> Result<(), ProjectionError> {
         let Some(ConcreteElement::Node(_)) = self.children.get(self.position) else {
             return malformed(InternalReason::UnexpectedShape);
@@ -2249,6 +2295,10 @@ impl ModuleProjection {
             NodeKind::TypeDeclaration => {
                 declaration_order.push(SurfaceDeclarationIndex::Type(type_declarations.len()));
                 type_declarations.push(project_type_declaration(source, child, tokens)?);
+            }
+            NodeKind::IndexDeclaration => {
+                declaration_order.push(SurfaceDeclarationIndex::Type(type_declarations.len()));
+                type_declarations.push(project_index_declaration(source, child, tokens)?);
             }
             NodeKind::NewtypeDeclaration => {
                 declaration_order.push(SurfaceDeclarationIndex::Type(type_declarations.len()));
@@ -7456,6 +7506,46 @@ fn project_type_declaration(
     )
 }
 
+fn project_index_declaration(
+    source: &SourceFile,
+    node: &ConcreteNode,
+    tokens: &ProjectionTokens<'_>,
+) -> Result<SurfaceTypeDeclaration, ProjectionError> {
+    use crate::types::IndexGeneratorKind;
+    require_kind(node, NodeKind::IndexDeclaration)?;
+    let mut words = direct_tokens(node, tokens);
+    let first = words.next().ok_or(ProjectionError::MalformedTree(
+        InternalReason::UnexpectedShape,
+    ))?;
+    let public = first.kind == TokenKind::Pub;
+    if public {
+        let _ = words.next();
+    }
+    let generator = match words.next().as_deref().map(|token| &token.kind) {
+        Some(TokenKind::Identifier(kind)) if kind == "event" => IndexGeneratorKind::Event,
+        Some(TokenKind::Identifier(kind)) if kind == "unit" => IndexGeneratorKind::Unit,
+        _ => return malformed(InternalReason::UnexpectedShape),
+    };
+    let name = surface_name(words.next().ok_or(ProjectionError::MalformedTree(
+        InternalReason::UnexpectedShape,
+    ))?)?;
+    Ok(SurfaceTypeDeclaration {
+        declaration_kind: SurfaceNominalDeclarationKind::IndexGenerator(generator),
+        usage: crate::types::ValueUsage::Unrestricted,
+        visibility: if public {
+            SurfaceTypeVisibility::PublicOpaque
+        } else {
+            SurfaceTypeVisibility::Private
+        },
+        name,
+        parameters: Vec::new(),
+        constructors: Vec::new(),
+        foreign_representation: None,
+        span: node_span(source, node, tokens)?,
+        generated_parameters: None,
+    })
+}
+
 fn project_newtype_declaration(
     source: &SourceFile,
     node: &ConcreteNode,
@@ -7484,6 +7574,9 @@ fn project_nominal_declaration(
         SurfaceNominalDeclarationKind::Newtype => require_kind(node, NodeKind::NewtypeDeclaration)?,
         SurfaceNominalDeclarationKind::ForeignAbstract => {
             return qualified::foreign_abstract(source, node, tokens);
+        }
+        SurfaceNominalDeclarationKind::IndexGenerator(_) => {
+            return project_index_declaration(source, node, tokens);
         }
     }
     if !consumed_deriving && child_nodes(node).any(|child| child.kind == NodeKind::DerivingClause) {
@@ -12423,11 +12516,21 @@ fn inherit_type_frame(ty: &mut SurfaceType, frame: &std::sync::Arc<crate::syntax
                 }
             }
             SurfaceTypeKind::RowArgument(row) => inherit_row_frame(row, &mut pending, frame),
+            SurfaceTypeKind::TraceLiteral(events) => {
+                for event in events {
+                    inherit_reference_frame(event, frame);
+                }
+            }
+            SurfaceTypeKind::IndexChain { first, rest } => {
+                pending.push(first);
+                pending.extend(rest.iter_mut().map(|(_, operand)| operand));
+            }
             SurfaceTypeKind::Int
             | SurfaceTypeKind::Bytes
             | SurfaceTypeKind::String
             | SurfaceTypeKind::Bool
-            | SurfaceTypeKind::Unit => {}
+            | SurfaceTypeKind::Unit
+            | SurfaceTypeKind::DimensionIdentity => {}
         }
     }
 }
@@ -12642,6 +12745,8 @@ fn project_kind(
             TokenKind::UpperIdentifier(name) if name == "Type" => SurfaceKindKind::Type,
             TokenKind::UpperIdentifier(name) if name == "EffectRow" => SurfaceKindKind::EffectRow,
             TokenKind::UpperIdentifier(name) if name == "Scope" => SurfaceKindKind::Scope,
+            TokenKind::UpperIdentifier(name) if name == "Trace" => SurfaceKindKind::Trace,
+            TokenKind::UpperIdentifier(name) if name == "Dimension" => SurfaceKindKind::Dimension,
             _ => return malformed(InternalReason::UnexpectedShape),
         };
         SurfaceKind {
@@ -12788,6 +12893,25 @@ fn project_type_inner(
                     continue;
                 }
                 require_kind(node, NodeKind::Type)?;
+                let mut operators = Vec::new();
+                for operator in
+                    direct_tokens(node, tokens).filter_map(|token| index_operator(&token.kind))
+                {
+                    reserve_type_projection_growth(&mut operators, 1, &mut budget)?;
+                    operators.push(operator);
+                }
+                if !operators.is_empty() {
+                    reserve_type_projection_growth(&mut tasks, operators.len() + 2, &mut budget)?;
+                    tasks.push(TypeTask::FinishIndexChain {
+                        operators,
+                        span: node_span(source, node, tokens)?,
+                    });
+                    tasks.extend(node.children.iter().rev().filter_map(|child| match child {
+                        ConcreteElement::Node(atomic) => Some(TypeTask::VisitAtomic(atomic)),
+                        _ => None,
+                    }));
+                    continue;
+                }
                 let atomic = if let Some(qualified) =
                     optional_child_of_kind(node, NodeKind::QualifiedType)?
                 {
@@ -12819,7 +12943,35 @@ fn project_type_inner(
                 }
             }
             TypeTask::VisitAtomic(node) => {
-                if node.kind == NodeKind::QualifiedType {
+                if let Some(literal) = optional_child_of_kind(node, NodeKind::TraceLiteral)? {
+                    let mut events = Vec::new();
+                    for child in &literal.children {
+                        let event = match child {
+                            ConcreteElement::Node(name) => SurfaceReference::Qualified(
+                                project_qualified_name(source, name, tokens)?,
+                            ),
+                            ConcreteElement::Token(index) => {
+                                let token = tokens.projection_token(*index).ok_or(
+                                    ProjectionError::MalformedTree(InternalReason::TokenOutOfRange),
+                                )?;
+                                if !token.is_upper_identifier() {
+                                    continue;
+                                }
+                                SurfaceReference::Unqualified(surface_name(token)?)
+                            }
+                            _ => return malformed(InternalReason::UnexpectedShape),
+                        };
+                        reserve_type_projection_growth(&mut events, 1, &mut budget)?;
+                        events.push(event);
+                    }
+                    reserve_type_projection_growth(&mut projected, 1, &mut budget)?;
+                    projected.push(SurfaceType {
+                        kind: SurfaceTypeKind::TraceLiteral(events),
+                        span: node_span(source, literal, tokens)?,
+                        diagnostic: None,
+                    });
+                    continue;
+                } else if node.kind == NodeKind::QualifiedType {
                     let support = optional_child_of_kind(node, NodeKind::ScopeSupport)?
                         .map(|support| qualified::support(source, support, tokens))
                         .transpose()?;
@@ -13056,6 +13208,27 @@ fn project_type_inner(
                 };
                 projected.span = span;
             }
+            TypeTask::FinishIndexChain { operators, span } => {
+                let count = operators.len() + 1;
+                let split =
+                    projected
+                        .len()
+                        .checked_sub(count)
+                        .ok_or(ProjectionError::MalformedTree(
+                            InternalReason::UnexpectedShape,
+                        ))?;
+                reserve_type_projection_move(count, &mut budget)?;
+                let mut operands = projected.drain(split..);
+                let first = Box::new(operands.next().expect("checked nonempty operator chain"));
+                let mut rest = Vec::new();
+                reserve_type_projection_growth(&mut rest, operators.len(), &mut budget)?;
+                rest.extend(operators.into_iter().zip(operands));
+                projected.push(SurfaceType {
+                    kind: SurfaceTypeKind::IndexChain { first, rest },
+                    span,
+                    diagnostic: None,
+                });
+            }
             TypeTask::FinishApplication {
                 constructor,
                 count,
@@ -13212,6 +13385,10 @@ enum TypeTask<'a> {
     },
     VisitType(&'a ConcreteNode),
     VisitAtomic(&'a ConcreteNode),
+    FinishIndexChain {
+        operators: Vec<crate::surface::SurfaceIndexOperator>,
+        span: Span,
+    },
     FinishFunction {
         span: Span,
         has_effects: bool,
@@ -13239,12 +13416,15 @@ fn project_atomic_primitive(
     tokens: &ProjectionTokens<'_>,
 ) -> Result<SurfaceType, ProjectionError> {
     let token = only_direct_token(node, tokens)?;
-    let kind = match token.kind {
+    let kind = match &token.kind {
         TokenKind::IntType => SurfaceTypeKind::Int,
         TokenKind::BytesType => SurfaceTypeKind::Bytes,
         TokenKind::StringType => SurfaceTypeKind::String,
         TokenKind::BoolType => SurfaceTypeKind::Bool,
         TokenKind::UnitType => SurfaceTypeKind::Unit,
+        TokenKind::Integer(value) if value.to_i64() == Some(1) => {
+            SurfaceTypeKind::DimensionIdentity
+        }
         TokenKind::UpperIdentifier(_) | TokenKind::Identifier(_) if token.is_upper_identifier() => {
             SurfaceTypeKind::Named(SurfaceReference::Unqualified(surface_name(token)?))
         }
@@ -13272,6 +13452,16 @@ fn project_atomic_primitive(
         },
         diagnostic,
     })
+}
+
+fn index_operator(kind: &TokenKind) -> Option<crate::surface::SurfaceIndexOperator> {
+    use crate::surface::SurfaceIndexOperator::{Concatenate, Divide, Multiply};
+    match kind {
+        TokenKind::PlusPlus => Some(Concatenate),
+        TokenKind::Star => Some(Multiply),
+        TokenKind::Slash => Some(Divide),
+        _ => None,
+    }
 }
 
 fn has_recovery(node: &ConcreteNode) -> bool {

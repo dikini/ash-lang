@@ -1509,6 +1509,11 @@ impl CheckedModule {
         &self.schemes
     }
 
+    #[cfg(test)]
+    pub(crate) fn schemes_mut_for_test(&mut self) -> &mut [CheckedGlobalScheme] {
+        &mut self.schemes
+    }
+
     pub(crate) fn typed_fragment(&self) -> Option<&crate::elaborate::CheckedTypedModule> {
         self.typed_fragment.as_ref()
     }
@@ -1766,6 +1771,23 @@ impl ResolvedModuleGroup {
             .as_ref()
             .and_then(|owner| owner.typed_fragment.as_ref())
             .or(self.typed_fragment.as_ref())
+    }
+
+    pub(crate) fn verify_index_restrictions<'a>(
+        &self,
+        imported: impl FnMut(BinderId) -> Option<&'a [u32]>,
+        work: &mut TypeWorkBudget,
+    ) -> Result<(), crate::elaborate::TypeError> {
+        if let Some(fragment) = self.typed_fragment() {
+            fragment.verify_index_restrictions(
+                self.schemes(),
+                self.definitions(),
+                self.implementations(),
+                imported,
+                work,
+            )?;
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -2683,10 +2705,23 @@ impl ImportedFacts {
             .map_err(|()| ImportedNominalMergeFailure::ConstraintResource)?;
         if candidate.declaration_kind == ResolvedNominalDeclarationKind::Scope
             || (candidate.constructor_count == 0
-                && candidate.declaration_kind != ResolvedNominalDeclarationKind::ForeignAbstract)
+                && !matches!(
+                    candidate.declaration_kind,
+                    ResolvedNominalDeclarationKind::ForeignAbstract
+                        | ResolvedNominalDeclarationKind::IndexGenerator { .. }
+                ))
             || (candidate.declaration_kind == ResolvedNominalDeclarationKind::ForeignAbstract
                 && (candidate.constructor_count != 0
                     || candidate.access == ImportedTypeAccess::Transparent))
+            || !valid_generator_shape(
+                candidate.declaration_kind,
+                candidate.access,
+                candidate.usage,
+                candidate.parameter_count != 0
+                    || candidate.constructor_count != 0
+                    || candidate.representation.is_some()
+                    || candidate.representation_provenance.is_some(),
+            )
             || candidate.parameter_count != candidate.parameters.len()
             || match candidate.access {
                 ImportedTypeAccess::Transparent => {
@@ -3294,12 +3329,39 @@ impl ImportedFacts {
     }
 }
 
+fn valid_generator_shape(
+    declaration_kind: ResolvedNominalDeclarationKind,
+    access: ImportedTypeAccess,
+    usage: crate::types::ValueUsage,
+    has_value_metadata: bool,
+) -> bool {
+    let ResolvedNominalDeclarationKind::IndexGenerator { public, .. } = declaration_kind else {
+        return true;
+    };
+    !has_value_metadata
+        && usage == crate::types::ValueUsage::Unrestricted
+        && (access == ImportedTypeAccess::Hidden || public && access == ImportedTypeAccess::Opaque)
+}
+
 fn imported_nominal_family_is_valid(fact: &ImportedNominalFact) -> bool {
     if fact.declaration_kind == ResolvedNominalDeclarationKind::Scope
         || (fact.constructor_count == 0
-            && fact.declaration_kind != ResolvedNominalDeclarationKind::ForeignAbstract)
+            && !matches!(
+                fact.declaration_kind,
+                ResolvedNominalDeclarationKind::ForeignAbstract
+                    | ResolvedNominalDeclarationKind::IndexGenerator { .. }
+            ))
         || (fact.declaration_kind == ResolvedNominalDeclarationKind::ForeignAbstract
             && (fact.constructor_count != 0 || fact.access == ImportedTypeAccess::Transparent))
+        || !valid_generator_shape(
+            fact.declaration_kind,
+            fact.access,
+            fact.usage,
+            fact.parameter_count != 0
+                || fact.constructor_count != 0
+                || fact.representation.is_some()
+                || fact.representation_provenance.is_some(),
+        )
         || matches!(fact.declaration_kind, ResolvedNominalDeclarationKind::Data)
             && fact.representation.is_some()
         || matches!(
@@ -4212,6 +4274,7 @@ impl Drop for CheckedImplementationMethodFact {
         drop(std::mem::replace(
             &mut self.scheme,
             ConstrainedScheme {
+                index_free_parameters: Box::new([]),
                 type_parameters: Box::new([]),
                 requirements: Box::new([]),
                 value_type: Type::Unit,
@@ -5606,6 +5669,7 @@ pub(crate) fn canonical_constructor_scheme(
         result.into_inner()
     };
     Ok(ConstrainedScheme {
+        index_free_parameters: Box::new([]),
         type_parameters: type_parameters.into_boxed_slice(),
         requirements: Box::new([]),
         value_type,
@@ -5996,6 +6060,18 @@ fn visit_summary_variables<'a>(
                         .try_reserve(instance.arguments().len())
                         .map_err(|_| ResolvedBuildFailure::ConstraintResource)?;
                     pending.extend(instance.arguments().iter().map(SummaryRoot::Argument));
+                }
+            }
+            SummaryRoot::Type(Type::Index(index)) => {
+                index.charge(&mut charge)?;
+                for atom in index.atoms() {
+                    match atom {
+                        crate::types::IndexAtom::Rigid(id) => visit(id)?,
+                        crate::types::IndexAtom::Inference(_) => {
+                            return Err(ResolvedBuildFailure::InvalidState);
+                        }
+                        crate::types::IndexAtom::Generator(_) => {}
+                    }
                 }
             }
             SummaryRoot::Type(Type::Variable(identity)) => visit(*identity)?,
@@ -6865,6 +6941,16 @@ fn same_constrained_schemes_with_constraint_budget(
     right: &ConstrainedScheme,
     constraint_work: &mut crate::interface::InterfaceConstraintBudget,
 ) -> Result<bool, ResolvedBuildFailure> {
+    constraint_work
+        .charge(
+            left.index_free_parameters
+                .len()
+                .saturating_add(right.index_free_parameters.len()),
+        )
+        .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
+    if left.index_free_parameters != right.index_free_parameters {
+        return Ok(false);
+    }
     if left.type_parameters.len() != right.type_parameters.len()
         || left.requirements.len() != right.requirements.len()
     {
@@ -6956,6 +7042,16 @@ fn same_constrained_schemes_with_constraint_budget_observing_nominals(
     constraint_work: &mut crate::interface::InterfaceConstraintBudget,
     nominal_identities: &mut MatchedNominalIdentities,
 ) -> Result<bool, ResolvedBuildFailure> {
+    constraint_work
+        .charge(
+            left.index_free_parameters
+                .len()
+                .saturating_add(right.index_free_parameters.len()),
+        )
+        .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
+    if left.index_free_parameters != right.index_free_parameters {
+        return Ok(false);
+    }
     if left.type_parameters.len() != right.type_parameters.len()
         || left.requirements.len() != right.requirements.len()
     {
@@ -8370,9 +8466,22 @@ impl ExportSummary {
                 || nominal.declaration_kind == ResolvedNominalDeclarationKind::Scope
                 || nominal.declaration_kind == ResolvedNominalDeclarationKind::Newtype
                     && !matches!(&nominal.origin, Origin::Source(_))
+                || !valid_generator_shape(
+                    nominal.declaration_kind,
+                    nominal.access.into(),
+                    nominal.usage,
+                    nominal.parameter_count != 0
+                        || nominal.constructor_count != 0
+                        || nominal.representation.is_some()
+                        || nominal.representation_provenance.is_some(),
+                )
                 || nominal.parameter_count != nominal.parameters.len()
                 || (nominal.constructor_count == 0
-                    && nominal.declaration_kind != ResolvedNominalDeclarationKind::ForeignAbstract)
+                    && !matches!(
+                        nominal.declaration_kind,
+                        ResolvedNominalDeclarationKind::ForeignAbstract
+                            | ResolvedNominalDeclarationKind::IndexGenerator { .. }
+                    ))
                 || (nominal.declaration_kind == ResolvedNominalDeclarationKind::ForeignAbstract
                     && (nominal.constructor_count != 0
                         || nominal.access != ExportedTypeAccess::Opaque))
@@ -8488,14 +8597,22 @@ impl ExportSummary {
                 &mut environments,
                 type_work,
             )?;
-            environments
-                .insert_nominal(
+            match nominal.declaration_kind {
+                ResolvedNominalDeclarationKind::IndexGenerator { kind, .. } => environments
+                    .insert_frozen_nominal(
+                        nominal.id,
+                        kind.kind(),
+                        nominal.origin.primary_span(),
+                        type_work,
+                    ),
+                _ => environments.insert_nominal(
                     nominal.id,
                     &nominal.parameters,
                     nominal.origin.primary_span(),
                     type_work,
-                )
-                .map_err(map_summary_kind_failure)?;
+                ),
+            }
+            .map_err(map_summary_kind_failure)?;
             if (nominal.id.module() == self.module)
                 && let (Some(representation), Some(provenance)) =
                     (representation, representation_provenance)
@@ -8542,9 +8659,22 @@ impl ExportSummary {
                 || nominal.declaration_kind == ResolvedNominalDeclarationKind::Scope
                 || nominal.declaration_kind == ResolvedNominalDeclarationKind::Newtype
                     && !matches!(&nominal.origin, Origin::Source(_))
+                || !valid_generator_shape(
+                    nominal.declaration_kind,
+                    nominal.access,
+                    nominal.usage,
+                    nominal.parameter_count != 0
+                        || nominal.constructor_count != 0
+                        || nominal.representation.is_some()
+                        || nominal.representation_provenance.is_some(),
+                )
                 || nominal.parameter_count != nominal.parameters.len()
                 || (nominal.constructor_count == 0
-                    && nominal.declaration_kind != ResolvedNominalDeclarationKind::ForeignAbstract)
+                    && !matches!(
+                        nominal.declaration_kind,
+                        ResolvedNominalDeclarationKind::ForeignAbstract
+                            | ResolvedNominalDeclarationKind::IndexGenerator { .. }
+                    ))
                 || (nominal.declaration_kind == ResolvedNominalDeclarationKind::ForeignAbstract
                     && (nominal.constructor_count != 0
                         || nominal.access == ImportedTypeAccess::Transparent
@@ -8597,14 +8727,22 @@ impl ExportSummary {
                 &mut environments,
                 type_work,
             )?;
-            environments
-                .insert_nominal(
+            match nominal.declaration_kind {
+                ResolvedNominalDeclarationKind::IndexGenerator { kind, .. } => environments
+                    .insert_frozen_nominal(
+                        nominal.id,
+                        kind.kind(),
+                        nominal.origin.primary_span(),
+                        type_work,
+                    ),
+                _ => environments.insert_nominal(
                     nominal.id,
                     &nominal.parameters,
                     nominal.origin.primary_span(),
                     type_work,
-                )
-                .map_err(map_summary_kind_failure)?;
+                ),
+            }
+            .map_err(map_summary_kind_failure)?;
             if (nominal.id.module() == self.module)
                 && let (Some(representation), Some(provenance)) = (
                     nominal.representation.as_ref(),
@@ -14288,6 +14426,14 @@ fn visit_type_identity_references(
                 }
                 schedule(&mut work, Task::Type(shape), budget)?;
             }
+            Task::Type(Type::Index(index)) => {
+                index.charge(budget)?;
+                for atom in index.atoms() {
+                    if let crate::types::IndexAtom::Generator(id) = atom {
+                        visit(TypeIdentityReference::Nominal(id), budget)?;
+                    }
+                }
+            }
             Task::Type(Type::Nominal(identity)) => {
                 visit(TypeIdentityReference::Nominal(*identity), budget)?
             }
@@ -17514,9 +17660,13 @@ impl ResolvedRegistry {
             .checking_nominals()
             .filter(|fact| fact.access != ImportedTypeAccess::Transparent)
         {
+            let result = match fact.declaration_kind {
+                ResolvedNominalDeclarationKind::IndexGenerator { kind, .. } => kind.kind().clone(),
+                _ => Kind::Type,
+            };
             let kind = clone_arrows_with_budget(
                 fact.parameters.iter().map(|parameter| &parameter.kind),
-                Kind::Type,
+                result,
                 budget,
             )
             .map_err(|()| ResolvedBuildFailure::TypeResource)?;
@@ -18479,9 +18629,14 @@ impl ResolvedRegistry {
     pub(crate) fn nominal_kind(&self, id: NominalTypeId) -> Option<CanonicalNominalKind<'_>> {
         static SCOPE_KIND: Kind = Kind::Scope;
         if let Some(nominal) = self.nominal(id) {
-            if nominal.declaration_kind == ResolvedNominalDeclarationKind::Scope {
+            let fixed_kind = match nominal.declaration_kind {
+                ResolvedNominalDeclarationKind::Scope => Some(&SCOPE_KIND),
+                ResolvedNominalDeclarationKind::IndexGenerator { kind, .. } => Some(kind.kind()),
+                _ => None,
+            };
+            if let Some(kind) = fixed_kind {
                 return Some(CanonicalNominalKind::Frozen {
-                    kind: &SCOPE_KIND,
+                    kind,
                     origin: nominal.origin.primary_span(),
                 });
             }
@@ -18884,6 +19039,25 @@ impl ResolvedRegistry {
         self.display_type_with_inference(ty, true)
     }
 
+    pub(crate) fn display_index(&self, index: &crate::types::AlgebraicIndex) -> String {
+        std::fmt::from_fn(|out| {
+            index.fmt_with(out, |atom| match atom {
+                crate::types::IndexAtom::Generator(id) => self
+                    .nominal(id)
+                    .map(|fact| fact.spelling.as_str())
+                    .or_else(|| self.abstract_nominal_names.get(&id).map(String::as_str))
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("index#{}:{}", id.module(), id.declaration())),
+                crate::types::IndexAtom::Rigid(id) => self
+                    .type_variable(id)
+                    .map(|fact| fact.spelling.clone())
+                    .unwrap_or_else(|| format!("T{}", id.local())),
+                crate::types::IndexAtom::Inference(id) => format!("?{}", id.value()),
+            })
+        })
+        .to_string()
+    }
+
     pub(crate) fn display_source_argument(
         &self,
         argument: &crate::types::KindedArgument,
@@ -18891,7 +19065,11 @@ impl ResolvedRegistry {
         self.display_structural_with_inference(None, Some(argument), true)
     }
 
-    fn display_type_with_inference(&self, ty: &Type, anonymous_inference: bool) -> String {
+    pub(crate) fn display_type_with_inference(
+        &self,
+        ty: &Type,
+        anonymous_inference: bool,
+    ) -> String {
         self.display_structural_with_inference(Some(ty), None, anonymous_inference)
     }
 
@@ -18919,6 +19097,7 @@ impl ResolvedRegistry {
         }];
         while let Some(task) = work.pop() {
             match task {
+                Task::Type(Type::Index(index)) => output.push_str(&self.display_index(index)),
                 Task::Type(Type::Qualified(_, _, _)) => {
                     if let Task::Type(ty) = task {
                         output.push_str(&ty.to_string());
@@ -19571,6 +19750,13 @@ pub enum ResolvedNominalDeclarationKind {
     ForeignAbstract,
     /// A constructorless generative lexical scope identity.
     Scope,
+    /// A constructorless index generator in the module type namespace.
+    IndexGenerator {
+        /// The generator family authenticated at its declaration.
+        kind: crate::types::IndexGeneratorKind,
+        /// Whether the source declaration exposes its spelling.
+        public: bool,
+    },
 }
 
 /// Resolved metadata for one nominal declaration.
@@ -21081,6 +21267,14 @@ pub(crate) struct ResolvedHandlerSelection {
     pub(crate) keys: Vec<ResolvedHandlerAlias>,
     pub(crate) slots: Vec<BinderId>,
     pub(crate) call_slots: Vec<Arc<ResolvedCallPredicateSlot>>,
+    pub(crate) installed_keys: Vec<crate::types::EffectInstance>,
+    pub(crate) span: Span,
+}
+
+impl ResolvedHandlerSelection {
+    pub(crate) fn has_routes(&self) -> bool {
+        !self.keys.is_empty() || !self.call_slots.is_empty()
+    }
 }
 
 /// A route to a lexical handler, optionally with an exact-key presence check.
@@ -24344,6 +24538,7 @@ mod tests {
                 capture: crate::core::capture::CaptureValueSummary::default(),
                 binder,
                 scheme: ConstrainedScheme {
+                    index_free_parameters: Box::new([]),
                     type_parameters: Box::new([]),
                     requirements: Box::new([requirement(0), requirement(1)]),
                     value_type: Type::Unit,
@@ -24542,6 +24737,7 @@ mod tests {
                         capture: crate::core::capture::CaptureValueSummary::default(),
                         binder,
                         scheme: ConstrainedScheme {
+                            index_free_parameters: Box::new([]),
                             type_parameters: Box::new([]),
                             requirements: Box::new([]),
                             value_type: Type::Forall(
@@ -25075,6 +25271,7 @@ mod tests {
                         method,
                         binder: BinderId::resolved(summary.module, 0),
                         scheme: ConstrainedScheme {
+                            index_free_parameters: Box::new([]),
                             type_parameters: Box::new([]),
                             requirements: Box::new([]),
                             value_type: Type::Function(Box::new(Type::Int), Box::new(Type::Int)),
@@ -25249,6 +25446,7 @@ mod tests {
                             capture: crate::core::capture::CaptureValueSummary::default(),
                             binder,
                             scheme: ConstrainedScheme {
+                                index_free_parameters: Box::new([]),
                                 type_parameters: Box::new([]),
                                 requirements: Box::new([]),
                                 value_type: if index == 1
@@ -25367,6 +25565,7 @@ mod tests {
                             spelling: "Make".to_owned(),
                             payload: None,
                             scheme: ConstrainedScheme {
+                                index_free_parameters: Box::new([]),
                                 type_parameters: Box::new([(retained_parameter, Kind::Type)]),
                                 requirements: Box::new([]),
                                 value_type: Type::Application(
@@ -25973,6 +26172,7 @@ mod tests {
             binder: global_binder,
             spelling: "wide".to_owned(),
             scheme: ConstrainedScheme {
+                index_free_parameters: Box::new([]),
                 type_parameters: global_parameters
                     .iter()
                     .map(|parameter| (parameter.id, Kind::Type))
@@ -26017,6 +26217,7 @@ mod tests {
                 method: implementation_method,
                 binder: BinderId::resolved(module, 1),
                 scheme: ConstrainedScheme {
+                    index_free_parameters: Box::new([]),
                     type_parameters: (0..owner_count)
                         .map(|index| {
                             (
@@ -26350,6 +26551,7 @@ mod tests {
                 binder: owner,
                 spelling: format!("global{}", owner.local()),
                 scheme: ConstrainedScheme {
+                    index_free_parameters: Box::new([]),
                     type_parameters: parameters
                         .iter()
                         .map(|parameter| (parameter.id, Kind::Type))
@@ -26976,6 +27178,7 @@ mod tests {
                     kind
                 };
                 let scheme = ConstrainedScheme {
+                    index_free_parameters: Box::new([]),
                     type_parameters: Box::new([(parameter_id, deep_kind())]),
                     requirements: Box::new([]),
                     value_type: Type::Unit,
@@ -27512,6 +27715,7 @@ mod tests {
         let facts = HashMap::from([(interface_id, &determined), (ordinary_id, &ordinary)]);
         let binder = BinderId::resolved(module, 0);
         let scheme = |interface, value_type| ConstrainedScheme {
+            index_free_parameters: Box::new([]),
             type_parameters: Box::new([(key, Kind::Type), (dependent, Kind::Type)]),
             requirements: Box::new([CheckedRequirement {
                 id: RequirementId::new(crate::interface::RequirementOwner::Global(binder), 0),
@@ -27558,6 +27762,7 @@ mod tests {
             "a determined key-only binder must still occur in the global value type",
         );
         let chained = ConstrainedScheme {
+            index_free_parameters: Box::new([]),
             type_parameters: Box::new([
                 (key, Kind::Type),
                 (dependent, Kind::Type),
@@ -27755,6 +27960,7 @@ mod tests {
                         method,
                         binder: BinderId::resolved(module, 0),
                         scheme: ConstrainedScheme {
+                            index_free_parameters: Box::new([]),
                             type_parameters: Box::new([]),
                             requirements: Box::new([
                                 requirement(0, first_dependent),
@@ -27936,6 +28142,7 @@ mod tests {
                         method: marker_method,
                         binder: BinderId::resolved(module, 0),
                         scheme: ConstrainedScheme {
+                            index_free_parameters: Box::new([]),
                             type_parameters: Box::new([]),
                             requirements: method_requirements,
                             value_type: Type::Function(Box::new(Type::Int), Box::new(Type::Int)),
@@ -28431,6 +28638,7 @@ mod tests {
             )
         };
         let global_scheme = || ConstrainedScheme {
+            index_free_parameters: Box::new([]),
             type_parameters: Box::new([(parameter, Kind::Type)]),
             requirements: Box::new([]),
             value_type: value_type(),
@@ -28455,6 +28663,7 @@ mod tests {
         .with_fixture_publication();
 
         let constructor_scheme = || ConstrainedScheme {
+            index_free_parameters: Box::new([]),
             type_parameters: Box::new([(parameter, Kind::Type)]),
             requirements: Box::new([]),
             value_type: Type::Function(
@@ -28574,6 +28783,7 @@ mod tests {
                 method: method_id,
                 binder: BinderId::resolved(module, 1),
                 scheme: ConstrainedScheme {
+                    index_free_parameters: Box::new([]),
                     type_parameters: Box::new([(parameter, Kind::Type)]),
                     requirements: Box::new([]),
                     value_type: Type::Function(
@@ -28882,6 +29092,7 @@ mod tests {
                     };
 
                 let global_scheme = || ConstrainedScheme {
+                    index_free_parameters: Box::new([]),
                     type_parameters: Box::new([(parameter, deep_kind())]),
                     requirements: Box::new([]),
                     value_type: public_value_type(),
@@ -28918,6 +29129,7 @@ mod tests {
                 discard_origin_iteratively(origin);
 
                 let constructor_scheme = || ConstrainedScheme {
+                    index_free_parameters: Box::new([]),
                     type_parameters: Box::new([(parameter, deep_kind())]),
                     requirements: Box::new([]),
                     value_type: Type::Function(
@@ -29109,6 +29321,7 @@ mod tests {
                         method,
                         binder: BinderId::resolved(module, 1),
                         scheme: ConstrainedScheme {
+                            index_free_parameters: Box::new([]),
                             type_parameters: Box::new([(parameter, deep_kind())]),
                             requirements: Box::new([]),
                             value_type: Type::Function(
@@ -29266,6 +29479,7 @@ mod tests {
                     requirements.into_boxed_slice()
                 };
                 let global_scheme = || ConstrainedScheme {
+                    index_free_parameters: Box::new([]),
                     type_parameters: Box::new([]),
                     requirements: requirements(RequirementOwner::Global(binder)),
                     value_type: function_type(),
@@ -29425,6 +29639,7 @@ mod tests {
                             method: MethodId::new(interface, 0),
                             binder: BinderId::resolved(module, 1),
                             scheme: ConstrainedScheme {
+                                index_free_parameters: Box::new([]),
                                 type_parameters: Box::new([(parameter, Kind::Type)]),
                                 requirements: method_requirements,
                                 value_type: Type::Function(
@@ -29522,6 +29737,7 @@ mod tests {
                                 method,
                                 binder: BinderId::resolved(module, ordinal as u32 + 1),
                                 scheme: ConstrainedScheme {
+                                    index_free_parameters: Box::new([]),
                                     type_parameters: Box::new([]),
                                     requirements: Box::new([]),
                                     value_type: Type::Function(
@@ -31494,6 +31710,7 @@ mod tests {
                             spelling: "Imported".to_owned(),
                             payload: None,
                             scheme: ConstrainedScheme {
+                                index_free_parameters: Box::new([]),
                                 type_parameters: Box::new([(imported_parameter, Kind::Type)]),
                                 requirements: Box::new([]),
                                 value_type: Type::Application(
@@ -32244,6 +32461,7 @@ mod tests {
                 method,
                 binder: BinderId::resolved(module, 0),
                 scheme: ConstrainedScheme {
+                    index_free_parameters: Box::new([]),
                     type_parameters: Box::new([]),
                     requirements: Box::new([]),
                     value_type: Type::Function(Box::new(Type::Int), Box::new(Type::Int)),
@@ -32439,6 +32657,7 @@ mod tests {
                     binder,
                     spelling: "expose".to_owned(),
                     scheme: ConstrainedScheme {
+                        index_free_parameters: Box::new([]),
                         type_parameters: Box::new([]),
                         requirements: Box::new([]),
                         value_type: Type::Nominal(nominal),
@@ -33668,6 +33887,7 @@ mod tests {
             binder,
             spelling: "apply".into(),
             scheme: ConstrainedScheme {
+                index_free_parameters: Box::new([]),
                 type_parameters: Box::new([]),
                 requirements: vec![CheckedRequirement {
                     id: RequirementId::new(RequirementOwner::Global(binder), 0),

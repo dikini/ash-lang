@@ -111,6 +111,16 @@ fn contains_inference(root: &Type) -> bool {
                 }
             }
             Task::Type(Type::Inference(_)) => return true,
+            Task::Type(Type::Index(index)) => {
+                use ash::types::{AlgebraicIndex, IndexAtom};
+                let is_inference = |atom: &IndexAtom| matches!(atom, IndexAtom::Inference(_));
+                if match index.as_ref() {
+                    AlgebraicIndex::Trace(atoms) => atoms.iter().any(is_inference),
+                    AlgebraicIndex::Dimension(terms) => terms.keys().any(is_inference),
+                } {
+                    return true;
+                }
+            }
             Task::Type(Type::Qualified(shape, _, support)) => {
                 if support.atoms().iter().any(|atom| {
                     matches!(

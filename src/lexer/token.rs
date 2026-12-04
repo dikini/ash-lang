@@ -86,6 +86,10 @@ pub enum TokenKind {
     LeftBrace,
     /// `}`.
     RightBrace,
+    /// `[`, opening a trace literal.
+    LeftBracket,
+    /// `]`, closing a trace literal.
+    RightBracket,
     /// `@`, introducing a named module root.
     At,
     /// `$`, introducing a syntax matcher capture or template splice.
@@ -100,6 +104,8 @@ pub enum TokenKind {
     EqualEqual,
     /// `+`.
     Plus,
+    /// `++`, concatenating traces in a type argument.
+    PlusPlus,
     /// `*`.
     Star,
     /// `/`.

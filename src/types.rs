@@ -10,6 +10,10 @@ use std::{
 
 use crate::module::ModuleId;
 
+mod algebraic_index;
+pub use algebraic_index::{AlgebraicIndex, IndexAtom};
+pub(crate) use algebraic_index::{IndexEquation, IndexReplacement};
+
 /// Structural permissions promised by an ordinary nominal declaration.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum ValueUsage {
@@ -340,6 +344,7 @@ pub(crate) enum TypeStructureNode<'a> {
     Scope(ScopeAtom),
     SupportParameter(TypeVariableId),
     Evidence(crate::interface::RequirementId),
+    IndexAtom(IndexAtom),
 }
 
 /// Visits all Type payloads and row tails, including recursively nested owner
@@ -374,7 +379,6 @@ pub(crate) fn visit_argument_structure_with_budget<B: TypeWorkMeter>(
 
 /// Includes each complete effect identity inside known and lacks rows, even
 /// when those rows occur only as owner arguments. Uses the same paid worklist.
-#[cfg(test)]
 pub(crate) fn visit_type_structure_and_instances_with_budget<B: TypeWorkMeter>(
     root: &Type,
     budget: &mut B,
@@ -512,6 +516,14 @@ fn visit_structural_components<B: TypeWorkMeter>(
                             return Ok(true);
                         }
                         push(&mut pending, StructuralRoot::Type(body), budget)?;
+                    }
+                    Type::Index(index) => {
+                        index.charge(budget)?;
+                        for atom in index.atoms() {
+                            if visit(TypeStructureNode::IndexAtom(atom), budget)? {
+                                return Ok(true);
+                            }
+                        }
                     }
                     Type::Bytes
                     | Type::String
@@ -1745,6 +1757,7 @@ fn compare_structural_with_charge<B: TypeWorkMeter>(
             Type::Nominal(_) => 4,
             Type::Variable(_) => 5,
             Type::Inference(_) => 6,
+            Type::Index(_) => 15,
             Type::Application(_, _) => 7,
 
             Type::Forall(_, _) => 8,
@@ -1757,6 +1770,8 @@ fn compare_structural_with_charge<B: TypeWorkMeter>(
             Kind::Type => 0,
             Kind::EffectRow => 1,
             Kind::Scope => 3,
+            Kind::Trace => 4,
+            Kind::Dimension => 5,
             Kind::Arrow(_, _) => 2,
         }
     }
@@ -1837,6 +1852,7 @@ fn compare_structural_with_charge<B: TypeWorkMeter>(
                         (Type::Inference(left), Type::Inference(right)) => {
                             left.value().cmp(&right.value())
                         }
+                        (Type::Index(left), Type::Index(right)) => left.compare(right, charge)?,
                         (Type::Tuple(left), Type::Tuple(right)) => {
                             let lengths = left.len().cmp(&right.len());
                             if lengths == Ordering::Equal {
@@ -2179,6 +2195,8 @@ pub enum Type {
     Variable(TypeVariableId),
     /// A temporary first-order inference variable, forbidden in validated Core.
     Inference(InferenceVariableId),
+    /// A canonical index used in an argument of kind Trace or Dimension.
+    Index(Box<AlgebraicIndex>),
     /// One structural application of a type function to one type argument.
     Application(Box<Type>, Box<Type>),
     /// One saturated row-bearing source foreign State or checked Access application.
@@ -2494,6 +2512,7 @@ pub fn discard_type_iteratively(root: Type) {
                 | Type::Unit
                 | Type::Nominal(_)
                 | Type::Variable(_)
+                | Type::Index(_)
                 | Type::Inference(_) => 0,
             };
             observe_type_discard_visit(children);
@@ -2538,6 +2557,7 @@ pub fn discard_type_iteratively(root: Type) {
                 | Type::Unit
                 | Type::Nominal(_)
                 | Type::Variable(_)
+                | Type::Index(_)
                 | Type::Inference(_),
             ) => {}
             Task::Sequence(mut remaining) => {
@@ -2750,6 +2770,7 @@ fn write_structural_inner(
                 write!(formatter, "<type-variable:generated:{local}>")?;
             }
             Task::Visit(Type::Inference(identity)) => write!(formatter, "?{}", identity.value())?,
+            Task::Visit(Type::Index(index)) => write!(formatter, "{index}")?,
             Task::Visit(application @ Type::Application(_, _)) => {
                 work.push(Task::Text(">"));
                 work.push(Task::ApplicationSpine(application));
@@ -2932,6 +2953,7 @@ pub fn same_type(left: &Type, right: &Type) -> bool {
             (Type::Variable(left), Type::Variable(right)) if left == right => {}
 
             (Type::Inference(left), Type::Inference(right)) if left == right => {}
+            (Type::Index(left), Type::Index(right)) if left == right => {}
             (
                 Type::Application(left_function, left_argument),
                 Type::Application(right_function, right_argument),
@@ -3172,6 +3194,11 @@ pub(crate) fn same_type_with_budget(
             (Type::Variable(left), Type::Variable(right)) if left == right => {}
 
             (Type::Inference(left), Type::Inference(right)) if left == right => {}
+            (Type::Index(left), Type::Index(right)) => {
+                if left.compare(right, budget)? != Ordering::Equal {
+                    return Ok(false);
+                }
+            }
             (
                 Type::Application(left_function, left_argument),
                 Type::Application(right_function, right_argument),
@@ -3315,6 +3342,8 @@ fn hash_type_or_effect_row_with_reservation<'a, H: Hasher>(
                 Kind::Type => 0_u8.hash(state),
                 Kind::EffectRow => 1_u8.hash(state),
                 Kind::Scope => 3_u8.hash(state),
+                Kind::Trace => 4_u8.hash(state),
+                Kind::Dimension => 5_u8.hash(state),
                 Kind::Arrow(domain, codomain) => {
                     2_u8.hash(state);
                     push!(TypeHashTask::Kind(codomain));
@@ -3387,6 +3416,10 @@ fn hash_type_or_effect_row_with_reservation<'a, H: Hasher>(
             TypeHashTask::Visit(Type::Inference(identity)) => {
                 6_u8.hash(state);
                 identity.hash(state);
+            }
+            TypeHashTask::Visit(Type::Index(index)) => {
+                15_u8.hash(state);
+                index.hash(state);
             }
 
             TypeHashTask::Visit(Type::Application(function, argument)) => {
@@ -3855,6 +3888,7 @@ pub(crate) fn kinded_arguments_have_rigid_rows_with_budget<'a>(
                 | Type::Unit
                 | Type::Nominal(_)
                 | Type::Variable(_)
+                | Type::Index(_)
                 | Type::Inference(_),
             ) => {}
         }
@@ -4347,6 +4381,55 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
                     .unwrap_or(identity);
                 rebuilt.push(StructuralValue::type_value(Type::Nominal(*identity)));
             }
+            Task::Visit(Type::Index(index), substitute) => {
+                use algebraic_index::IndexReplacement::{Atom, Index};
+                charge(1)?;
+                let ty = if substitute {
+                    let renaming = template.and_then(|template| template.renaming);
+                    let strict = invalid_source.is_some();
+                    match index.substitute(
+                        |atom| match atom {
+                            IndexAtom::Generator(id) => Some(Atom(IndexAtom::Generator(
+                                renaming
+                                    .and_then(|r| r.nominals.get(&id))
+                                    .copied()
+                                    .unwrap_or(id),
+                            ))),
+                            IndexAtom::Rigid(id) => {
+                                if let Some(new) = renaming.and_then(|r| r.variable(&id)) {
+                                    Some(Atom(IndexAtom::Rigid(*new)))
+                                } else if generated_is_unmapped(id) {
+                                    None
+                                } else if active_shadows.get(&id).is_some_and(|count| *count != 0) {
+                                    Some(Atom(atom))
+                                } else {
+                                    match replacements.get(&id).map(Borrow::borrow) {
+                                        Some(Type::Index(index)) => Some(Index(index)),
+                                        Some(Type::Variable(id)) => {
+                                            Some(Atom(IndexAtom::Rigid(*id)))
+                                        }
+                                        Some(Type::Inference(id)) => {
+                                            Some(Atom(IndexAtom::Inference(*id)))
+                                        }
+                                        None if !strict => Some(Atom(atom)),
+                                        _ => None,
+                                    }
+                                }
+                            }
+                            IndexAtom::Inference(_) if strict => None,
+                            IndexAtom::Inference(_) => Some(Atom(atom)),
+                        },
+                        &mut *charge,
+                    )? {
+                        Ok(index) => index.into_type(),
+                        Err(failure) => return Ok(Err(failure)),
+                    }
+                } else {
+                    index.charge(&mut *charge)?;
+                    Type::Index(index.clone())
+                };
+                rebuilt.push(StructuralValue::type_value(ty));
+            }
             Task::Visit(Type::Inference(_) | Type::Forall(_, _), true)
                 if invalid_source.is_some() =>
             {
@@ -4823,8 +4906,40 @@ pub enum Kind {
     Type,
     /// The kind of computation effect rows.
     EffectRow,
+    /// The kind of ordered event traces.
+    Trace,
+    /// The kind of multiplicative dimensions.
+    Dimension,
     /// An internal unary type-constructor kind.
     Arrow(Box<Kind>, Box<Kind>),
+}
+
+/// One family of named algebraic index generators.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum IndexGeneratorKind {
+    /// An atom in an ordered trace.
+    Event,
+    /// An atom in a multiplicative dimension.
+    Unit,
+}
+
+impl IndexGeneratorKind {
+    pub(crate) fn kind(self) -> &'static Kind {
+        static TRACE: Kind = Kind::Trace;
+        static DIMENSION: Kind = Kind::Dimension;
+        match self {
+            Self::Event => &TRACE,
+            Self::Unit => &DIMENSION,
+        }
+    }
+
+    pub(crate) const fn declaration_tag(self, public: bool) -> u8 {
+        let tag = match self {
+            Self::Event => 4,
+            Self::Unit => 6,
+        };
+        tag + public as u8
+    }
 }
 
 #[cfg_attr(
@@ -4992,12 +5107,31 @@ pub(crate) fn charge_kind_with_charge<E>(
 /// Charges every Kind node below an already charged root.
 pub(crate) fn charge_kind_descendants(kind: &Kind, budget: &mut TypeWorkBudget) -> Result<(), ()> {
     match kind {
-        Kind::Type | Kind::EffectRow | Kind::Scope => Ok(()),
+        Kind::Type | Kind::EffectRow | Kind::Scope | Kind::Trace | Kind::Dimension => Ok(()),
         Kind::Arrow(domain, codomain) => {
             charge_kind_nodes(domain, budget)?;
             charge_kind_nodes(codomain, budget)
         }
     }
+}
+
+pub(crate) fn kind_contains_index_with_charge<E>(
+    kind: &Kind,
+    mut charge: impl FnMut(usize) -> Result<(), E>,
+) -> Result<bool, E> {
+    charge(1)?;
+    let mut pending = vec![kind];
+    while let Some(kind) = pending.pop() {
+        match kind {
+            Kind::Trace | Kind::Dimension => return Ok(true),
+            Kind::Arrow(domain, codomain) => {
+                charge(2)?;
+                pending.extend([domain.as_ref(), codomain.as_ref()]);
+            }
+            Kind::Type | Kind::Scope | Kind::EffectRow => {}
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn clone_kind_with_budget(kind: &Kind, budget: &mut TypeWorkBudget) -> Result<Kind, ()> {
@@ -5014,6 +5148,8 @@ pub(crate) fn clone_kind_with_budget(kind: &Kind, budget: &mut TypeWorkBudget) -
             Task::Visit(Kind::Type) => rebuilt.push(Kind::Type),
             Task::Visit(Kind::EffectRow) => rebuilt.push(Kind::EffectRow),
             Task::Visit(Kind::Scope) => rebuilt.push(Kind::Scope),
+            Task::Visit(Kind::Trace) => rebuilt.push(Kind::Trace),
+            Task::Visit(Kind::Dimension) => rebuilt.push(Kind::Dimension),
             Task::Visit(Kind::Arrow(domain, codomain)) => {
                 work.push(Task::Arrow);
                 work.push(Task::Visit(codomain));
@@ -5085,7 +5221,9 @@ pub(crate) fn same_kind_with_charge(
         match (left, right) {
             (Kind::Type, Kind::Type)
             | (Kind::EffectRow, Kind::EffectRow)
-            | (Kind::Scope, Kind::Scope) => {}
+            | (Kind::Scope, Kind::Scope)
+            | (Kind::Trace, Kind::Trace)
+            | (Kind::Dimension, Kind::Dimension) => {}
             (
                 Kind::Arrow(left_domain, left_codomain),
                 Kind::Arrow(right_domain, right_codomain),
@@ -5119,6 +5257,8 @@ pub(crate) fn hash_kind_with_budget<H: Hasher>(
             Kind::Type => 0_u8.hash(state),
             Kind::EffectRow => 1_u8.hash(state),
             Kind::Scope => 3_u8.hash(state),
+            Kind::Trace => 4_u8.hash(state),
+            Kind::Dimension => 5_u8.hash(state),
             Kind::Arrow(domain, codomain) => {
                 2_u8.hash(state);
                 work.push(codomain);
@@ -5177,6 +5317,14 @@ fn write_kind(kind: &Kind, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 }
                 Kind::Scope => {
                     formatter.write_str("Scope")?;
+                    finished = true;
+                }
+                Kind::Trace => {
+                    formatter.write_str("Trace")?;
+                    finished = true;
+                }
+                Kind::Dimension => {
+                    formatter.write_str("Dimension")?;
                     finished = true;
                 }
                 Kind::Arrow(domain, codomain) => match task.phase {
@@ -7584,6 +7732,7 @@ pub(crate) fn qualify_scheme_row_replacements_with_budget(
                 | Type::Unit
                 | Type::Nominal(_)
                 | Type::Variable(_)
+                | Type::Index(_)
                 | Type::Inference(_),
             ) => {}
         }

@@ -10,7 +10,7 @@ pub(super) fn starts_usage(parser: &Parser<'_>) -> bool {
     at_word(parser, "linear") || at_word(parser, "affine")
 }
 
-pub(super) fn atomic_type(parser: &mut Parser<'_>) {
+pub(super) fn atomic_type(parser: &mut Parser<'_>, index_argument: bool) {
     let start = parser.event_position();
     let usage = starts_usage(parser);
     if usage {
@@ -22,7 +22,7 @@ pub(super) fn atomic_type(parser: &mut Parser<'_>) {
             return;
         }
     }
-    super::atomic_type(parser);
+    super::atomic_type(parser, index_argument);
     if parser.at(&TokenKind::At) {
         if !usage {
             let _ = parser.insert_start(start, NodeKind::QualifiedType);

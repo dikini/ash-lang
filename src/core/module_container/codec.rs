@@ -538,6 +538,8 @@ enum KindRecord {
     Type,
     EffectRow,
     Arrow(u32, u32),
+    Trace,
+    Dimension,
 }
 
 #[derive(Default)]
@@ -560,6 +562,8 @@ impl KindEncoderTable {
                     Kind::Scope => results.push(self.push(KindRecord::Scope)?),
                     Kind::Type => results.push(self.push(KindRecord::Type)?),
                     Kind::EffectRow => results.push(self.push(KindRecord::EffectRow)?),
+                    Kind::Trace => results.push(self.push(KindRecord::Trace)?),
+                    Kind::Dimension => results.push(self.push(KindRecord::Dimension)?),
                     Kind::Arrow(dom, cod) => {
                         stack.push(Frame::FinishArrow);
                         stack.push(Frame::Visit(cod));
@@ -594,6 +598,8 @@ impl KindEncoderTable {
                 KindRecord::Scope => out.write_u8(0),
                 KindRecord::Type => out.write_u8(1),
                 KindRecord::EffectRow => out.write_u8(2),
+                KindRecord::Trace => out.write_u8(4),
+                KindRecord::Dimension => out.write_u8(5),
                 KindRecord::Arrow(d, c) => {
                     out.write_u8(3);
                     out.write_u32(d);
@@ -618,6 +624,8 @@ fn decode_kind_table(
             0 => Kind::Scope,
             1 => Kind::Type,
             2 => Kind::EffectRow,
+            4 => Kind::Trace,
+            5 => Kind::Dimension,
             3 => {
                 let d = reader.read_u32()? as usize;
                 let c = reader.read_u32()? as usize;
@@ -719,6 +727,8 @@ enum TypeRecord {
     Nominal(NominalRec),
     Variable(TypeVarRec),
     Inference(u32),
+    Trace(Vec<ScopeAtomRec>),
+    Dimension(Vec<(ScopeAtomRec, bool, Vec<u8>)>),
     Tuple(Vec<u32>),
     Application(u32, u32),
     Forall(Vec<(TypeVarRec, u32)>, u32),
@@ -775,6 +785,22 @@ impl TypeEncoderTable {
                 TypeRecord::Inference(id) => {
                     out.write_u8(7);
                     out.write_u32(*id);
+                }
+                TypeRecord::Trace(atoms) => {
+                    out.write_u8(14);
+                    out.write_len(atoms.len())?;
+                    for atom in atoms {
+                        write_scope_atom_rec(out, atom);
+                    }
+                }
+                TypeRecord::Dimension(terms) => {
+                    out.write_u8(15);
+                    out.write_len(terms.len())?;
+                    for (atom, negative, magnitude) in terms {
+                        write_scope_atom_rec(out, atom);
+                        out.write_u8(u8::from(*negative));
+                        out.write_bytes(magnitude)?;
+                    }
                 }
                 TypeRecord::Tuple(elems) => {
                     out.write_u8(8);
@@ -1074,6 +1100,32 @@ impl SectionEncoder<'_> {
         while let Some(frame) = stack.pop() {
             match frame {
                 Frame::VisitType(ty) => match ty {
+                    Type::Index(index) => {
+                        let record = match index.as_ref() {
+                            crate::types::AlgebraicIndex::Trace(atoms) => TypeRecord::Trace(
+                                atoms
+                                    .iter()
+                                    .map(|atom| self.encode_index_atom(*atom))
+                                    .collect::<Result<_, _>>()?,
+                            ),
+                            crate::types::AlgebraicIndex::Dimension(terms) => {
+                                TypeRecord::Dimension(
+                                    terms
+                                        .iter()
+                                        .map(|(atom, exponent)| {
+                                            let (sign, bytes) = exponent.to_bytes_le();
+                                            Ok((
+                                                self.encode_index_atom(*atom)?,
+                                                sign == num_bigint::Sign::Minus,
+                                                bytes,
+                                            ))
+                                        })
+                                        .collect::<Result<_, ContainerError>>()?,
+                                )
+                            }
+                        };
+                        type_results.push(self.types.push(record)?);
+                    }
                     Type::Bytes => type_results.push(self.types.push(TypeRecord::Bytes)?),
                     Type::String => type_results.push(self.types.push(TypeRecord::String)?),
                     Type::Int => type_results.push(self.types.push(TypeRecord::Int)?),
@@ -1340,6 +1392,18 @@ impl SectionEncoder<'_> {
             }
         }
         results.pop().ok_or(ContainerError::InvalidRecord)
+    }
+
+    fn encode_index_atom(
+        &mut self,
+        atom: crate::types::IndexAtom,
+    ) -> Result<ScopeAtomRec, ContainerError> {
+        let normalized = match atom {
+            crate::types::IndexAtom::Generator(id) => ScopeAtom::Nominal(id),
+            crate::types::IndexAtom::Rigid(id) => ScopeAtom::Variable(id),
+            crate::types::IndexAtom::Inference(_) => return Err(ContainerError::InvalidRecord),
+        };
+        self.encode_scope_atom_rec(normalized)
     }
 
     fn encode_span_rec(&mut self, span: Span) -> Result<SpanRec, ContainerError> {
@@ -1719,11 +1783,56 @@ fn decode_type_table(
                     .map_err(|_| ContainerError::InvalidRecord)?;
                 Type::Qualified(Box::new(inner), usage, support)
             }
+            14 => {
+                let count = reader.read_count(5, work)?;
+                let mut atoms = try_vec(count, work)?;
+                for _ in 0..count {
+                    atoms.push(decode_index_atom(reader, local_modules)?);
+                }
+                Type::Index(Box::new(crate::types::AlgebraicIndex::Trace(atoms)))
+            }
+            15 => {
+                let count = reader.read_count(10, work)?;
+                let mut terms = std::collections::BTreeMap::new();
+                for _ in 0..count {
+                    let atom = decode_index_atom(reader, local_modules)?;
+                    let sign = if reader.read_bool()? {
+                        num_bigint::Sign::Minus
+                    } else {
+                        num_bigint::Sign::Plus
+                    };
+                    let length = reader.read_count(1, work)?;
+                    let magnitude = reader.read_slice(length)?;
+                    if magnitude.last().is_none_or(|last| *last == 0) {
+                        return Err(ContainerError::InvalidRecord);
+                    }
+                    work.charge(length.saturating_add(1 + count.max(1).ilog2() as usize))
+                        .map_err(|()| ContainerError::ResourceExhausted)?;
+                    if terms
+                        .insert(atom, num_bigint::BigInt::from_bytes_le(sign, magnitude))
+                        .is_some()
+                    {
+                        return Err(ContainerError::InvalidRecord);
+                    }
+                }
+                Type::Index(Box::new(crate::types::AlgebraicIndex::Dimension(terms)))
+            }
             _ => return Err(ContainerError::InvalidRecord),
         };
         types.push(ty);
     }
     Ok(types)
+}
+
+fn decode_index_atom(
+    reader: &mut BufReader<'_>,
+    modules: &[ModuleId],
+) -> Result<crate::types::IndexAtom, ContainerError> {
+    match decode_scope_atom_raw(reader, modules)? {
+        ScopeAtom::Nominal(id) if !id.is_lexical() => Ok(crate::types::IndexAtom::Generator(id)),
+        ScopeAtom::Variable(id) => Ok(crate::types::IndexAtom::Rigid(id)),
+        _ => Err(ContainerError::InvalidRecord),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2021,6 +2130,9 @@ pub(super) const fn nominal_kind_tag(k: ResolvedNominalDeclarationKind) -> u8 {
         ResolvedNominalDeclarationKind::Newtype => 1,
         ResolvedNominalDeclarationKind::ForeignAbstract => 2,
         ResolvedNominalDeclarationKind::Scope => 3,
+        ResolvedNominalDeclarationKind::IndexGenerator { kind, public } => {
+            kind.declaration_tag(public)
+        }
     }
 }
 
@@ -2032,6 +2144,14 @@ pub(super) const fn nominal_kind_from_tag(
         1 => Ok(ResolvedNominalDeclarationKind::Newtype),
         2 => Ok(ResolvedNominalDeclarationKind::ForeignAbstract),
         3 => Ok(ResolvedNominalDeclarationKind::Scope),
+        4..=7 => Ok(ResolvedNominalDeclarationKind::IndexGenerator {
+            kind: if tag < 6 {
+                crate::types::IndexGeneratorKind::Event
+            } else {
+                crate::types::IndexGeneratorKind::Unit
+            },
+            public: tag % 2 == 1,
+        }),
         _ => Err(ContainerError::InvalidRecord),
     }
 }
@@ -2454,11 +2574,23 @@ impl SectionEncoder<'_> {
         Ok(())
     }
 
+    pub(super) fn write_index_free_positions(
+        &mut self,
+        positions: &[u32],
+    ) -> Result<(), ContainerError> {
+        self.body.write_len(positions.len())?;
+        for &position in positions {
+            self.body.write_u32(position);
+        }
+        Ok(())
+    }
+
     pub(super) fn write_constrained_scheme(
         &mut self,
         scheme: &ConstrainedScheme,
     ) -> Result<(), ContainerError> {
         self.write_kinded_type_params(&scheme.type_parameters)?;
+        self.write_index_free_positions(scheme.index_free_parameters())?;
         self.body.write_len(scheme.requirements.len())?;
         for req in &scheme.requirements {
             self.write_checked_requirement(req)?;
@@ -3576,11 +3708,31 @@ impl SectionDecoder<'_> {
         })
     }
 
+    pub(super) fn read_index_free_positions(
+        &mut self,
+        parameter_count: usize,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Box<[u32]>, ContainerError> {
+        let count = self.reader.read_count(4, work)?;
+        let mut positions = try_vec(count, work)?;
+        for _ in 0..count {
+            let position = self.reader.read_u32()?;
+            if position as usize >= parameter_count
+                || positions.last().is_some_and(|&last| last >= position)
+            {
+                return Err(ContainerError::InvalidRecord);
+            }
+            positions.push(position);
+        }
+        Ok(positions.into_boxed_slice())
+    }
+
     pub(super) fn read_constrained_scheme(
         &mut self,
         work: &mut TypeWorkBudget,
     ) -> Result<ConstrainedScheme, ContainerError> {
         let type_parameters = self.read_kinded_type_params(work)?;
+        let index_free_parameters = self.read_index_free_positions(type_parameters.len(), work)?;
         let req_len = self.reader.read_count(12, work)?;
         let mut reqs = try_vec(req_len, work)?;
         for _ in 0..req_len {
@@ -3588,6 +3740,7 @@ impl SectionDecoder<'_> {
         }
         let value_type = self.read_type(work)?;
         Ok(ConstrainedScheme {
+            index_free_parameters,
             type_parameters,
             requirements: reqs.into_boxed_slice(),
             value_type,

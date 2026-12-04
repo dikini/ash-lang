@@ -1076,8 +1076,11 @@ messages! {
     type_infinite => "type-infinite" {},
     /// Inference cannot determine a complete type at this source location.
     type_ambiguous => "type-ambiguous" {},
+    type_index_unresolved => "type-index-unresolved" { equation: &'a str = "?0 ++ ?1 = []" },
+    type_index_unequal => "type-index-unequal" { equation: &'a str = "[Read] = []" },
     synthesis_disabled => "synthesis-disabled" {},
     synthesis_unresolved => "synthesis-unresolved" {},
+    synthesis_open_index => "synthesis-open-index" { equation: &'a str = "?0 ++ ?1 = []" },
     type_float_literal_width => "type-float-literal-width" {},
     type_float_literal_range => "type-float-literal-range" {},
     /// A recursive occurrence crosses a forcing or transporting expression.
@@ -1213,6 +1216,8 @@ messages! {
     kind_not_applicable => "kind-not-applicable" { found: &'a str = "Type" },
     /// A type, interface or effect argument has the wrong kind.
     kind_argument => "kind-argument" { expected: &'a str = "Type -> Type", found: &'a str = "Type" },
+    kind_unused_index_parameter => "kind-unused-index-parameter" {},
+    kind_index_free_argument => "kind-index-free-argument" {},
     /// A written effect application disagrees with its original parameter count.
     effect_argument_count => "effect-argument-count" { expected: usize = 1, found: usize = 2 },
     /// The malformed written effect application.

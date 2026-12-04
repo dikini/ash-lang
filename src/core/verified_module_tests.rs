@@ -95,6 +95,79 @@ fn summary_refs(modules: &[VerifiedEffectModule]) -> Vec<&VerifiedModuleSummary>
     modules.iter().map(|m| m.summary().as_ref()).collect()
 }
 
+#[test]
+fn private_index_key_survives_verification_and_missing_restriction_fails() {
+    let dir = temp_test_dir("private-index-key");
+    let path = write_module_file(
+        &dir,
+        "entry.ash",
+        &format!(
+            "{}\nmain : Unit -> Int\nmain () = forward ()\n",
+            include_str!("../../tests/fixtures/polymorphism/private-index-key.ash")
+        ),
+    );
+    let config = config_for(path);
+    let (mut snapshots, entry) = check_path_modules_for_test(config).unwrap();
+    let mut verified = HashMap::new();
+    for snapshot in &mut snapshots {
+        let lookup = verified.iter().map(|(&id, module)| (id, module)).collect();
+        let accepted =
+            verify_snapshot_effect(snapshot, &lookup, ProducerValidationOptions::default())
+                .unwrap();
+        if snapshot.module == entry {
+            let forward = accepted
+                .summary()
+                .definition_by_spelling("forward")
+                .unwrap();
+            assert_eq!(forward.scheme.index_free_parameters(), &[0]);
+            let checked =
+                Arc::get_mut(&mut snapshot.checked).expect("fixture holds the checked module");
+            let forward = checked
+                .schemes_mut_for_test()
+                .iter_mut()
+                .find(|scheme| scheme.spelling == "forward")
+                .unwrap();
+            forward.scheme.index_free_parameters = Box::new([]);
+            let error =
+                verify_snapshot_effect(snapshot, &lookup, ProducerValidationOptions::default())
+                    .expect_err("the producer must reject the missing restriction");
+            assert_eq!(error.reason(), ValidationReason::Registry);
+            break;
+        }
+        verified.insert(snapshot.module, accepted);
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn warm_index_importer_checks_against_an_opaque_producer() {
+    let dir = temp_test_dir("private-index-warm");
+    write_module_file(
+        &dir,
+        "plan.ash",
+        include_str!("../../tests/fixtures/polymorphism/indexed-plan.ash"),
+    );
+    const ENTRY: &str = "import plan as PlanApi\nmain : Unit -> Int\nmain () = PlanApi.consumeSecret(PlanApi.makeSecret(()))\n";
+    let path = write_module_file(&dir, "entry.ash", ENTRY);
+    let config = config_for(path.clone()).with_cache_dir(dir.join("cache"));
+    let cold = compile_path(config.clone()).unwrap();
+    assert_eq!(execute(&cold).unwrap().value_display(), "23");
+    fs::write(&path, format!("\n{ENTRY}")).unwrap();
+    let mut stats = crate::driver::IncrementalCacheStats::default();
+    let warm = crate::driver::incremental_cache::compile_path_incremental_with_stats(
+        config,
+        crate::driver::ProvenanceRetention::Retain,
+        None,
+        Some(&mut stats),
+        None,
+    )
+    .unwrap();
+    assert_eq!(execute(&warm).unwrap().value_display(), "23");
+    assert_eq!(stats.checked_modules.len(), 1);
+    assert!(stats.cache_hits >= 2, "{stats:?}");
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn assert_modular_matches_whole_and_stage0(label: &str, config: RunConfiguration) {
     let whole = compile_path(config.clone())
         .unwrap_or_else(|err| panic!("whole-program compile failed for {label}: {err:?}"));
@@ -1133,6 +1206,7 @@ main () = P.not_an_intrinsic (1, 2)
         .find(|s| s.module == entry_id)
         .expect("entry snapshot");
     let wrong_external_def = ExternalVerifiedDefinition {
+        index_free_parameters: Box::new([]),
         binder: BinderId::Resolved {
             module: producer_snapshot.module,
             local: match not_intrinsic_binder {
@@ -1149,6 +1223,7 @@ main () = P.not_an_intrinsic (1, 2)
         direct_intrinsic: None,
     };
     let wrong_row_def = ExternalVerifiedDefinition {
+        index_free_parameters: Box::new([]),
         binder: wrong_external_def.binder,
         defining_module: producer_snapshot.canonical_id.clone(),
         core_type: Type::EffectfulFunction(
@@ -1180,6 +1255,7 @@ main () = P.not_an_intrinsic (1, 2)
     assert_eq!(err.reason(), ValidationReason::Registry);
 
     let conflicting_flag_def = ExternalVerifiedDefinition {
+        index_free_parameters: Box::new([]),
         binder: wrong_external_def.binder,
         defining_module: producer_snapshot.canonical_id.clone(),
         core_type: Type::Function(

@@ -678,6 +678,13 @@ same owner-and-ordinal relationship and same-spelling requirement as a module
 
 ## Public, private, and opaque declarations
 
+Module-level event and unit declarations use the type-level namespace. A
+generator has the identity of its defining declaration. A public generator
+can be selected by qualified lookup, targeted import or public re-export.
+Aliases retain the defining identity. A private generator has no such source
+lookup route. Its identity and kind can still appear in exported schemes
+through a hidden declaration fact.
+
 Declaration visibility affects access from other modules, not scope inside the
 defining module. The three ordinary-data visibility modes are:
 

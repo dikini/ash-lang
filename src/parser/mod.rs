@@ -114,6 +114,10 @@ pub enum NodeKind {
 
     /// A nominal type declaration.
     TypeDeclaration,
+    /// A module-level event or unit declaration.
+    IndexDeclaration,
+    /// An ordered literal of event references inside a type argument.
+    TraceLiteral,
     /// A representation-preserving nominal declaration.
     NewtypeDeclaration,
     /// A written deriving clause awaiting consumption with its subject.
@@ -3103,6 +3107,8 @@ fn retained_token(kind: &TokenKind) -> FoundToken {
         TokenKind::RightParen => FoundToken::Spelling(")"),
         TokenKind::LeftBrace => FoundToken::Spelling("{"),
         TokenKind::RightBrace => FoundToken::Spelling("}"),
+        TokenKind::LeftBracket => FoundToken::Spelling("["),
+        TokenKind::RightBracket => FoundToken::Spelling("]"),
         TokenKind::Colon => FoundToken::Spelling(":"),
         TokenKind::Equal => FoundToken::Spelling("="),
         TokenKind::ContextualInfix(operator, _) | TokenKind::QuoteInfix(operator, _) => {
@@ -3110,6 +3116,7 @@ fn retained_token(kind: &TokenKind) -> FoundToken {
         }
         TokenKind::EqualEqual => FoundToken::Spelling("=="),
         TokenKind::Plus => FoundToken::Spelling("+"),
+        TokenKind::PlusPlus => FoundToken::Spelling("++"),
         TokenKind::Star => FoundToken::Spelling("*"),
         TokenKind::Slash => FoundToken::Spelling("/"),
         TokenKind::Arrow => FoundToken::Spelling("->"),

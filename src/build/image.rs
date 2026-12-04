@@ -7714,6 +7714,9 @@ impl Encoder<'_> {
                             push(&mut tasks, Task::Visit(codomain, depth + 1), self.work)?;
                             push(&mut tasks, Task::Visit(domain, depth + 1), self.work)?;
                         }
+                        crate::types::Kind::Trace | crate::types::Kind::Dimension => {
+                            return Err(ImageFailure::Unsupported(Unsupported::Type));
+                        }
                     }
                 }
                 Task::Finish => {
@@ -7851,6 +7854,9 @@ impl Encoder<'_> {
                     }
                     let (tag, count) = match input {
                         StructuralInput::Type(ty) => match ty {
+                            Type::Index(_) => {
+                                return Err(ImageFailure::Unsupported(Unsupported::Type));
+                            }
                             Type::Inference(_) => {
                                 return Err(ImageFailure::Unsupported(Unsupported::Type));
                             }

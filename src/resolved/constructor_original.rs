@@ -139,7 +139,8 @@ impl ConstructorOriginal {
         }
         let expected_payload = match owner.declaration_kind {
             ResolvedNominalDeclarationKind::ForeignAbstract
-            | ResolvedNominalDeclarationKind::Scope => return Err(invalid()),
+            | ResolvedNominalDeclarationKind::Scope
+            | ResolvedNominalDeclarationKind::IndexGenerator { .. } => return Err(invalid()),
             ResolvedNominalDeclarationKind::Data => constructor.payload.as_ref(),
             ResolvedNominalDeclarationKind::Newtype => {
                 Some(owner.representation.as_ref().ok_or_else(invalid)?)

@@ -461,6 +461,12 @@ computation type, visible typed bindings, active lexical evidence and
 enclosing checking obligations. Lowering checks a selected candidate in that
 context before publishing the filled definition.
 
+For algebraic indices, review renders the canonical forms in the expected
+and visible types and includes unresolved equations from the enclosing check.
+A candidate may solve an authored equation through its substitutions.
+Checking a candidate also discharges equations introduced by that candidate.
+An expected type with an open index fails before candidate selection.
+
 Lowering obtains bounded candidate expressions from the source compilation
 driver. Each candidate is resolved in the hole's source context. The
 enclosing definition checks with the candidate substituted before its typed
@@ -827,6 +833,13 @@ schemes, and check registry closure and identities, module and source
 provenance, binder scope, node and branch types, constructor ownership and
 payloads, pattern bindings, coverage, recursive groups, type-variable scope,
 type-operation substitution, origins, child handles, and reachability.
+
+Index terms in Core are canonical and contain only in-scope variables and
+authenticated generator identities of the right kind. Producer validation
+authenticates generator kind and visibility against the defining source.
+Verified schemes and summaries retain the normalized arguments, including
+references to hidden generator declarations. Restrictions are part of a
+public scheme's semantic fingerprint and travel with re-exports.
 
 Both dialects independently check the
 [value-use rules](static-semantics.md#value-usage-permissions) from actual bodies

@@ -2464,6 +2464,7 @@ struct Validator<'program, 'source, F: CoreOperationFamily = PureOperationFamily
     execution_metadata: Option<super::capture::ExecutionMetadata>,
 
     binders: HashMap<BinderId, &'program TypedBinder>,
+    index_restrictions: std::cell::RefCell<Option<HashMap<BinderId, &'program [u32]>>>,
 
     authenticated_abstract_nominals: std::cell::RefCell<HashSet<crate::types::NominalTypeId>>,
     provisional_scope_parameters: std::cell::RefCell<Option<HashSet<crate::types::TypeVariableId>>>,
@@ -2516,6 +2517,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             execution_metadata: None,
 
             binders: HashMap::new(),
+            index_restrictions: std::cell::RefCell::new(None),
             authenticated_abstract_nominals: std::cell::RefCell::new(HashSet::new()),
             provisional_scope_parameters: std::cell::RefCell::new(None),
             type_work: Cell::new(0),
@@ -2565,6 +2567,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
 
     fn run(&mut self) -> Result<(), ValidationError> {
         let nominal_parameter_owners = self.validate_registry()?;
+        self.verify_linked_index_restrictions()?;
         let mut usage_source_work =
             TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
         let usage_source = if let Some(ctx) = self.module_context {
@@ -3532,6 +3535,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 if !validator.same_kind_charged(&canonical.kind, &actual_kind)? {
                     return Err(ValidationError::new(ValidationReason::NodeType, None));
                 }
+                validator.validate_index_free_argument(argument, variable_kinds, None)?;
             }
             Ok(())
         };
@@ -3756,7 +3760,8 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     pending.extend(elements);
                 }
 
-                Type::Bytes
+                Type::Index(_)
+                | Type::Bytes
                 | Type::String
                 | Type::Int
                 | Type::Bool
@@ -5052,6 +5057,15 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     }
                 }
 
+                Type::Index(index) => {
+                    index.charge(&mut |n| self.charge_type_work(n))?;
+                    if index
+                        .atoms()
+                        .any(|atom| atom == crate::types::IndexAtom::Rigid(needle))
+                    {
+                        return Ok(true);
+                    }
+                }
                 Type::Bytes
                 | Type::String
                 | Type::Int
@@ -6177,7 +6191,11 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 || nominal.origin.primary_span().source() != source
                 || !origin_depth_within_limit(&nominal.origin)
                 || (nominal.constructors.is_empty()
-                    && nominal.declaration_kind != ResolvedNominalDeclarationKind::ForeignAbstract)
+                    && !matches!(
+                        nominal.declaration_kind,
+                        ResolvedNominalDeclarationKind::ForeignAbstract
+                            | ResolvedNominalDeclarationKind::IndexGenerator { .. }
+                    ))
                 || !valid_upper_spelling(&nominal.spelling)
                 || !nominal_ids.insert(nominal.id)
                 || !nominal_names.insert(nominal.spelling.as_str())
@@ -6528,10 +6546,15 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     if registry.nominal_usage(id) != Some(ext.usage) {
                         return Err(ValidationError::new(ValidationReason::Registry, None));
                     }
-                    let expected_kind =
-                        ext.parameters.iter().rev().fold(Kind::Type, |acc, (_, k)| {
-                            Kind::Arrow(Box::new(k.clone()), Box::new(acc))
-                        });
+                    let result = match ext.declaration_kind {
+                        ResolvedNominalDeclarationKind::IndexGenerator { kind, .. } => {
+                            kind.kind().clone()
+                        }
+                        _ => Kind::Type,
+                    };
+                    let expected_kind = ext.parameters.iter().rev().fold(result, |acc, (_, k)| {
+                        Kind::Arrow(Box::new(k.clone()), Box::new(acc))
+                    });
                     let crate::resolved::NonMaterializedNominalKind::Ordinary(actual) = kind;
                     if !self.same_kind_charged(actual, &expected_kind)? {
                         return Err(ValidationError::new(ValidationReason::Registry, None));
@@ -6677,7 +6700,11 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 || nominal_span.source() != source
                 || !origin_depth_within_limit(&nominal.origin)
                 || (nominal.constructors.is_empty()
-                    && nominal.declaration_kind != ResolvedNominalDeclarationKind::ForeignAbstract)
+                    && !matches!(
+                        nominal.declaration_kind,
+                        ResolvedNominalDeclarationKind::ForeignAbstract
+                            | ResolvedNominalDeclarationKind::IndexGenerator { .. }
+                    ))
                 || !valid_upper_spelling(&nominal.spelling)
                 || !nominal_ids.insert(nominal.id)
                 || !names.insert(nominal.spelling.as_str())
@@ -7256,6 +7283,21 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             }
         }
         match nominal.declaration_kind {
+            ResolvedNominalDeclarationKind::IndexGenerator { .. } => {
+                if nominal.id.is_lexical()
+                    || nominal.usage != crate::types::ValueUsage::Unrestricted
+                    || !nominal.constructors.is_empty()
+                    || nominal.representation.is_some()
+                    || nominal.representation_provenance.is_some()
+                    || !self
+                        .program
+                        .registry
+                        .nominal_parameters(nominal.id)
+                        .is_some_and(<[_]>::is_empty)
+                {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                }
+            }
             ResolvedNominalDeclarationKind::Scope => {
                 if !nominal.id.is_lexical()
                     || nominal.usage != crate::types::ValueUsage::Unrestricted
@@ -7897,6 +7939,15 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                                 applied_arguments,
                             ));
                         }
+                        Type::Index(index) => {
+                            index.charge(&mut |n| self.charge_type_work(n))?;
+                            if applied_arguments != 0
+                                || !index.is_canonical()
+                                || index.contains_inference()
+                            {
+                                return Ok(false);
+                            }
+                        }
                         Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit => {}
                         Type::Nominal(id) => {
                             if self.program.registry.nominal_parameters(*id).is_none()
@@ -8052,6 +8103,12 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                         .map_err(|_| ValidationError::new(ValidationReason::Resource, None))?;
                     work.push(Task::Visit(shape, depth.saturating_add(1)));
                 }
+                Type::Index(index) => {
+                    index.charge(&mut |n| self.charge_type_work(n))?;
+                    if !index.is_canonical() || index.contains_inference() {
+                        return Ok(false);
+                    }
+                }
                 Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit => {}
                 Type::Nominal(id) => {
                     if self.program.registry.nominal_parameters(*id).is_none()
@@ -8194,7 +8251,9 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             match (left, right) {
                 (Kind::Type, Kind::Type)
                 | (Kind::Scope, Kind::Scope)
-                | (Kind::EffectRow, Kind::EffectRow) => {}
+                | (Kind::EffectRow, Kind::EffectRow)
+                | (Kind::Trace, Kind::Trace)
+                | (Kind::Dimension, Kind::Dimension) => {}
                 (
                     Kind::Arrow(left_domain, left_codomain),
                     Kind::Arrow(right_domain, right_codomain),
@@ -8892,7 +8951,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         pending.push((kind, true));
         while let Some((kind, complete)) = pending.pop() {
             match kind {
-                Kind::Type | Kind::Scope => {}
+                Kind::Type | Kind::Scope | Kind::Trace | Kind::Dimension => {}
                 Kind::EffectRow if complete => {}
                 Kind::EffectRow => return Ok(false),
                 Kind::Arrow(domain, codomain) => {
@@ -8904,6 +8963,82 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             }
         }
         Ok(true)
+    }
+
+    fn lookup_owner_variable_kind<'this, 'scope, 'kind>(
+        &'this self,
+        identity: &crate::types::TypeVariableId,
+        variable_kinds: MonotypeVariableKinds<'scope, 'kind>,
+    ) -> Result<&'this Kind, ValidationError>
+    where
+        'scope: 'this,
+        'kind: 'this,
+    {
+        Ok(match variable_kinds {
+            MonotypeVariableKinds::Registry {
+                owner,
+                parameter_owners,
+            } => {
+                if parameter_owners.get(identity) != Some(&RegistryParameterOwner::Nominal(owner))
+                    && !owner.is_lexical()
+                {
+                    self.charge_type_work(1)?;
+
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                }
+                let Some(parameter) = self.program.registry.type_variable(*identity) else {
+                    self.charge_type_work(1)?;
+
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                };
+                &parameter.kind
+            }
+            MonotypeVariableKinds::CatalogOwner(parameters) => {
+                self.charge_type_work(parameters.len())?;
+                let mut found = None;
+                for (parameter, kind) in parameters {
+                    if parameter == identity {
+                        if found.is_some() {
+                            return Err(ValidationError::new(ValidationReason::Registry, None));
+                        }
+                        found = Some(kind);
+                    }
+                }
+                found.ok_or_else(|| ValidationError::new(ValidationReason::Registry, None))?
+            }
+            MonotypeVariableKinds::Core(type_binders) => match identity {
+                crate::types::TypeVariableId::Resolved { .. } => {
+                    if let Some(parameter) = self.program.registry.type_variable(*identity) {
+                        &parameter.kind
+                    } else if let Some(kind) = self
+                        .module_context
+                        .and_then(|ctx| ctx.external_type_variable_kinds.get(identity))
+                    {
+                        kind
+                    } else {
+                        self.charge_type_work(1)?;
+
+                        return Err(ValidationError::new(ValidationReason::Registry, None));
+                    }
+                }
+                crate::types::TypeVariableId::Generated(_) => {
+                    if let Some((kind, _)) = type_binders.get(identity) {
+                        *kind
+                    } else if let Some(kind) = self
+                        .module_context
+                        .and_then(|ctx| ctx.external_type_variable_kinds.get(identity))
+                    {
+                        kind
+                    } else {
+                        self.charge_type_work(1)?;
+                        return Err(ValidationError::with_cause(
+                            ValidationCause::MissingGeneratedTypeBinder,
+                            None,
+                        ));
+                    }
+                }
+            },
+        })
     }
 
     // Type visits share the existing worklists without retaining their scratch
@@ -8948,14 +9083,15 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                         result
                     }
                     Some(crate::resolved::CanonicalNominalKind::Frozen { kind, .. })
-                        if self.authenticated_abstract_nominal(*identity)?
-                            || (*kind == Kind::Scope
-                                && self.program.registry.nominal(*identity).is_some_and(
-                                    |nominal| {
-                                        nominal.declaration_kind
-                                            == ResolvedNominalDeclarationKind::Scope
-                                    },
-                                )) =>
+                        if !matches!(kind, Kind::Trace | Kind::Dimension)
+                            && (self.authenticated_abstract_nominal(*identity)?
+                                || (*kind == Kind::Scope
+                                    && self.program.registry.nominal(*identity).is_some_and(
+                                        |nominal| {
+                                            nominal.declaration_kind
+                                                == ResolvedNominalDeclarationKind::Scope
+                                        },
+                                    ))) =>
                     {
                         self.clone_kind_charged(kind)?
                     }
@@ -8966,78 +9102,41 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 completed.try_reserve(1).map_err(|_| resource())?;
                 completed.push(result);
             }
+            Type::Index(index) => {
+                use crate::types::IndexAtom;
+                index.charge(&mut |n| self.charge_type_work(n))?;
+                if !index.is_canonical() {
+                    return Ok(false);
+                }
+                for atom in index.atoms() {
+                    self.charge_type_work(1)?;
+                    match atom {
+                        IndexAtom::Generator(id) => {
+                            let Some(crate::resolved::CanonicalNominalKind::Frozen {
+                                kind, ..
+                            }) = self.program.registry.nominal_kind(id)
+                            else {
+                                return Ok(false);
+                            };
+                            if kind != index.kind() {
+                                return Ok(false);
+                            }
+                        }
+                        IndexAtom::Rigid(id) => {
+                            if self.lookup_owner_variable_kind(&id, variable_kinds)? != index.kind()
+                            {
+                                return Ok(false);
+                            }
+                        }
+                        IndexAtom::Inference(_) => return Ok(false),
+                    }
+                }
+                let kind = self.clone_kind_charged(index.kind())?;
+                completed.try_reserve(1).map_err(|_| resource())?;
+                completed.push(kind);
+            }
             Type::Variable(identity) => {
-                let kind = match variable_kinds {
-                    MonotypeVariableKinds::Registry {
-                        owner,
-                        parameter_owners,
-                    } => {
-                        if parameter_owners.get(identity)
-                            != Some(&RegistryParameterOwner::Nominal(owner))
-                            && !owner.is_lexical()
-                        {
-                            self.charge_type_work(1)?;
-
-                            return Err(ValidationError::new(ValidationReason::Registry, None));
-                        }
-                        let Some(parameter) = self.program.registry.type_variable(*identity) else {
-                            self.charge_type_work(1)?;
-
-                            return Err(ValidationError::new(ValidationReason::Registry, None));
-                        };
-                        &parameter.kind
-                    }
-                    MonotypeVariableKinds::CatalogOwner(parameters) => {
-                        self.charge_type_work(parameters.len())?;
-                        let mut found = None;
-                        for (parameter, kind) in parameters {
-                            if parameter == identity {
-                                if found.is_some() {
-                                    return Err(ValidationError::new(
-                                        ValidationReason::Registry,
-                                        None,
-                                    ));
-                                }
-                                found = Some(kind);
-                            }
-                        }
-                        found
-                            .ok_or_else(|| ValidationError::new(ValidationReason::Registry, None))?
-                    }
-                    MonotypeVariableKinds::Core(type_binders) => match identity {
-                        crate::types::TypeVariableId::Resolved { .. } => {
-                            if let Some(parameter) = self.program.registry.type_variable(*identity)
-                            {
-                                &parameter.kind
-                            } else if let Some(kind) = self
-                                .module_context
-                                .and_then(|ctx| ctx.external_type_variable_kinds.get(identity))
-                            {
-                                kind
-                            } else {
-                                self.charge_type_work(1)?;
-
-                                return Err(ValidationError::new(ValidationReason::Registry, None));
-                            }
-                        }
-                        crate::types::TypeVariableId::Generated(_) => {
-                            if let Some((kind, _)) = type_binders.get(identity) {
-                                *kind
-                            } else if let Some(kind) = self
-                                .module_context
-                                .and_then(|ctx| ctx.external_type_variable_kinds.get(identity))
-                            {
-                                kind
-                            } else {
-                                self.charge_type_work(1)?;
-                                return Err(ValidationError::with_cause(
-                                    ValidationCause::MissingGeneratedTypeBinder,
-                                    None,
-                                ));
-                            }
-                        }
-                    },
-                };
+                let kind = self.lookup_owner_variable_kind(identity, variable_kinds)?;
                 let retained = self.clone_kind_charged(kind)?;
                 completed.try_reserve(1).map_err(|_| resource())?;
                 completed.push(retained);
@@ -9094,6 +9193,133 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             }
         }
         Ok(true)
+    }
+
+    fn verify_linked_index_restrictions(&self) -> Result<(), ValidationError> {
+        let Some(linked) = self.linked else {
+            return Ok(());
+        };
+        self.ensure_index_restriction_inventory()?;
+        let inventory = self.index_restrictions.borrow();
+        let inventory = inventory
+            .as_ref()
+            .expect("completed index restriction inventory");
+        let mut work =
+            TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
+        for group in linked.groups() {
+            group
+                .verify_index_restrictions(|binder| inventory.get(&binder).copied(), &mut work)
+                .map_err(|error| {
+                    if matches!(
+                        error,
+                        crate::elaborate::TypeError::Internal(
+                            crate::elaborate::ElaborationFailure::TypeResourceExhausted
+                        )
+                    ) {
+                        ValidationError::new(ValidationReason::Resource, None)
+                    } else {
+                        ValidationError::new(ValidationReason::Registry, None)
+                    }
+                })?;
+        }
+        self.charge_type_work(work.used())
+    }
+
+    fn global_index_restrictions(
+        &self,
+        binder: BinderId,
+    ) -> Result<&'program [u32], ValidationError> {
+        self.ensure_index_restriction_inventory()?;
+        Ok(self
+            .index_restrictions
+            .borrow()
+            .as_ref()
+            .and_then(|restrictions| restrictions.get(&binder).copied())
+            .unwrap_or_default())
+    }
+
+    fn ensure_index_restriction_inventory(&self) -> Result<(), ValidationError> {
+        let mut inventory = self.index_restrictions.borrow_mut();
+        if inventory.is_none() {
+            let mut restrictions = HashMap::new();
+            let mut retain = |binder, positions: &'program [u32]| {
+                self.charge_type_work(1)?;
+                if !positions.is_empty() {
+                    restrictions
+                        .try_reserve(1)
+                        .map_err(|_| ValidationError::new(ValidationReason::Resource, None))?;
+                    restrictions.insert(binder, positions);
+                }
+                Ok(())
+            };
+            if let Some(context) = self.module_context {
+                for scheme in context.local_schemes {
+                    retain(scheme.binder, scheme.scheme.index_free_parameters())?;
+                }
+                for (&binder, positions) in &context.external_index_restrictions {
+                    retain(binder, positions)?;
+                }
+            }
+            if let Some(linked) = self.linked {
+                for group in linked.groups() {
+                    for scheme in group.schemes() {
+                        retain(scheme.binder, scheme.scheme.index_free_parameters())?;
+                    }
+                }
+            }
+            *inventory = Some(restrictions);
+        }
+        Ok(())
+    }
+
+    fn validate_index_free_argument(
+        &self,
+        argument: &crate::types::KindedArgument,
+        variables: MonotypeVariableKinds<'_, '_>,
+        node: Option<NodeId>,
+    ) -> Result<(), ValidationError> {
+        use crate::types::TypeStructureNode;
+        let found = crate::types::visit_argument_structure_with_budget(
+            argument,
+            &mut |cells| self.charge_type_work(cells),
+            |part, work| match part {
+                TypeStructureNode::Type(Type::Index(_)) => Ok(true),
+                TypeStructureNode::Type(Type::Variable(id)) => {
+                    let kind = self.lookup_owner_variable_kind(id, variables)?;
+                    crate::types::kind_contains_index_with_charge(kind, work)
+                }
+                TypeStructureNode::Type(Type::Nominal(id)) => {
+                    match self.program.registry.nominal_kind(*id) {
+                        Some(crate::resolved::CanonicalNominalKind::Frozen { kind, .. }) => {
+                            crate::types::kind_contains_index_with_charge(kind, work)
+                        }
+                        Some(crate::resolved::CanonicalNominalKind::Parameters {
+                            parameters,
+                            ..
+                        }) => {
+                            for parameter in parameters {
+                                if crate::types::kind_contains_index_with_charge(
+                                    &parameter.kind,
+                                    &mut *work,
+                                )? {
+                                    return Ok(true);
+                                }
+                            }
+                            Ok(false)
+                        }
+                        None => Ok(false),
+                    }
+                }
+                _ => Ok(false),
+            },
+        )?;
+        if found {
+            return Err(ValidationError::with_cause(
+                ValidationCause::CoreEffectInvalidArgument,
+                node,
+            ));
+        }
+        Ok(())
     }
 
     fn validate_owner_kind_engine(
@@ -9232,6 +9458,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                                 node,
                             ));
                         }
+                        self.validate_index_free_argument(argument, variable_kinds, node)?;
                         work.push(Task::CheckArgument(&parameter.kind));
                         work.push(Task::Argument(argument));
                     }
@@ -9491,6 +9718,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     self.charge_kinded_parameters(parameters)?;
                     work.push(Task::Visit(body));
                 }
+                Type::Index(index) => index.charge(&mut |n| self.charge_type_work(n))?,
                 Type::Bytes
                 | Type::String
                 | Type::Int
@@ -10623,6 +10851,14 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             PureComputation::TypeApplication(application) => {
                 let invalid = |cause| ValidationError::with_cause(cause, Some(id));
                 let function = self.node(application.function())?;
+                let mut restrictions = match F::pure(&function.kind) {
+                    Some(PureExprKind::Variable(variable)) => self
+                        .global_index_restrictions(variable.binder())?
+                        .iter()
+                        .copied()
+                        .peekable(),
+                    _ => [].iter().copied().peekable(),
+                };
                 let Type::Forall(parameters, body) = &function.ty else {
                     return Err(invalid(ValidationCause::TypeApplicationScheme));
                 };
@@ -10645,12 +10881,31 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     .map_err(|_| ValidationError::new(ValidationReason::Resource, Some(id)))?;
                 let mut ordinary = application.arguments().iter();
                 let mut rows = application.row_arguments().iter();
-                for (parameter, kind) in parameters.iter() {
+                for (position, (parameter, kind)) in parameters.iter().enumerate() {
+                    let restricted = restrictions
+                        .next_if(|&next| next as usize == position)
+                        .is_some();
                     if matches!(kind, Kind::EffectRow) {
                         let row = rows
                             .next()
                             .ok_or_else(|| invalid(ValidationCause::MissingRowArgument))?;
-                        row_replacements.insert(*parameter, self.clone_effect_row_charged(row)?);
+                        let retained = crate::types::IterativeArgumentOwner::new(
+                            crate::types::KindedArgument::RowArg(
+                                self.clone_effect_row_charged(row)?,
+                            ),
+                        );
+                        if restricted {
+                            self.validate_index_free_argument(
+                                &retained,
+                                MonotypeVariableKinds::Core(type_binders),
+                                Some(id),
+                            )?;
+                        }
+                        let crate::types::KindedArgument::RowArg(row) = retained.into_inner()
+                        else {
+                            unreachable!("the retained argument is a row")
+                        };
+                        row_replacements.insert(*parameter, row);
                     } else {
                         let argument = ordinary
                             .next()
@@ -10664,9 +10919,24 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                         if !self.same_kind_charged(kind, &argument_kind)? {
                             return Err(invalid(ValidationCause::TypeArgumentKind));
                         }
+                        if restricted {
+                            let retained = crate::types::IterativeArgumentOwner::new(
+                                crate::types::KindedArgument::TypeArg(
+                                    self.clone_type_charged(argument)?,
+                                ),
+                            );
+                            self.validate_index_free_argument(
+                                &retained,
+                                MonotypeVariableKinds::Core(type_binders),
+                                Some(id),
+                            )?;
+                        }
                         self.charge_type_work(1)?;
                         replacements.insert(*parameter, argument);
                     }
+                }
+                if restrictions.next().is_some() {
+                    return Err(invalid(ValidationCause::TypeApplicationArity));
                 }
                 let instantiated = self
                     .program
@@ -11812,6 +12082,23 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         }
         while let Some(task) = work.pop() {
             match task {
+                Task::Visit(Type::Index(index)) => {
+                    index.charge(&mut |n| self.charge_type_work(n))?;
+                    for atom in index.atoms() {
+                        match atom {
+                            crate::types::IndexAtom::Rigid(id) => {
+                                self.retain_type_scope_requirement(&mut discovered, id)?
+                            }
+                            crate::types::IndexAtom::Inference(_) => {
+                                return Err(ValidationError::with_cause(
+                                    ValidationCause::UnresolvedCoreInference,
+                                    None,
+                                ));
+                            }
+                            crate::types::IndexAtom::Generator(_) => {}
+                        }
+                    }
+                }
                 Task::Visit(Type::Qualified(shape, _, support)) => {
                     self.charge_type_work(support.atoms().len())?;
                     for atom in support.atoms() {
@@ -12559,6 +12846,7 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
         nominal_parameter_owners: &RegistryParameterOwners,
         native_registry: &AuthenticatedNativeRegistry<'_>,
     ) -> Result<(), ValidationError> {
+        self.verify_linked_index_restrictions()?;
         let mut usage_source_work =
             TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
         let usage_source = if let Some(ctx) = self.module_context {
@@ -16020,6 +16308,42 @@ mod tests {
     }
 
     #[test]
+    fn trace_type_arguments_require_authenticated_closed_atoms() {
+        use crate::types::{AlgebraicIndex, IndexAtom, InferenceVariableId, NominalTypeId};
+
+        const ENTRY: &str = "import dependency as Plans\nmain : Unit -> Int\nmain () = Plans.value(Plans.example(()))\n";
+        const PLAN: &str = include_str!("../../tests/fixtures/polymorphism/indexed-plan.ash");
+        LinkedCoreValidationFixture::compile(PLAN, ENTRY, &["value"])
+            .validate()
+            .expect("authentic trace argument");
+        for unresolved in [false, true] {
+            let mut fixture = LinkedCoreValidationFixture::compile(PLAN, ENTRY, &["value"]);
+            let atom = if unresolved {
+                IndexAtom::Inference(InferenceVariableId::new(0))
+            } else {
+                IndexAtom::Generator(NominalTypeId::new(fixture.graph.entry(), u32::MAX))
+            };
+            let (binder, _) = fixture.global("value");
+            let application = linked_global_type_application(&fixture.program, binder);
+            let node = &mut fixture.program.nodes[application.index().unwrap()];
+            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+                operation,
+            ))) = &mut node.kind
+            else {
+                unreachable!("the fixture selected a type application");
+            };
+            *operation = TypeApplicationNode::new(
+                operation.function(),
+                vec![Type::Index(Box::new(AlgebraicIndex::Trace(vec![atom])))],
+            );
+            let error = fixture
+                .validate()
+                .expect_err("unauthenticated trace argument");
+            assert_eq!(error.reason(), ValidationReason::TypeOperation);
+        }
+    }
+
+    #[test]
     fn checked_machine_effect_requires_the_canonical_header() {
         let mut fixture = LinkedCoreValidationFixture::compile(
             "",
@@ -18389,8 +18713,9 @@ machine_one () = match M.i32_from_int 1 {
         let mut changed = identity_effect_traversal(&validated).expect("independent Core copy");
         // Five existing method-parameter checks, two inherited roles, one
         // owner, one method lookup, and a tag, synthesis, and comparison
-        // for each complete application argument.
-        const EXACT: usize = 5 + 2 + 1 + 1 + 2 * (1 + 1 + 1);
+        // for each complete application argument. The index-free walk pays
+        // for each argument tag and type root.
+        const EXACT: usize = 5 + 2 + 1 + 1 + 2 * (1 + 1 + 1 + 2);
         assert_eq!(changed.method_evidence.methods().len(), 1);
         for remaining in [EXACT - 1, EXACT, EXACT] {
             let validator =
@@ -19805,6 +20130,7 @@ machine_one () = match M.i32_from_int 1 {
                 Task::Visit(Type::Int) => output.push(Type::Bool),
                 Task::Visit(Type::Bool) => output.push(Type::Bool),
                 Task::Visit(Type::Unit) => output.push(Type::Unit),
+                Task::Visit(Type::Index(index)) => output.push(Type::Index(index.clone())),
                 Task::Visit(Type::Nominal(id)) => output.push(Type::Nominal(*id)),
                 Task::Visit(Type::Variable(id)) => output.push(Type::Variable(*id)),
                 Task::Visit(Type::Inference(id)) => output.push(Type::Inference(*id)),
@@ -20367,6 +20693,7 @@ machine_one () = match M.i32_from_int 1 {
                     panic!("legacy mutation fixture has no qualified metadata")
                 }
                 Type::Variable(identity) => swap_type_variable_identity(identity, left, right),
+                Type::Index(_) => panic!("legacy mutation fixture has no algebraic indices"),
                 Type::Tuple(elements) => work.extend(elements.iter_mut()),
                 Type::Application(function, argument) | Type::Function(function, argument) => {
                     work.push(argument);
@@ -23179,6 +23506,7 @@ machine_one () = match M.i32_from_int 1 {
                         *parameter = new;
                     }
                 }
+                Type::Index(_) => panic!("legacy mutation fixture has no algebraic indices"),
                 Type::Tuple(elements) => work.extend(elements.iter_mut()),
                 Type::Application(function, argument) | Type::Function(function, argument) => {
                     work.push(argument);
@@ -23234,6 +23562,7 @@ machine_one () = match M.i32_from_int 1 {
                     panic!("legacy mutation fixture has no qualified metadata")
                 }
                 Type::Tuple(elements) => work.extend(elements.iter()),
+                Type::Index(_) => {}
                 Type::Application(function, argument) | Type::Function(function, argument) => {
                     work.push(argument);
                     work.push(function);
@@ -23290,6 +23619,14 @@ machine_one () = match M.i32_from_int 1 {
                     panic!("legacy mutation fixture has no qualified metadata")
                 }
                 Type::Variable(parameter) if *parameter == sought => return true,
+                Type::Index(index) => {
+                    if index
+                        .atoms()
+                        .any(|atom| atom == crate::types::IndexAtom::Rigid(sought))
+                    {
+                        return true;
+                    }
+                }
                 Type::Tuple(elements) => work.extend(elements.iter()),
                 Type::Application(function, argument) | Type::Function(function, argument) => {
                     work.push(argument);

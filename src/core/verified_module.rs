@@ -48,7 +48,7 @@ use crate::{
 };
 
 /// Current format version recorded on [`CheckingBasis`].
-pub const VERIFIED_MODULE_FORMAT_VERSION: u32 = 4;
+pub const VERIFIED_MODULE_FORMAT_VERSION: u32 = 5;
 
 /// Core dialect under which a verified module was checked.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -163,6 +163,8 @@ pub struct ExternalVerifiedDefinition {
     pub defining_module: CanonicalModuleId,
     /// Verified Core type / rank-1 scheme expected at `Variable(binder)`.
     pub core_type: Type,
+    /// Ordered scheme parameter positions whose instantiations must be index-free.
+    pub index_free_parameters: Box<[u32]>,
     /// Whether calling this definition is runtime-safe (reaches no compiler-host op).
     pub runtime_safe: bool,
     /// Optional verified direct-intrinsic operation for body-free lowering.
@@ -578,7 +580,7 @@ impl VerifiedModuleSummary {
         }
 
         let mut hasher = SemanticHasher::new(&module_map);
-        hasher.bytes(b"ash.verified_module_summary.v2");
+        hasher.bytes(b"ash.verified_module_summary.v3");
         hasher.canonical_module_id(&self.canonical_id);
         hasher.checking_basis(&self.checking_basis);
 
@@ -606,6 +608,7 @@ impl VerifiedModuleSummary {
             hasher.binder_id(def.binder);
             hasher.canonical_module_id(&def.defining_module);
             hasher.ty(&def.core_type);
+            hasher.index_free_positions(&def.index_free_parameters);
             hasher.bool(def.runtime_safe);
             hasher.opt_direct_intrinsic_op(def.direct_intrinsic);
         }
@@ -974,6 +977,7 @@ impl VerifiedModuleSummary {
                     binder: def.binder,
                     defining_module: self.canonical_id.clone(),
                     core_type: def.core_type.clone(),
+                    index_free_parameters: def.scheme.index_free_parameters.clone(),
                     runtime_safe: def.runtime_safe,
                     direct_intrinsic: direct_map.get(&def.binder).copied(),
                 });
@@ -1000,6 +1004,7 @@ impl VerifiedModuleSummary {
                             tw: &mut TypeWorkBudget,
                             cw: &mut InterfaceConstraintBudget| {
             ConstrainedScheme {
+                index_free_parameters: scheme.index_free_parameters.clone(),
                 type_parameters: scheme.type_parameters.clone(),
                 requirements: scheme
                     .requirements
@@ -1712,9 +1717,24 @@ pub(crate) fn validate_verified_link_with_budgets(
         }
     }
 
-    // 4. ImplId authorization-route continuity across facades.
+    // 4. Re-exported restrictions and implementation authorization routes.
     for &summary in summaries {
         let module = summary.module_id();
+        for reexport in summary.reexported_definitions() {
+            type_work
+                .charge(1 + reexport.index_free_parameters.len())
+                .map_err(|()| resource())?;
+            let defining = defining_defs
+                .get(&reexport.binder)
+                .map(|(_, fact)| fact.scheme.index_free_parameters());
+            if defining.unwrap_or_default() != reexport.index_free_parameters.as_ref() {
+                return Err(LinkValidationError::new(
+                    LinkValidationReason::PremiseMismatch,
+                    Some(module),
+                    "re-exported index restrictions disagree with the defining scheme",
+                ));
+            }
+        }
         for imp in summary.implementations() {
             if imp.is_public {
                 authenticate_route(
@@ -3518,6 +3538,9 @@ impl<'a> SemanticHasher<'a> {
             ResolvedNominalDeclarationKind::Newtype => 1,
             ResolvedNominalDeclarationKind::ForeignAbstract => 2,
             ResolvedNominalDeclarationKind::Scope => 3,
+            ResolvedNominalDeclarationKind::IndexGenerator { kind, public } => {
+                kind.declaration_tag(public)
+            }
         });
     }
 
@@ -3615,6 +3638,8 @@ impl<'a> SemanticHasher<'a> {
                 Kind::Scope => self.u8(0),
                 Kind::Type => self.u8(1),
                 Kind::EffectRow => self.u8(2),
+                Kind::Trace => self.u8(4),
+                Kind::Dimension => self.u8(5),
                 Kind::Arrow(domain, result) => {
                     self.u8(3);
                     stack.push(result);
@@ -3640,6 +3665,45 @@ impl<'a> SemanticHasher<'a> {
                 self.ty(t);
             }
         }
+    }
+
+    fn index_atom(&mut self, atom: crate::types::IndexAtom) {
+        match atom {
+            crate::types::IndexAtom::Generator(id) => {
+                self.u8(0);
+                self.nominal_id(id);
+            }
+            crate::types::IndexAtom::Rigid(id) => {
+                self.u8(1);
+                self.type_var_id(id);
+            }
+            crate::types::IndexAtom::Inference(id) => {
+                self.u8(2);
+                self.u32(id.value());
+            }
+        }
+    }
+
+    fn index_atom_order(
+        &self,
+        atom: crate::types::IndexAtom,
+    ) -> (u8, Option<&'a CanonicalModuleId>, Option<ModuleId>, u32) {
+        use crate::types::{IndexAtom, TypeVariableId};
+        let (tag, module, ordinal) = match atom {
+            IndexAtom::Generator(id) => (0, Some(id.module()), id.declaration()),
+            IndexAtom::Rigid(TypeVariableId::Resolved { module, local }) => {
+                (1, Some(module), local)
+            }
+            IndexAtom::Rigid(TypeVariableId::Generated(local)) => (2, None, local),
+            IndexAtom::Inference(id) => (3, None, id.value()),
+        };
+        let canonical = module.and_then(|id| self.module_map.get(&id).copied());
+        (
+            tag,
+            canonical,
+            if canonical.is_none() { module } else { None },
+            ordinal,
+        )
     }
 
     fn ty(&mut self, ty: &Type) {
@@ -3682,6 +3746,32 @@ impl<'a> SemanticHasher<'a> {
                     Type::Inference(id) => {
                         self.u8(9);
                         self.u32(id.value());
+                    }
+                    Type::Index(index) => {
+                        self.u8(14);
+                        match index.as_ref() {
+                            crate::types::AlgebraicIndex::Trace(atoms) => {
+                                self.u8(0);
+                                self.len(atoms.len());
+                                for atom in atoms {
+                                    self.index_atom(*atom);
+                                }
+                            }
+                            crate::types::AlgebraicIndex::Dimension(terms) => {
+                                self.u8(1);
+                                self.len(terms.len());
+                                let mut ordered = terms.iter().collect::<Vec<_>>();
+                                ordered.sort_unstable_by_key(|(atom, _)| {
+                                    self.index_atom_order(**atom)
+                                });
+                                for (atom, exponent) in ordered {
+                                    self.index_atom(*atom);
+                                    let (sign, bytes) = exponent.to_bytes_le();
+                                    self.u8(u8::from(sign == num_bigint::Sign::Minus));
+                                    self.bytes(&bytes);
+                                }
+                            }
+                        }
                     }
                     Type::Application(left, right) => {
                         self.u8(10);
@@ -3791,11 +3881,19 @@ impl<'a> SemanticHasher<'a> {
 
     fn constrained_scheme(&mut self, scheme: &ConstrainedScheme) {
         self.kinded_type_params(&scheme.type_parameters);
+        self.index_free_positions(scheme.index_free_parameters());
         self.len(scheme.requirements.len());
         for req in &scheme.requirements {
             self.checked_requirement(req);
         }
         self.ty(&scheme.value_type);
+    }
+
+    fn index_free_positions(&mut self, positions: &[u32]) {
+        self.len(positions.len());
+        for &position in positions {
+            self.u32(position);
+        }
     }
 
     fn implementation_authorization(&mut self, auth: &ImplementationAuthorization) {

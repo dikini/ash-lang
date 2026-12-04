@@ -1762,6 +1762,8 @@ impl Lowering<'_, '_, '_> {
             keys: Vec::new(),
             slots: Vec::new(),
             call_slots: Vec::new(),
+            installed_keys: Vec::new(),
+            span,
         };
         for predicate in plan.call_predicates {
             let handler = self.binder("handler", span)?;
@@ -1803,6 +1805,23 @@ impl Lowering<'_, '_, '_> {
         }
         for (slot, keys) in plan.slots.into_iter().enumerate() {
             for key in keys {
+                if !key.arguments().is_empty() || deferred {
+                    self.resolver
+                        .type_work
+                        .charge(1)
+                        .map_err(|()| resource(span))?;
+                    selection
+                        .installed_keys
+                        .try_reserve(1)
+                        .map_err(|_| resource(span))?;
+                    selection.installed_keys.push(
+                        crate::types::clone_effect_instance_with_budget(
+                            &key,
+                            &mut self.resolver.type_work,
+                        )
+                        .map_err(|()| resource(span))?,
+                    );
+                }
                 let require_presence = plan
                     .require_presence
                     .iter()
@@ -1857,7 +1876,7 @@ impl Lowering<'_, '_, '_> {
         let mut body = function(parameter, result?, span);
         if let ResolvedExprKind::Function(function) = &mut body.kind {
             function.handler_payloads = plan.payloads;
-            if !selection.keys.is_empty() || !selection.call_slots.is_empty() {
+            if selection.has_routes() || !selection.installed_keys.is_empty() {
                 function.handler_selection = Some(Arc::new(selection));
             }
         }

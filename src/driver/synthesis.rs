@@ -169,6 +169,9 @@ pub struct HoleObligations {
     pub owner: Option<String>,
     pub authority: String,
     pub checks: Vec<String>,
+    /// Normalized index equations still live in the enclosing definition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub index_equations: Vec<String>,
 }
 
 /// Offer candidate expressions after the checker has established the request.

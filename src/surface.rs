@@ -281,6 +281,8 @@ pub enum SurfaceNominalDeclarationKind {
     Newtype,
     /// A constructorless native nominal with authenticated representation erasure.
     ForeignAbstract,
+    /// A declaration in the type namespace that contributes an index identity.
+    IndexGenerator(crate::types::IndexGeneratorKind),
 }
 
 /// One source nominal type declaration.
@@ -878,6 +880,10 @@ pub enum SurfaceKindKind {
     EffectRow,
     /// The kind of generative lexical scope identities.
     Scope,
+    /// The kind of ordered event traces.
+    Trace,
+    /// The kind of multiplicative dimensions.
+    Dimension,
     /// A right-associated kind function.
     Function {
         /// The argument kind.
@@ -1043,6 +1049,17 @@ pub enum SurfaceTypeKind {
     },
     /// A tagged complete row argument, admitted only in an owner application.
     RowArgument(SurfaceEffectRow),
+    /// A possibly empty written sequence of event references.
+    TraceLiteral(Vec<SurfaceReference>),
+    /// The dimensionless identity written `1`.
+    DimensionIdentity,
+    /// A left-associated chain of operators in a type argument.
+    IndexChain {
+        /// The initial operand.
+        first: Box<SurfaceType>,
+        /// Each following operand and its preceding operator, in source order.
+        rest: Vec<(SurfaceIndexOperator, SurfaceType)>,
+    },
     /// Arbitrary-precision integers.
     Int,
     /// Experimental immutable byte sequences.
@@ -1066,6 +1083,17 @@ pub enum SurfaceTypeKind {
     Tuple(Vec<SurfaceType>),
     /// A unary function type.
     Function(FunctionType),
+}
+
+/// One operator belonging to the algebraic type-argument grammar.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SurfaceIndexOperator {
+    /// Ordered trace concatenation.
+    Concatenate,
+    /// Dimension multiplication.
+    Multiply,
+    /// Dimension division.
+    Divide,
 }
 
 /// A unary function type.
