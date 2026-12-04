@@ -1947,6 +1947,7 @@ fn method_occurrences(definition: &CheckedDefinition, method: MethodId) -> Vec<&
                 slots.push(slot);
             }
             ResolvedExprKind::Occurrence(_)
+            | ResolvedExprKind::Hole(_)
             | ResolvedExprKind::String(_)
             | ResolvedExprKind::Integer(_)
             | ResolvedExprKind::FloatLiteral(_)

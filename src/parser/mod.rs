@@ -633,6 +633,24 @@ pub(crate) fn parse_with_budget(lexed: Lexed, syntax_budget: &mut SyntaxBudget) 
     tree
 }
 
+/// Parse one candidate expression, retaining the hole as its source origin.
+pub(crate) fn parse_hole_candidate(
+    source: &SourceFile,
+    origin: Span,
+    text: &str,
+) -> Result<crate::surface::SurfaceExpr, &'static str> {
+    let wrapper = SourceFile::new(
+        "<hole candidate>",
+        format!("candidate : Unit -> Unit\ncandidate () = {}\n", text.trim()),
+    )
+    .map_err(|_| "candidate source exceeds the source limit")?;
+    let lexed = crate::lexer::lex(&wrapper).map_err(|_| "candidate could not be lexed")?;
+    if lexed.needs_quote_dependency() || lexed.needs_generator_dependency() {
+        return Err("candidate quotation requires an authored source occurrence");
+    }
+    project::project_hole_candidate(source, &wrapper, &parse(lexed), origin)
+}
+
 pub(crate) fn parse_effect_headers(lexed: Lexed, budget: &mut SyntaxBudget) -> ConcreteTree {
     let (tokens, diagnostics, _, failure) = lexed.into_parts();
     if let Some(failure) = failure {

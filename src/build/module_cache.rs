@@ -76,6 +76,24 @@ pub struct ModuleCacheKeyInput<'a> {
 }
 
 impl ModuleCacheKey {
+    pub(crate) fn with_synthesis_input(self, input: [u8; 32]) -> Self {
+        let mut hash = Sha256::new();
+        hash.update(b"ash-source-hole-input\0");
+        hash.update(self.as_bytes());
+        hash.update(input);
+        Self(hash.finalize().into())
+    }
+
+    pub(crate) fn bind_selections(
+        self,
+        holes: &[crate::driver::synthesis::HoleReport],
+    ) -> serde_json::Result<Self> {
+        let mut hash = Sha256::new();
+        hash.update(b"ash-source-hole-selections\0");
+        hash.update(self.as_bytes());
+        hash.update(serde_json::to_vec(holes)?);
+        Ok(Self(hash.finalize().into()))
+    }
     /// Computes the deterministic SHA-256 cache key for one module compilation.
     #[must_use]
     pub fn compute(input: &ModuleCacheKeyInput<'_>) -> Self {
@@ -228,7 +246,8 @@ impl ModuleCache {
     /// behind.
     pub fn quarantine_corrupt(&self, key: &ModuleCacheKey) {
         let path = self.core_entry_path(key);
-        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("holes.json"));
     }
 
     /// Publishes verified container bytes atomically via a unique same-directory
@@ -239,6 +258,47 @@ impl ModuleCache {
     /// directory, writing the temporary file, or atomically renaming it.
     pub(crate) fn publish(&self, key: &ModuleCacheKey, bytes: &[u8]) -> io::Result<()> {
         publish_bytes(&self.core_entry_path(key), bytes)
+    }
+
+    pub(crate) fn publish_synthesis(
+        &self,
+        key: &ModuleCacheKey,
+        artifact: [u8; 32],
+        holes: &[crate::driver::synthesis::HoleReport],
+    ) -> io::Result<()> {
+        let record = crate::driver::synthesis::RetainedSelections {
+            checking_context: *key.as_bytes(),
+            artifact,
+            holes: holes.to_vec(),
+        };
+        let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
+        publish_bytes(
+            &self.core_entry_path(key).with_extension("holes.json"),
+            &bytes,
+        )
+    }
+
+    pub(crate) fn read_synthesis(
+        &self,
+        key: &ModuleCacheKey,
+    ) -> Option<crate::driver::synthesis::RetainedSelections> {
+        use io::Read;
+        let mut bytes = Vec::new();
+        let path = self.core_entry_path(key).with_extension("holes.json");
+        let limit = 16 * 1024 * 1024;
+        fs::File::open(path)
+            .ok()?
+            .take(limit + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() as u64 > limit {
+            return None;
+        }
+        let record: crate::driver::synthesis::RetainedSelections =
+            serde_json::from_slice(&bytes).ok()?;
+        (&record.checking_context == key.as_bytes()
+            && record.holes.iter().all(|hole| hole.selected.is_some()))
+        .then_some(record)
     }
 }
 

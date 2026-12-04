@@ -10,6 +10,54 @@ The invocation requires exactly one entry path. Options must precede that
 path. The executable reads UTF-8 Ash source files and does not read a program
 from standard input.
 
+## Source-hole synthesis
+
+The source driver fills a checked `?name` during Core lowering. The default
+provider tries in-scope bindings and a bounded set of literals. Source bytes
+retain the hole. `--no-synthesis` rejects a source hole at lowering, including
+when a synthesis-enabled build previously cached that module.
+
+Use `--synthesis-input FILE` on `ash` or `ash build` to supply snippets or an
+explicit choice. Paths are relative to the JSON file. The optional `offset`
+is the byte offset of `?` and can distinguish repeated labels in one file.
+Each selector must match exactly one hole. After source edits shift a hole,
+refresh a recorded offset before replaying its choice.
+Supply one expression per snippet. Write newtype declarations and fresh
+scope expressions in the surrounding source so the compiler can verify their
+source coordinates.
+
+```json
+{
+  "holes": [
+    {
+      "file": "chooser.ash",
+      "label": "body",
+      "candidates": ["left", "right + 1"],
+      "selected": "right + 1"
+    }
+  ]
+}
+```
+
+`ash --review-synthesis [--synthesis-input FILE] ENTRY` compiles the source
+and emits JSON review records. A record includes the typed request when the
+checker reaches the hole. The request names the expected value type and
+effect row, visible typed bindings, active lexical evidence and enclosing
+obligations. The record also includes the selected expression, its Core and
+bounded candidate-checking results.
+The command stops after compilation. If a hole remains unresolved, its
+review record has a null selection and reports any rejected candidates and
+whether a work budget was exhausted. Each module allows up to 32 candidate
+selection trials. Discovering typed requests uses a separate compiler work
+budget. A failed combination can carry a
+compilation diagnostic even when an individual candidate's status is
+`unchecked`. Supply a successful review result as `--synthesis-input` to
+replay its selected expressions through ordinary checking. Inputs can be up
+to 16 MiB, with up to 65,536 bytes of candidate and selected snippet text.
+Use the compact manifest form above to replay choices from a larger review.
+The private cache binds the producer's retained selections to its verified
+Core and checks the selection inputs before reuse.
+
 ## Incremental module cache
 
 `ash` and `ash build` use the private incremental cache at

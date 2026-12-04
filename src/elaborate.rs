@@ -60,8 +60,8 @@ use crate::{
         ResolvedBuildFailure, ResolvedDeclarationIndex, ResolvedDefinitionKind, ResolvedExpr,
         ResolvedExprKind, ResolvedLocalDeclaration, ResolvedModule, ResolvedModuleGroup,
         ResolvedModuleProgram, ResolvedNominalDeclarationKind, ResolvedPattern,
-        ResolvedPatternKind, ResolvedRecursiveGroup, ResolvedRegistry, ResolvedType,
-        ResolvedTypeProvenance, ResolvedTypeProvenanceNode,
+        ResolvedPatternKind, ResolvedRecursiveGroup, ResolvedRegistry, ResolvedTermName,
+        ResolvedType, ResolvedTypeProvenance, ResolvedTypeProvenanceNode,
         clone_resolved_type_variable_with_budget, collect_nominal_identities,
     },
     source::{GeneratedReason, Origin, Span, discard_origin_iteratively},
@@ -81,6 +81,10 @@ use crate::{
 /// The source-language typing rule that rejected an expression.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TypeReason {
+    /// An admitted source hole requires synthesis but it is disabled.
+    SynthesisDisabled,
+    /// The bounded request did not yield an admitted candidate.
+    SynthesisUnresolved,
     /// A declared value-copy/drop or capture contract was violated.
     ValueUsage,
     /// A primitive operation received a non-`Int` operand.
@@ -379,6 +383,8 @@ impl TypeReason {
         use crate::message::Message;
         let uncovered = witness.map(|value| ("uncovered_value", value));
         let (message, relationship, fact) = match self {
+            Self::SynthesisDisabled => (Message::synthesis_disabled(), "hole", None),
+            Self::SynthesisUnresolved => (Message::synthesis_unresolved(), "hole", None),
             Self::ValueUsage => (Message::value_usage(), "value_usage", None),
             Self::EffectRowExclusion => (
                 Message::effect_row_exclusion(),
@@ -560,6 +566,8 @@ impl TypeReason {
 impl fmt::Display for TypeReason {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::SynthesisDisabled => formatter.write_str("synthesis.disabled"),
+            Self::SynthesisUnresolved => formatter.write_str("synthesis.unresolved"),
             Self::OperatorOperand => formatter.write_str("type.operator-operand"),
             Self::ValueUsage => formatter.write_str("type.value-usage"),
             Self::FunctionNeedsContext => formatter.write_str("type.function-needs-context"),
@@ -652,6 +660,8 @@ impl Drop for TypeMismatch {
 /// A compiler-owned elaboration failure, distinct from rejected Ash source.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ElaborationFailure {
+    /// Private suspension of a trial while the driver obtains candidates.
+    SynthesisRequestPending,
     /// Core construction could not represent the requested node.
     Core(BuildError),
     /// The explicit elaboration work stack lost an invariant.
@@ -718,7 +728,7 @@ impl ElaborationFailure {
                 "elaboration-failure",
                 "effect-core-unavailable",
             ),
-            Self::InvalidState => (
+            Self::InvalidState | Self::SynthesisRequestPending => (
                 Message::elaboration_invalid_state(),
                 "cause",
                 "elaboration-failure",
@@ -738,7 +748,9 @@ impl ElaborationFailure {
     pub const fn reason_code(&self) -> &'static str {
         match self {
             Self::Core(_) => "internal.core-build",
-            Self::InvalidState | Self::Kind { .. } => "type.internal",
+            Self::InvalidState | Self::SynthesisRequestPending | Self::Kind { .. } => {
+                "type.internal"
+            }
             Self::EffectCoreUnavailable => "effect.core-unavailable",
             Self::ForeignPrivilegeUnavailable => "foreign.privilege-unavailable",
             Self::CoverageResourceExhausted(_) => "internal.resource.coverage",
@@ -754,6 +766,9 @@ impl fmt::Display for ElaborationFailure {
             Self::Core(error) => write!(formatter, "typed Core construction failed: {error}"),
             Self::InvalidState | Self::Kind { .. } => {
                 formatter.write_str("typed elaboration state is inconsistent")
+            }
+            Self::SynthesisRequestPending => {
+                formatter.write_str("a typed synthesis request is pending")
             }
             Self::ForeignPrivilegeUnavailable => {
                 formatter.write_str("controlled foreign calls require provider-phase admission")
@@ -3308,6 +3323,7 @@ pub struct CoreElaborator<F: CoreLoweringFamily> {
     implementation_capture_roots: Vec<(BinderId, NodeId)>,
     expected_effect_rows: Vec<EffectRow>,
     expected_scheme_rows: Vec<HashMap<TypeVariableId, EffectRow>>,
+    hole_probe: Option<Box<SynthesisProbe>>,
 
     fragment_identities:
         HashMap<crate::module::ModuleId, crate::core::transform::FragmentIdentities>,
@@ -3909,6 +3925,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             implementation_capture_roots: Vec::new(),
             expected_effect_rows: Vec::new(),
             expected_scheme_rows: Vec::new(),
+            hole_probe: None,
 
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
@@ -4070,6 +4087,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             implementation_capture_roots: Vec::new(),
             expected_effect_rows: Vec::new(),
             expected_scheme_rows: Vec::new(),
+            hole_probe: None,
 
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
@@ -4430,6 +4448,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             implementation_capture_roots: Vec::new(),
             expected_effect_rows: Vec::new(),
             expected_scheme_rows: Vec::new(),
+            hole_probe: None,
 
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
@@ -5334,6 +5353,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             implementation_capture_roots: Vec::new(),
             expected_effect_rows: Vec::new(),
             expected_scheme_rows: Vec::new(),
+            hole_probe: None,
 
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
@@ -15806,6 +15826,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     expected,
                     kind,
                 } => {
+                    if self.hole_probe.as_ref().is_some_and(|probe| {
+                        probe
+                            .sites
+                            .get(&expression.span)
+                            .is_some_and(|site| !site.seen)
+                    }) {
+                        self.observe_synthesis_request(expression.span, &expected.ty, context)?;
+                    }
                     self.step_check_expression(
                         expression,
                         expected,
@@ -15887,6 +15915,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 // Closure construction traverses retained type/row metadata.
                 // Keep the large generic dispatcher off that fixed-stack path.
                 task @ ElaborationTask::FinishFunction { .. } => {
+                    self.pop_synthesis_computation();
                     self.step_function_completion(task, context, &mut values, &mut tasks)?;
                 }
                 // Cleanup inference may traverse the complete solution graph.
@@ -16712,7 +16741,20 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         values: &mut TypedNodeBuffer,
         declarations: &mut ElaboratedDeclarationBuffer,
     ) -> Result<(), TypeError> {
+        if self.hole_probe.as_ref().is_some_and(|probe| {
+            probe
+                .sites
+                .get(&current.span)
+                .is_some_and(|site| site.waiting)
+        }) {
+            return Err(inference_failure(
+                TypeReason::SynthesisUnresolved,
+                current.span,
+                "the hole requires a closed expected computation type",
+            ));
+        }
         match &current.kind {
+            ResolvedExprKind::Hole(_) => return Err(invalid_state()),
             ResolvedExprKind::String(value) => {
                 let node = self.builder.string(
                     value.as_bytes(),
@@ -17034,6 +17076,166 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         Ok(())
     }
 
+    #[inline(never)]
+    fn push_synthesis_computation(
+        &mut self,
+        row: Option<&EffectRow>,
+        authority: Option<&crate::types::AuthorityContract>,
+        inferred: bool,
+    ) -> Result<(), TypeError> {
+        if self.hole_probe.is_none() {
+            return Ok(());
+        }
+        let row = match row {
+            Some(row) => self.zonk_effect_row(row)?,
+            None => EffectRow::empty(),
+        };
+        let computation = SynthesisComputation {
+            closed: !inferred && row.tail().is_none(),
+            effect_row: row.to_string(),
+            authority: authority.map_or_else(
+                || crate::types::AuthorityContract::identity().to_string(),
+                ToString::to_string,
+            ),
+        };
+        self.hole_probe
+            .as_mut()
+            .ok_or_else(invalid_state)?
+            .computations
+            .push(computation);
+        Ok(())
+    }
+
+    fn pop_synthesis_computation(&mut self) {
+        if let Some(probe) = &mut self.hole_probe {
+            probe.computations.pop();
+        }
+    }
+
+    #[inline(never)]
+    fn observe_synthesis_request(
+        &mut self,
+        span: Span,
+        expected: &Type,
+        context: &TypeContext,
+    ) -> Result<(), TypeError> {
+        use crate::driver::synthesis::{HoleBinding, HoleEvidence, HoleObligations, HoleRequest};
+
+        let mut probe = self.hole_probe.take().ok_or_else(invalid_state)?;
+        let result = (|| {
+            let site = probe.sites.get_mut(&span).ok_or_else(invalid_state)?;
+            let (expected, unresolved) = self.zonk_with_status(expected)?;
+            let expected = IterativeTypeOwner::new(expected);
+            let computation = probe.computations.last().ok_or_else(invalid_state)?;
+            let open = crate::types::visit_type_structure_with_budget(
+                &expected,
+                &mut self.type_work,
+                |node, _| {
+                    use crate::types::TypeStructureNode;
+                    Ok(matches!(
+                        node,
+                        TypeStructureNode::Type(Type::Variable(_) | Type::Forall(_, _))
+                            | TypeStructureNode::Tail(_)
+                            | TypeStructureNode::Scope(crate::types::ScopeAtom::Variable(_))
+                            | TypeStructureNode::SupportParameter(_)
+                    ))
+                },
+            )
+            .map_err(|()| type_resource())?;
+            if unresolved || open || !computation.closed {
+                return Err(inference_failure(
+                    TypeReason::SynthesisUnresolved,
+                    span,
+                    "the hole requires a closed expected computation type",
+                ));
+            }
+            let owner = self.checked_body_owner.map(|(_, owner)| owner);
+            let mut bindings = Vec::new();
+            for (name, term) in &site.bindings {
+                self.type_work.charge(1).map_err(|()| type_resource())?;
+                if let ResolvedTermName::Global(binder) = term
+                    && let Some(fact) = context.fact(*binder)
+                {
+                    let ty = IterativeTypeOwner::new(self.zonk(&fact.ty)?);
+                    let permissions = match crate::core::usage::permissions(
+                        &self.registry,
+                        &ty,
+                        &mut self.type_work,
+                    ) {
+                        Ok(value) => Some(value),
+                        Err(error) if error.resource => return Err(type_resource()),
+                        Err(_) => None,
+                    };
+                    let support = match self
+                        .registry
+                        .retained_support_of_type_with_budget(&ty, &mut self.type_work)
+                    {
+                        Ok(support) => Some(support.to_string()),
+                        Err(crate::resolved::ResolvedQualificationFailure::Resource) => {
+                            return Err(type_resource());
+                        }
+                        Err(_) => None,
+                    };
+                    bindings.push(HoleBinding {
+                        name: name.clone(),
+                        value_type: ty.to_string(),
+                        copy: permissions.map(crate::types::ValueUsage::allows_copy),
+                        drop: permissions.map(crate::types::ValueUsage::allows_drop),
+                        retained_support: support,
+                    });
+                }
+            }
+            let mut lexical_evidence = Vec::new();
+            if let Some(selector) = &self.selection {
+                for application in selector.active_lexical_applications() {
+                    self.type_work
+                        .charge(1 + application.arguments().len())
+                        .map_err(|()| type_resource())?;
+                    lexical_evidence.push(HoleEvidence {
+                        interface: format!("{:?}", application.interface()),
+                        arguments: application
+                            .arguments()
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect(),
+                    });
+                }
+            }
+            site.seen = true;
+            site.request = Some(HoleRequest {
+                expected_type: expected.to_string(),
+                effect_row: computation.effect_row.clone(),
+                bindings,
+                lexical_evidence,
+                obligations: HoleObligations {
+                    owner: owner.map(|owner| format!("{owner:?}")),
+                    authority: computation.authority.clone(),
+                    checks: [
+                        "type",
+                        "effect-row",
+                        "value-use",
+                        "support",
+                        "authority",
+                        "evidence",
+                    ]
+                    .map(str::to_owned)
+                    .into(),
+                },
+            });
+            if site.waiting {
+                // Yield to the lowering driver before checking the placeholder.
+                // This attempt cannot publish Core or evidence.
+                probe.requested = Some(span);
+                return Err(TypeError::Internal(
+                    ElaborationFailure::SynthesisRequestPending,
+                ));
+            }
+            Ok(())
+        })();
+        self.hole_probe = Some(probe);
+        result
+    }
+
     // Nested expressions reenter checking through this worklist. Keep unrelated
     // expression-task scratch outside the checking call chain.
     #[inline(never)]
@@ -17080,6 +17282,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         ResolvedExprKind::Function(function) if function.handler_generated
                     );
                     if !inserted_continuation
+                        && !self
+                            .hole_probe
+                            .as_deref()
+                            .is_some_and(|probe| probe.has_block_result_hole(element))
                         && !checks_literal_in_tuple(element, ty, &mut self.type_work)?
                     {
                         tasks.push(ElaborationTask::Synthesize {
@@ -21810,6 +22016,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 .map_err(|_| type_resource())?;
             self.expected_scheme_rows.push(ambient_rows);
         }
+        if self.hole_probe.is_some() {
+            let function = function_type.ty.function_view().ok_or_else(invalid_state)?;
+            self.push_synthesis_computation(
+                function.effects(),
+                function.authority(),
+                infer_effects,
+            )?;
+        }
         tasks.push(ElaborationTask::FinishFunction {
             has_ambient_rows,
             direct_binder,
@@ -22065,6 +22279,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             domains,
             domain_types,
             expected_body_effects,
+            arrow_authorities,
             coverage_matrix,
             contains_newtype,
             pattern_count,
@@ -22135,6 +22350,13 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 .map_err(|_| type_resource())?;
             self.expected_scheme_rows.push(std::mem::take(ambient_rows));
         }
+        if self.hole_probe.is_some() {
+            self.push_synthesis_computation(
+                Some(expected_body_effects),
+                arrow_authorities.last(),
+                false,
+            )?;
+        }
         let expected = ProvenancedType {
             ty: expected_type,
             provenance: remainder.provenance.clone(),
@@ -22171,6 +22393,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             next,
             ..
         } = progress;
+        self.pop_synthesis_computation();
         let clause = &equations[*next];
         let has_effect_scope = !expected_body_effects.is_empty();
         self.remove_pattern_binders(context, binder_ids)?;
@@ -22515,6 +22738,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 .map_err(|_| type_resource())?;
             self.expected_scheme_rows.push(ambient_rows);
         }
+        if self.hole_probe.is_some() {
+            let function = function_type.ty.function_view().ok_or_else(invalid_state)?;
+            self.push_synthesis_computation(function.effects(), function.authority(), false)?;
+        }
         let body_result = self
             .elaborate_expression_with_context(
                 ElaborationTask::CheckBlock {
@@ -22527,6 +22754,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 context,
             )
             .map(TypedNodeOwner::new);
+        self.pop_synthesis_computation();
         self.expected_scheme_rows.truncate(row_depth);
         self.remove_pattern_binders(context, &binder_ids)?;
         let mut body = body_result?;
@@ -25220,7 +25448,7 @@ pub(crate) fn check_module_with_budget(
     )
 }
 pub(crate) fn check_module_with_budget_and_rewrite_work(
-    resolved: ResolvedModule,
+    mut resolved: ResolvedModule,
     type_work: &mut TypeWorkBudget,
     coverage_work: &mut UsefulnessBudget,
     constraint_work: &mut InterfaceConstraintBudget,
@@ -25250,8 +25478,8 @@ pub(crate) fn check_module_with_budget_and_rewrite_work(
         }
     }
     if effects {
-        check_module_with_budget_family::<EffectOperationFamily>(
-            resolved,
+        check_source_module::<EffectOperationFamily>(
+            &mut resolved,
             type_work,
             coverage_work,
             constraint_work,
@@ -25262,8 +25490,8 @@ pub(crate) fn check_module_with_budget_and_rewrite_work(
             None,
         )
     } else {
-        check_module_with_budget_family::<PureOperationFamily>(
-            resolved,
+        check_source_module::<PureOperationFamily>(
+            &mut resolved,
             type_work,
             coverage_work,
             constraint_work,
@@ -25280,15 +25508,15 @@ pub(crate) fn check_module_with_budget_and_rewrite_work(
 /// profile, including compiler-owned modules with otherwise pure bodies.
 #[cfg(test)]
 pub(crate) fn check_module_in_effect_profile_with_rewrite_work(
-    resolved: ResolvedModule,
+    mut resolved: ResolvedModule,
     type_work: &mut TypeWorkBudget,
     coverage_work: &mut UsefulnessBudget,
     constraint_work: &mut InterfaceConstraintBudget,
     primary_work: Option<TypeWorkBudget>,
     rewrite_work: Option<TypeWorkBudget>,
 ) -> Result<CheckedModule, TypeError> {
-    check_module_with_budget_family::<EffectOperationFamily>(
-        resolved,
+    check_source_module::<EffectOperationFamily>(
+        &mut resolved,
         type_work,
         coverage_work,
         constraint_work,
@@ -25302,7 +25530,7 @@ pub(crate) fn check_module_in_effect_profile_with_rewrite_work(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_module_in_effect_profile_with_quote_work(
-    resolved: ResolvedModule,
+    mut resolved: ResolvedModule,
     type_work: &mut TypeWorkBudget,
     coverage_work: &mut UsefulnessBudget,
     constraint_work: &mut InterfaceConstraintBudget,
@@ -25311,8 +25539,8 @@ pub(crate) fn check_module_in_effect_profile_with_quote_work(
     syntax_work: Option<&mut crate::syntax_resource::SyntaxBudget>,
     resource_failure: &mut Option<crate::syntax_resource::ResourceFailure>,
 ) -> Result<CheckedModule, TypeError> {
-    check_module_with_budget_family::<EffectOperationFamily>(
-        resolved,
+    check_source_module::<EffectOperationFamily>(
+        &mut resolved,
         type_work,
         coverage_work,
         constraint_work,
@@ -25326,7 +25554,7 @@ pub(crate) fn check_module_in_effect_profile_with_quote_work(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_escape_probes_with_quote_work(
-    resolved: ResolvedModule,
+    mut resolved: ResolvedModule,
     type_work: &mut TypeWorkBudget,
     coverage_work: &mut UsefulnessBudget,
     constraint_work: &mut InterfaceConstraintBudget,
@@ -25337,8 +25565,8 @@ pub(crate) fn check_escape_probes_with_quote_work(
     requested: &[BinderId],
 ) -> Result<(CheckedModule, Vec<CheckedEscapeResult>), TypeError> {
     let mut results = Vec::new();
-    let checked = check_module_with_budget_family::<EffectOperationFamily>(
-        resolved,
+    let checked = check_source_module::<EffectOperationFamily>(
+        &mut resolved,
         type_work,
         coverage_work,
         constraint_work,
@@ -25351,14 +25579,574 @@ pub(crate) fn check_escape_probes_with_quote_work(
     Ok((checked, results))
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "source and rewrite work retain separate owners alongside the test observer"
-)]
-fn check_module_with_budget_family<
+#[derive(Debug)]
+struct SynthesisProbe {
+    sites: HashMap<Span, SynthesisProbeSite>,
+    requested: Option<Span>,
+    computations: Vec<SynthesisComputation>,
+}
+
+#[derive(Debug)]
+struct SynthesisComputation {
+    closed: bool,
+    effect_row: String,
+    authority: String,
+}
+
+#[derive(Debug)]
+struct SynthesisProbeSite {
+    bindings: Vec<(String, ResolvedTermName)>,
+    request: Option<crate::driver::synthesis::HoleRequest>,
+    waiting: bool,
+    seen: bool,
+}
+
+impl SynthesisProbe {
+    fn begin_attempt(
+        &mut self,
+        holes: &[crate::resolved::ModuleHole],
+        offers: &[Option<Vec<usize>>],
+    ) {
+        self.computations.clear();
+        for (hole, offer) in holes.iter().zip(offers) {
+            let site = self.sites.get_mut(&hole.span).expect("registered hole");
+            site.waiting = offer.is_none();
+            site.seen = false;
+        }
+    }
+
+    fn request(&self, span: Span) -> Option<crate::driver::synthesis::HoleRequest> {
+        self.sites.get(&span)?.request.clone()
+    }
+
+    fn has_block_result_hole(&self, expression: &ResolvedExpr) -> bool {
+        let mut result = expression;
+        while let ResolvedExprKind::Block(block) = &result.kind {
+            result = &block.result;
+            if self.sites.contains_key(&result.span) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+// Keep the trial loop and its state off the ordinary module-checking stack.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn check_source_module<F: CoreLoweringFamily + RetainCheckedFragment + CheckedFragmentSource>(
+    resolved: &mut ResolvedModule,
+    type_work: &mut TypeWorkBudget,
+    coverage_work: &mut UsefulnessBudget,
+    constraint_work: &mut InterfaceConstraintBudget,
+    primary_work: Option<TypeWorkBudget>,
+    rewrite_work: Option<TypeWorkBudget>,
+    syntax_work: Option<&mut crate::syntax_resource::SyntaxBudget>,
+    resource_failure: Option<&mut Option<crate::syntax_resource::ResourceFailure>>,
+    escape: Option<(&[BinderId], &mut Vec<CheckedEscapeResult>)>,
+) -> Result<CheckedModule, TypeError> {
+    let holes = resolved.take_synthesis_holes();
+    if holes.is_empty() {
+        return check_module_attempt::<F, _>(
+            resolved,
+            type_work,
+            coverage_work,
+            constraint_work,
+            primary_work,
+            rewrite_work,
+            syntax_work,
+            resource_failure,
+            escape,
+            None,
+            true,
+            require_checked,
+        );
+    }
+    check_module_with_synthesis::<F>(
+        resolved,
+        holes,
+        type_work,
+        coverage_work,
+        constraint_work,
+        primary_work,
+        rewrite_work,
+        syntax_work,
+        resource_failure,
+        escape,
+    )
+}
+
+fn require_checked(checked: Option<CheckedModule>) -> Result<CheckedModule, TypeError> {
+    checked.ok_or_else(invalid_state)
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn check_module_with_synthesis<
     F: CoreLoweringFamily + RetainCheckedFragment + CheckedFragmentSource,
 >(
-    mut resolved: ResolvedModule,
+    resolved: &mut ResolvedModule,
+    mut holes: Vec<crate::resolved::ModuleHole>,
+    type_work: &mut TypeWorkBudget,
+    coverage_work: &mut UsefulnessBudget,
+    constraint_work: &mut InterfaceConstraintBudget,
+    primary_work: Option<TypeWorkBudget>,
+    rewrite_work: Option<TypeWorkBudget>,
+    mut syntax_work: Option<&mut crate::syntax_resource::SyntaxBudget>,
+    mut resource_failure: Option<&mut Option<crate::syntax_resource::ResourceFailure>>,
+    mut escape: Option<(&[BinderId], &mut Vec<CheckedEscapeResult>)>,
+) -> Result<CheckedModule, TypeError> {
+    let file = resolved
+        .retained_defining_sources()
+        .iter()
+        .find(|(owner, _)| *owner == resolved.module())
+        .map(|(_, source)| source.display_path().to_owned())
+        .unwrap_or_default();
+    let mut positions = vec![0; holes.len()];
+    let mut offers: Vec<Option<Vec<usize>>> = vec![None; holes.len()];
+    let mut probe = Some(Box::new(SynthesisProbe {
+        sites: holes
+            .iter()
+            .map(|site| {
+                (
+                    site.span,
+                    SynthesisProbeSite {
+                        bindings: site.hole.bindings.clone(),
+                        request: None,
+                        waiting: true,
+                        seen: false,
+                    },
+                )
+            })
+            .collect(),
+        requested: None,
+        computations: Vec::new(),
+    }));
+    let review = holes.iter().any(|site| site.hole.review.is_some());
+    let mut candidate_results = holes
+        .iter()
+        .map(|site| {
+            site.hole
+                .candidates
+                .iter()
+                .map(|candidate| crate::driver::synthesis::CandidateReport {
+                    expression: candidate.text.clone(),
+                    status: crate::driver::synthesis::CandidateStatus::Unchecked,
+                    diagnostic: None,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    if let Some(site) = holes.iter().find(|site| site.hole.disabled) {
+        record_failed_holes(
+            &file,
+            &holes,
+            candidate_results,
+            false,
+            None,
+            probe.as_deref(),
+        );
+        return Err(inference_failure(
+            TypeReason::SynthesisDisabled,
+            site.span,
+            "synthesis is disabled for this hole",
+        ));
+    }
+    let mut failure = None;
+    let mut budget_exhausted = true;
+    let mut remaining_trials = 32;
+    let mut discovery_work = type_work.clone();
+    let written_prerequisites = resolved
+        .implementations()
+        .iter()
+        .map(|implementation| implementation.prerequisites.len())
+        .collect::<Vec<_>>();
+    while remaining_trials > 0 {
+        let checkpoint = (review || offers.iter().any(Option::is_none)).then(|| {
+            (
+                type_work.clone(),
+                coverage_work.clone(),
+                constraint_work.clone(),
+                syntax_work.as_deref().cloned(),
+            )
+        });
+        probe
+            .as_mut()
+            .ok_or_else(invalid_state)?
+            .begin_attempt(&holes, &offers);
+        let installed: Vec<_> = offers
+            .iter()
+            .zip(&positions)
+            .map(|(offer, position)| offer.as_ref().map(|offer| offer[*position]))
+            .collect();
+        resolved.install_hole_candidates(&holes, &installed, &written_prerequisites);
+        let attempt = check_module_attempt::<F, _>(
+            resolved,
+            type_work,
+            coverage_work,
+            constraint_work,
+            primary_work.clone(),
+            rewrite_work.clone(),
+            syntax_work.as_deref_mut(),
+            resource_failure.as_deref_mut(),
+            escape
+                .as_mut()
+                .map(|(binders, results)| (*binders, &mut **results)),
+            Some(&mut probe),
+            !review,
+            |checked| Ok(checked.map(Box::new)),
+        );
+        let capture = probe.as_mut().ok_or_else(invalid_state)?;
+        if matches!(
+            attempt,
+            Err(TypeError::Internal(
+                ElaborationFailure::SynthesisRequestPending
+            ))
+        ) {
+            let span = capture.requested.take().ok_or_else(invalid_state)?;
+            let (types, coverage, constraints, syntax) = checkpoint.ok_or_else(invalid_state)?;
+            // A suspended pass discovers a request. Charge the repeated checking
+            // to discovery while preserving the ledger for complete trials.
+            if discovery_work
+                .charge(type_work.used() - types.used())
+                .is_err()
+            {
+                let error = type_resource();
+                record_failed_holes(
+                    &file,
+                    &holes,
+                    candidate_results,
+                    true,
+                    Some(&error),
+                    Some(capture),
+                );
+                return Err(error);
+            }
+            let index = holes
+                .iter()
+                .position(|site| site.span == span)
+                .ok_or_else(invalid_state)?;
+            let request = capture.request(span).ok_or_else(invalid_state)?;
+            let hole = &mut holes[index].hole;
+            let order = crate::driver::synthesis::offer_candidates(&request, hole, span);
+            let outcomes = &mut candidate_results[index];
+            let offered_count = outcomes.len();
+            outcomes.extend(hole.candidates.iter().skip(offered_count).map(|candidate| {
+                crate::driver::synthesis::CandidateReport {
+                    expression: candidate.text.clone(),
+                    status: crate::driver::synthesis::CandidateStatus::Unchecked,
+                    diagnostic: None,
+                }
+            }));
+            if order.is_empty() {
+                record_failed_holes(&file, &holes, candidate_results, false, None, Some(capture));
+                return Err(inference_failure(
+                    TypeReason::SynthesisUnresolved,
+                    span,
+                    "the selected expression is unavailable",
+                ));
+            }
+            offers[index] = Some(order);
+            *type_work = types;
+            *coverage_work = coverage;
+            *constraint_work = constraints;
+            if let (Some(work), Some(syntax)) = (syntax_work.as_deref_mut(), syntax) {
+                *work = syntax;
+            }
+            continue;
+        }
+        remaining_trials -= 1;
+        match attempt {
+            Ok(Some(mut checked)) => {
+                let choices: Vec<_> = installed
+                    .into_iter()
+                    .collect::<Option<_>>()
+                    .ok_or_else(invalid_state)?;
+                record_selected_holes(
+                    &mut checked,
+                    &file,
+                    &holes,
+                    &choices,
+                    candidate_results,
+                    false,
+                    false,
+                    capture,
+                );
+                return finish_synthesized_body(checked);
+            }
+            Ok(None) => {
+                let choices: Vec<_> = installed
+                    .into_iter()
+                    .collect::<Option<_>>()
+                    .ok_or_else(invalid_state)?;
+                // Replay the winner from the same ledger state as the successful
+                // trial. Alternate inspection accounts for work separately.
+                let (types, coverage, constraints, syntax) =
+                    checkpoint.ok_or_else(invalid_state)?;
+                *type_work = types;
+                *coverage_work = coverage;
+                *constraint_work = constraints;
+                if let (Some(work), Some(syntax)) = (syntax_work.as_deref_mut(), syntax) {
+                    *work = syntax;
+                }
+                let mut review_types = type_work.clone();
+                let mut review_coverage = coverage_work.clone();
+                let mut review_constraints = constraint_work.clone();
+                let mut review_syntax = syntax_work.as_deref().cloned();
+                let mut remaining_reviews = 32usize;
+                let mut review_exhausted = false;
+                'review: for (position, outcomes) in candidate_results.iter_mut().enumerate() {
+                    for (alternative, outcome) in outcomes.iter_mut().enumerate() {
+                        if alternative == choices[position] {
+                            continue;
+                        }
+                        let Some(remaining) = remaining_reviews.checked_sub(1) else {
+                            review_exhausted = true;
+                            break 'review;
+                        };
+                        remaining_reviews = remaining;
+                        let mut trial: Vec<_> = choices.iter().copied().map(Some).collect();
+                        trial[position] = Some(alternative);
+                        resolved.install_hole_candidates(&holes, &trial, &written_prerequisites);
+                        probe
+                            .as_mut()
+                            .ok_or_else(invalid_state)?
+                            .begin_attempt(&holes, &offers);
+                        let result = check_module_attempt::<F, _>(
+                            resolved,
+                            &mut review_types,
+                            &mut review_coverage,
+                            &mut review_constraints,
+                            primary_work.clone(),
+                            rewrite_work.clone(),
+                            review_syntax.as_mut(),
+                            None,
+                            None,
+                            Some(&mut probe),
+                            false,
+                            |_| Ok(()),
+                        );
+                        match result {
+                            Ok(_) => {
+                                outcome.status = crate::driver::synthesis::CandidateStatus::Checked;
+                                outcome.diagnostic = None;
+                            }
+                            Err(TypeError::Internal(_)) => {
+                                review_exhausted = true;
+                                break 'review;
+                            }
+                            Err(error) => {
+                                outcome.status =
+                                    crate::driver::synthesis::CandidateStatus::Rejected;
+                                outcome.diagnostic = Some(error.to_string());
+                            }
+                        }
+                    }
+                }
+                let selected: Vec<_> = choices.iter().copied().map(Some).collect();
+                resolved.install_hole_candidates(&holes, &selected, &written_prerequisites);
+                probe
+                    .as_mut()
+                    .ok_or_else(invalid_state)?
+                    .begin_attempt(&holes, &offers);
+                let mut checked = check_module_attempt::<F, _>(
+                    resolved,
+                    type_work,
+                    coverage_work,
+                    constraint_work,
+                    primary_work,
+                    rewrite_work,
+                    syntax_work,
+                    resource_failure,
+                    escape,
+                    Some(&mut probe),
+                    true,
+                    |checked| checked.map(Box::new).ok_or_else(invalid_state),
+                )?;
+                record_selected_holes(
+                    &mut checked,
+                    &file,
+                    &holes,
+                    &choices,
+                    candidate_results,
+                    true,
+                    review_exhausted,
+                    probe.as_deref().ok_or_else(invalid_state)?,
+                );
+                return finish_synthesized_body(checked);
+            }
+            Err(error @ TypeError::Internal(_)) => {
+                let exhausted = matches!(
+                    error,
+                    TypeError::Internal(
+                        ElaborationFailure::TypeResourceExhausted
+                            | ElaborationFailure::ConstraintResourceExhausted
+                            | ElaborationFailure::CoverageResourceExhausted(_)
+                    )
+                );
+                record_failed_holes(
+                    &file,
+                    &holes,
+                    candidate_results,
+                    exhausted,
+                    Some(&error),
+                    Some(capture),
+                );
+                return Err(error);
+            }
+            Err(error) => {
+                if let [only] = candidate_results.as_mut_slice()
+                    && let Some(choice) = installed[0]
+                    && synthesis_error_at(&error, holes[0].span)
+                {
+                    only[choice].status = crate::driver::synthesis::CandidateStatus::Rejected;
+                    only[choice].diagnostic = Some(error.to_string());
+                }
+                failure = Some(error);
+            }
+        }
+        let Some(position) = positions
+            .iter()
+            .zip(&offers)
+            .rposition(|(position, offer)| {
+                offer
+                    .as_ref()
+                    .is_some_and(|offer| position + 1 < offer.len())
+            })
+        else {
+            budget_exhausted = false;
+            break;
+        };
+        positions[position] += 1;
+        positions[position + 1..].fill(0);
+    }
+    record_failed_holes(
+        &file,
+        &holes,
+        candidate_results,
+        budget_exhausted,
+        failure.as_ref(),
+        probe.as_deref(),
+    );
+    if budget_exhausted {
+        return Err(inference_failure(
+            TypeReason::SynthesisUnresolved,
+            holes[0].span,
+            "the bounded synthesis search ran out of trials",
+        ));
+    }
+    Err(failure.unwrap_or_else(invalid_state))
+}
+
+fn synthesis_error_at(error: &TypeError, span: Span) -> bool {
+    let primary = match error {
+        TypeError::Source(error) => error.primary.span(),
+        TypeError::Interface(error) => error.primary.span(),
+        TypeError::Mismatch(error) => error.span(),
+        TypeError::Internal(_) => return false,
+    };
+    if primary.source() != span.source() {
+        return false;
+    }
+    let (primary, hole) = (primary.range(), span.range());
+    if primary.start() >= hole.start() && primary.end() <= hole.end() {
+        return true;
+    }
+    // Use checks can attach to the enclosing equation that owns a linear
+    // binder. That diagnostic covers this hole even when it starts earlier.
+    matches!(error, TypeError::Source(error) if error.reason == TypeReason::ValueUsage)
+        && primary.start() <= hole.start()
+        && primary.end() >= hole.end()
+}
+
+// Unpack only after the candidate checker has released its stack.
+#[inline(never)]
+fn finish_synthesized_body(checked: Box<CheckedModule>) -> Result<CheckedModule, TypeError> {
+    Ok(*checked)
+}
+
+fn record_failed_holes(
+    file: &str,
+    holes: &[crate::resolved::ModuleHole],
+    candidates: Vec<Vec<crate::driver::synthesis::CandidateReport>>,
+    budget_exhausted: bool,
+    diagnostic: Option<&TypeError>,
+    probe: Option<&SynthesisProbe>,
+) {
+    for (site, mut candidates) in holes.iter().zip(candidates) {
+        let Some(review) = &site.hole.review else {
+            continue;
+        };
+        candidates.extend_from_slice(&site.hole.rejected);
+        review.record(&[crate::driver::synthesis::HoleReport {
+            file: file.to_owned(),
+            label: site.hole.label.clone(),
+            offset: site.span.range().start(),
+            selected: None,
+            core: String::new(),
+            candidates,
+            budget_exhausted,
+            request: probe.and_then(|probe| probe.request(site.span)),
+            diagnostic: diagnostic.map(ToString::to_string),
+        }]);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_selected_holes(
+    checked: &mut CheckedModule,
+    file: &str,
+    holes: &[crate::resolved::ModuleHole],
+    choices: &[usize],
+    results: Vec<Vec<crate::driver::synthesis::CandidateReport>>,
+    review: bool,
+    budget_exhausted: bool,
+    probe: &SynthesisProbe,
+) {
+    use crate::driver::synthesis::{CandidateStatus, HoleReport};
+    let records = holes
+        .iter()
+        .zip(choices)
+        .zip(results)
+        .map(|((site, choice), mut candidates)| {
+            candidates[*choice].status = CandidateStatus::Checked;
+            candidates[*choice].diagnostic = None;
+            let core = if review {
+                match checked.typed_fragment() {
+                    Some(CheckedTypedModule::Pure(fragment)) => {
+                        fragment.builder.describe_hole_nodes(site.span)
+                    }
+                    Some(CheckedTypedModule::Effect(fragment)) => {
+                        fragment.builder.describe_hole_nodes(site.span)
+                    }
+                    None => String::new(),
+                }
+            } else {
+                String::new()
+            };
+            candidates.extend_from_slice(&site.hole.rejected);
+            HoleReport {
+                file: file.to_owned(),
+                label: site.hole.label.clone(),
+                offset: site.span.range().start(),
+                selected: Some(site.hole.candidates[*choice].text.clone()),
+                core,
+                candidates,
+                budget_exhausted,
+                request: probe.request(site.span),
+                diagnostic: None,
+            }
+        })
+        .collect();
+    checked.synthesis = records;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_module_attempt<
+    F: CoreLoweringFamily + RetainCheckedFragment + CheckedFragmentSource,
+    T,
+>(
+    resolved: &mut ResolvedModule,
     type_work: &mut TypeWorkBudget,
     coverage_work: &mut UsefulnessBudget,
     constraint_work: &mut InterfaceConstraintBudget,
@@ -25367,7 +26155,10 @@ fn check_module_with_budget_family<
     mut syntax_work: Option<&mut crate::syntax_resource::SyntaxBudget>,
     resource_failure: Option<&mut Option<crate::syntax_resource::ResourceFailure>>,
     escape: Option<(&[BinderId], &mut Vec<CheckedEscapeResult>)>,
-) -> Result<CheckedModule, TypeError> {
+    mut probe: Option<&mut Option<Box<SynthesisProbe>>>,
+    publish: bool,
+    finish: fn(Option<CheckedModule>) -> Result<T, TypeError>,
+) -> Result<T, TypeError> {
     resolved
         .authenticate_owner_definitions(type_work)
         .map_err(resolved_build_error)?;
@@ -25411,8 +26202,8 @@ fn check_module_with_budget_family<
         })?;
         break;
     }
-    let checked_interfaces = check_interface_declarations(&resolved, constraint_work)?;
-    check_global_requirements(&resolved, &checked_interfaces, constraint_work)?;
+    let checked_interfaces = check_interface_declarations(resolved, constraint_work)?;
+    check_global_requirements(resolved, &checked_interfaces, constraint_work)?;
     let registry = Arc::new(
         resolved
             .registry()
@@ -25420,23 +26211,23 @@ fn check_module_with_budget_family<
             .map_err(resolved_build_error)?,
     );
     let checked_implementations = check_implementation_headers_and_membership(
-        &resolved,
+        resolved,
         &checked_interfaces,
         &registry,
         constraint_work,
         type_work,
     )?;
     let interface_facts =
-        checked_interface_facts(&resolved, &checked_interfaces, type_work, constraint_work)?;
+        checked_interface_facts(resolved, &checked_interfaces, type_work, constraint_work)?;
     expand_implementation_implications(
-        &mut resolved,
+        resolved,
         &checked_interfaces,
         &interface_facts,
         constraint_work,
         type_work,
     )?;
     let mut elaborator = CoreElaborator::<F>::for_module_with_registry_and_work(
-        &resolved,
+        resolved,
         registry,
         type_work,
         coverage_work.clone(),
@@ -25444,6 +26235,7 @@ fn check_module_with_budget_family<
         rewrite_work,
     )?;
     elaborator.quote_syntax_work = syntax_work.as_deref_mut().map(std::mem::take);
+    elaborator.hole_probe = probe.as_deref_mut().and_then(Option::take);
     let result: Result<_, TypeError> = (|| {
         if let Some((requested, _)) = escape.as_ref() {
             elaborator
@@ -25462,14 +26254,14 @@ fn check_module_with_budget_family<
         elaborator.install_advance_sites(resolved.advance_sites())?;
         let mut schemes = elaborator.checked_module_schemes(resolved.definitions())?;
         expand_global_implications(
-            &resolved,
+            resolved,
             &interface_facts,
             &mut schemes,
             constraint_work,
             &mut elaborator.type_work,
         )?;
         elaborator.selection = Some(build_evidence_selector(
-            &resolved,
+            resolved,
             &elaborator.registry,
             &schemes,
             &interface_facts,
@@ -25479,7 +26271,7 @@ fn check_module_with_budget_family<
         )?);
         let mut started_bodies = Vec::new();
         let (mut implementation_facts, publication, globals) = elaborator.check_module_bodies(
-            &resolved,
+            resolved,
             &mut schemes,
             &checked_interfaces,
             &interface_facts,
@@ -25503,7 +26295,7 @@ fn check_module_with_budget_family<
         })?;
         std::mem::swap(&mut elaborator.constraint_work, constraint_work);
         let lowering = elaborator.build_module_evidence_lowering(
-            &resolved,
+            resolved,
             &schemes,
             &interface_facts,
             &implementation_facts,
@@ -25511,7 +26303,7 @@ fn check_module_with_budget_family<
         std::mem::swap(&mut elaborator.constraint_work, constraint_work);
         let (environment, mut local_lowering) = lowering?;
         let mut catalog = crate::evidence_validation::build_module_method_evidence_catalog(
-            &resolved,
+            resolved,
             &elaborator.registry,
             &schemes,
             &interface_facts,
@@ -25563,7 +26355,7 @@ fn check_module_with_budget_family<
         std::mem::swap(&mut elaborator.constraint_work, constraint_work);
         let finalization: Result<_, TypeError> = (|| {
             let physical = elaborator.finalize_checked_module_graph(
-                &resolved,
+                resolved,
                 &schemes,
                 &implementation_facts,
                 globals,
@@ -25574,7 +26366,7 @@ fn check_module_with_budget_family<
             let roots =
                 elaborator.completed_module_roots(&schemes, &implementation_facts, &physical)?;
             elaborator.complete_module_captures(
-                &resolved,
+                resolved,
                 &mut schemes,
                 &mut implementation_facts,
                 &roots,
@@ -25692,7 +26484,7 @@ fn check_module_with_budget_family<
             }
         }
         let mut exports = ExportSummary::freeze(
-            &resolved,
+            resolved,
             &schemes,
             &interface_facts,
             &checked_implementations,
@@ -25724,6 +26516,9 @@ fn check_module_with_budget_family<
     }
     if let Some(destination) = resource_failure {
         *destination = elaborator.quote_resource_failure.take();
+    }
+    if let Some(probe) = probe {
+        *probe = elaborator.hole_probe.take();
     }
     *type_work = std::mem::take(&mut elaborator.type_work);
     *coverage_work = std::mem::take(&mut elaborator.coverage_work);
@@ -25794,6 +26589,9 @@ fn check_module_with_budget_family<
     let evidence = publication
         .prepare_publication()
         .map_err(|failure| selection_failure(failure, None))?;
+    if !publish {
+        return finish(None);
+    }
     // Both inventories have passed every fallible check. No source writer or
     // allocation intervenes between these two one-shot publication commits.
     evidence.commit();
@@ -25829,7 +26627,7 @@ fn check_module_with_budget_family<
     if let Some((_, destination)) = escape {
         *destination = escape_results;
     }
-    Ok(checked)
+    finish(Some(checked))
 }
 
 fn implication_interface_fact<'a>(
@@ -29889,6 +30687,7 @@ fn contains_recursive_occurrence(expression: &ResolvedExpr, recursive: &HashSet<
     let mut work = vec![expression];
     while let Some(expression) = work.pop() {
         match &expression.kind {
+            ResolvedExprKind::Hole(_) => {}
             ResolvedExprKind::Occurrence(occurrence)
                 if occurrence
                     .global_binder()
@@ -32895,6 +33694,11 @@ fn effect_expression_work_contains_syntax(
 ) -> Result<bool, TypeError> {
     while let Some(expression) = work.pop() {
         match &expression.kind {
+            ResolvedExprKind::Hole(hole) => {
+                for candidate in &hole.candidates {
+                    schedule_effect_expression(&mut work, &candidate.expression, budget)?;
+                }
+            }
             ResolvedExprKind::Tuple(elements) => {
                 for element in elements {
                     schedule_effect_expression(&mut work, element, budget)?;
@@ -33007,6 +33811,7 @@ fn collect_definition_kind_binders<'a>(
 fn collect_expression_binders(binders: &mut Vec<BinderId>, mut expressions: Vec<&ResolvedExpr>) {
     while let Some(expression) = expressions.pop() {
         match &expression.kind {
+            ResolvedExprKind::Hole(_) => {}
             ResolvedExprKind::Apply(application) => {
                 expressions.push(&application.argument);
                 expressions.push(&application.function);

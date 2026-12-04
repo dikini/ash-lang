@@ -7273,6 +7273,25 @@ fn check_expression_work<'a>(
             }
 
             BodyWork::Expression(expression) => match &expression.kind {
+                ResolvedExprKind::Hole(hole) => {
+                    for candidate in &hole.candidates {
+                        if candidate.kind_error.get().is_some() {
+                            continue;
+                        }
+                        match check_expression_annotations(
+                            &candidate.expression,
+                            registry,
+                            environments,
+                            budget,
+                        ) {
+                            Ok(()) => {}
+                            Err(error @ KindFailure::Source(_)) => {
+                                let _ = candidate.kind_error.set(error.to_string());
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                }
                 ResolvedExprKind::Tuple(elements) => {
                     for element in elements.iter().rev() {
                         push_body_work(

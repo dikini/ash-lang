@@ -19,6 +19,11 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
 ## Proposed changes
 
+- [CP-0043: Checked Synthesis at Source Holes](CP-0043-checked-synthesis-at-source-holes.md)
+  proposes the first delivery from
+  [DN-0074](../design/DN-0074-algebraic-indices-laws-and-program-calculation.md).
+  It covers automatic filling during Core lowering, candidate review and
+  explicit choice through the normal compilation path.
 - [CP-0032: Effects and Resources through Typed Interfaces](CP-0032-row-indexed-handler-contexts.md)
   preserves the integrated transition and the wider design proposals.
   [TASK-0065](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21)

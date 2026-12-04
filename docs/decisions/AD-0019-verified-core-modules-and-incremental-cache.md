@@ -158,6 +158,29 @@ Verified Module Summary once on first admission with a locally cached receipt
 keyed by `(artifact_hash, compiler_revision)`, retaining uncheckable external
 premises explicitly.
 
+### Producer reuse for selected hole expressions
+
+When Ash admits source holes, as described in [DN-0074][source-holes], the
+selected expression is a producer build input. Retain the exact selected
+expression, its source hole identity and the checking context that established
+its admission. Bind that record to the verified producer result. A recorded
+selection can be replayed as a lowering input without asking the generator to
+make the choice again. A producer built from the replay follows ordinary
+candidate checking and independent Core validation.
+
+A source build can reuse a producer result only when its hole selections and
+checking contexts match, along with the existing module inputs. Changing a
+selection invalidates reuse of the former producer result for that build.
+Checking context includes the applicable source and dependency premises and
+the compiler's checking basis. A mismatch requires fresh checking before
+publication. Keep the selection record on the producer side. Importers use
+the existing `semantic_hash` contract and link the selected producer artifact.
+
+Apply the source build's synthesis setting before reuse. An unresolved source
+hole in a synthesis-disabled build reaches its lowering diagnostic even when
+an enabled build retained a checked fill. Explicit source-free artifact
+admission follows the existing artifact boundary.
+
 ## Context
 
 Whole-program Core validation and `ExecutionMetadata` derivation currently
@@ -198,3 +221,11 @@ Require:
   diagnostics, graceful `human` related labels, and calibrated resident-input
   work budgets; and
 - clean `cargo xtask verify` across the workspace.
+
+For source holes, compare cold compilation, replay without a generator call,
+and warm reuse of the same selection. With source and imports held fixed,
+choose a different expression and verify that the build uses the new producer
+result. Exercise a changed checking context and synthesis-disabled source
+compilation against a populated cache.
+
+[source-holes]: ../design/DN-0074-algebraic-indices-laws-and-program-calculation.md#hole-synthesis-during-core-lowering

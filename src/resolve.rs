@@ -1666,6 +1666,7 @@ pub(crate) fn resolve_module_with_budget(
 }
 
 #[allow(clippy::too_many_arguments)] // Checked owners and work ledgers have distinct borrows.
+#[cfg(test)]
 pub(crate) fn resolve_module_with_syntax<'a>(
     loaded: &LoadedModule,
     dependencies: &[DependencyExports<'_>],
@@ -1686,6 +1687,34 @@ pub(crate) fn resolve_module_with_syntax<'a>(
         terms,
         &[],
         expansion,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_module_with_synthesis<'a>(
+    loaded: &LoadedModule,
+    dependencies: &[DependencyExports<'_>],
+    type_work: &mut TypeWorkBudget,
+    constraint_work: &mut InterfaceConstraintBudget,
+    owners: &'a [Arc<crate::resolved::CheckedModule>],
+    terms: &'a [crate::syntax::SyntaxOwnerBindings],
+    expansion: &mut crate::syntax::SyntaxExpansion<'a>,
+    synthesis: Option<&'a crate::driver::synthesis::SynthesisSession>,
+) -> Result<ResolvedModule, ResolveModuleError> {
+    resolve_module_for_catalogue(
+        loaded,
+        dependencies,
+        type_work,
+        constraint_work,
+        None,
+        Some(SyntaxInputs {
+            uses: &[],
+            owners,
+            terms,
+            advance_sites: &[],
+            synthesis,
+        }),
+        Some(expansion),
     )
 }
 
@@ -1712,6 +1741,7 @@ pub(crate) fn resolve_generator_module_with_syntax<'a>(
             owners,
             terms,
             advance_sites,
+            synthesis: None,
         }),
         expansion,
     )
@@ -1723,6 +1753,7 @@ struct SyntaxInputs<'a> {
     owners: &'a [Arc<crate::resolved::CheckedModule>],
     terms: &'a [crate::syntax::SyntaxOwnerBindings],
     advance_sites: &'a [crate::syntax::SurfaceAdvanceSite],
+    synthesis: Option<&'a crate::driver::synthesis::SynthesisSession>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2936,6 +2967,7 @@ fn surface_definition_name(definition: &SurfaceDefinition) -> &crate::surface::S
 
 struct Resolver<'state, 'inputs> {
     module: ModuleId,
+    allow_synthesis_holes: bool,
 
     source_foreign_libraries: Vec<Arc<crate::foreign::source_contract::PreparedForeignLibrary>>,
     next_binder: u32,
@@ -3489,6 +3521,7 @@ impl Resolver<'_, '_> {
     ) -> Self {
         Self {
             module,
+            allow_synthesis_holes: false,
             source_foreign_libraries: Vec::new(),
             next_binder: 0,
 
@@ -10631,9 +10664,12 @@ impl Resolver<'_, '_> {
                                 }
                             }
                             self.resolving_handler += usize::from(fixed_effects.is_some());
+                            self.allow_synthesis_holes =
+                                type_parameters.0.is_empty() && fixed_effects.is_none();
                             let resolved_body = self
-                                .resolve_expr(&equation.body)
+                                .resolve_work(ResolveTask::source_result(&equation.body))
                                 .map(ResolvedExpressionOwner::new);
+                            self.allow_synthesis_holes = false;
                             self.resolving_handler -= usize::from(fixed_effects.is_some());
                             self.fixed_available.truncate(fixed_scope);
                             self.scopes.truncate(scope_checkpoint);
@@ -10740,6 +10776,7 @@ impl Resolver<'_, '_> {
                         let mut patterns = ResolvedPatternBuffer(patterns);
                         let scope_checkpoint = self.scopes.len();
                         self.push_binder_scope_many(&binders);
+                        self.allow_synthesis_holes = type_parameters.0.is_empty();
                         let resolved_body = self.resolve_block(&operational.body).map(|body| {
                             ResolvedExpressionOwner::new(ResolvedExpr {
                                 diagnostic: None,
@@ -10747,6 +10784,7 @@ impl Resolver<'_, '_> {
                                 span: operational.body.span,
                             })
                         });
+                        self.allow_synthesis_holes = false;
                         self.scopes.truncate(scope_checkpoint);
                         let body = resolved_body?;
                         let mut parameters = ResolvedTypedPatternBuffer(Vec::new());
@@ -13487,6 +13525,173 @@ impl Resolver<'_, '_> {
         self.resolve_work(ResolveTask::VisitExpr(expression))
     }
 
+    #[inline(never)]
+    fn resolve_synthesis_hole(
+        &mut self,
+        name: &SurfaceName,
+        span: Span,
+        expressions: &mut ResolvedExpressionBuffer,
+    ) -> Result<(), ResolveError> {
+        if !self.allow_synthesis_holes || self.active_expansions != 0 {
+            return Err(error(
+                ResolveReason::UnknownName,
+                span,
+                "a synthesis hole needs a checked result position in a monomorphic equation",
+            ));
+        }
+        let session = self.syntax_inputs.and_then(|inputs| inputs.synthesis);
+        let disabled = session.is_some_and(crate::driver::synthesis::SynthesisSession::disabled);
+        let review = session.and_then(crate::driver::synthesis::SynthesisSession::review_sink);
+        let source = self.current_caller.map(LoadedModule::source);
+        let input = session.and_then(|session| {
+            session.input(
+                self.current_caller?.canonical_path(),
+                &name.text,
+                span.range().start(),
+            )
+        });
+        let mut visible = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for scope in self.scopes.iter().skip(1).rev() {
+            self.type_work.charge(scope.len()).map_err(|()| {
+                error(
+                    ResolveReason::TypeResourceExhausted,
+                    span,
+                    "hole context exceeded its work budget",
+                )
+            })?;
+            let mut bindings = scope
+                .iter()
+                .filter(|((_, introduction), _)| *introduction == 0)
+                .collect::<Vec<_>>();
+            bindings.sort_unstable_by_key(|(_, binding)| binding.term);
+            for ((spelling, _), binding) in bindings {
+                if seen.insert(spelling) {
+                    visible.push((spelling.clone(), *binding));
+                }
+            }
+        }
+        let bindings: Vec<_> = visible
+            .iter()
+            .map(|(name, binding)| (name.clone(), binding.term))
+            .collect();
+        if disabled || input.is_some() {
+            let mut candidates = Vec::new();
+            let mut rejected = Vec::new();
+            let mut selected = None;
+            if !disabled && let (Some(input), Some(source)) = (input, source) {
+                let mut texts: Vec<_> = input.candidates.iter().collect();
+                if let Some(text) = &input.selected
+                    && !texts.contains(&text)
+                {
+                    texts.push(text);
+                }
+                for text in texts {
+                    self.type_work.charge(text.len()).map_err(|()| {
+                        error(
+                            ResolveReason::TypeResourceExhausted,
+                            span,
+                            "candidate source exceeded the hole's available work budget",
+                        )
+                    })?;
+                    if candidates.iter().any(
+                        |candidate: &crate::resolved::ResolvedHoleCandidate| {
+                            candidate.text == *text
+                        },
+                    ) {
+                        continue;
+                    }
+                    let parse = crate::parser::parse_hole_candidate(source, span, text);
+                    let expression = match parse {
+                        Ok(expression) => {
+                            let previous =
+                                std::mem::replace(&mut self.allow_synthesis_holes, false);
+                            let result = self
+                                .resolve_expr(&expression)
+                                .map_err(|error| error.to_string());
+                            self.allow_synthesis_holes = previous;
+                            result
+                        }
+                        Err(error) => Err(error.to_owned()),
+                    };
+                    match expression {
+                        Ok(expression) => {
+                            if input.selected.as_ref() == Some(text) {
+                                selected = Some(candidates.len());
+                            }
+                            candidates.push(crate::resolved::ResolvedHoleCandidate {
+                                text: text.clone(),
+                                expression,
+                                kind_error: Default::default(),
+                            });
+                        }
+                        Err(message) => rejected.push(crate::driver::synthesis::CandidateReport {
+                            expression: text.clone(),
+                            status: crate::driver::synthesis::CandidateStatus::Rejected,
+                            diagnostic: Some(message),
+                        }),
+                    }
+                }
+            }
+            expressions.push(ResolvedExpr {
+                kind: ResolvedExprKind::Hole(Box::new(crate::resolved::ResolvedHole {
+                    label: name.text.clone(),
+                    candidates,
+                    selected,
+                    selection_failed: !disabled
+                        && input.is_some_and(|input| input.selected.is_some())
+                        && selected.is_none(),
+                    rejected,
+                    bindings,
+                    automatic: false,
+                    disabled,
+                    review,
+                })),
+                span,
+                diagnostic: None,
+            });
+            return Ok(());
+        }
+        let mut candidates = Vec::new();
+        for (spelling, binding) in visible.into_iter().take(12) {
+            candidates.push(crate::resolved::ResolvedHoleCandidate {
+                text: spelling.clone(),
+                kind_error: Default::default(),
+                expression: ResolvedExpr {
+                    kind: ResolvedExprKind::Occurrence(ResolvedOccurrence {
+                        fixed_arguments: None,
+                        fixed_call_site: None,
+                        effect_method: None,
+                        term: binding.term,
+                        spelling,
+                        origin: Origin::Source(span),
+                        import_span: binding.import_span,
+                        evidence: Box::new([]),
+                        expanded_evidence: Default::default(),
+                    }),
+                    span,
+                    diagnostic: None,
+                },
+            });
+        }
+        expressions.push(ResolvedExpr {
+            kind: ResolvedExprKind::Hole(Box::new(crate::resolved::ResolvedHole {
+                label: name.text.clone(),
+                candidates,
+                selected: None,
+                selection_failed: false,
+                rejected: Vec::new(),
+                bindings,
+                automatic: true,
+                disabled: false,
+                review,
+            })),
+            span,
+            diagnostic: None,
+        });
+        Ok(())
+    }
+
     fn resolve_work<'a>(&mut self, initial: ResolveTask<'a>) -> Result<ResolvedExpr, ResolveError> {
         let scope_checkpoint = self.scopes.len();
         let type_scope_checkpoint = self.type_scopes.len();
@@ -13565,6 +13770,10 @@ impl Resolver<'_, '_> {
                 self.diagnostic_frames.truncate(checkpoint);
             }
 
+            ResolveTask::VisitHole(name, span) => {
+                self.resolve_synthesis_hole(name, span, expressions)?;
+            }
+
             ResolveTask::VisitBlock(block) => {
                 let scope_checkpoint = self.scopes.len();
                 let nominal_scope_checkpoint = self.lexical_nominal_scopes.len();
@@ -13580,7 +13789,7 @@ impl Resolver<'_, '_> {
                     constructor_scope_checkpoint,
                     span: block.span,
                 });
-                tasks.push(ResolveTask::VisitExpr(&block.result));
+                tasks.push(ResolveTask::source_result(&block.result));
                 for declaration in block.declarations.iter().rev() {
                     match declaration {
                         SurfaceLocalDeclaration::Evidence(source) => {
@@ -14428,6 +14637,13 @@ impl Resolver<'_, '_> {
         expressions: &mut ResolvedExpressionBuffer,
     ) -> Result<(), ResolveError> {
         match &expression.kind {
+            SurfaceExprKind::Hole(_) => {
+                return Err(error(
+                    ResolveReason::UnknownName,
+                    expression.span,
+                    "a synthesis hole needs a checked result position in a monomorphic equation",
+                ));
+            }
             SurfaceExprKind::Perform(request) => {
                 expressions.push(self.resolve_perform(request, expression.span)?);
             }
@@ -14938,6 +15154,7 @@ enum ResolveTask<'a> {
         span: Span,
     },
     VisitExpr(&'a SurfaceExpr),
+    VisitHole(&'a SurfaceName, Span),
     FinishDiagnostic {
         expression: &'a SurfaceExpr,
         checkpoint: usize,
@@ -15016,10 +15233,18 @@ impl Drop for ResolveTaskBuffer<'_> {
     }
 }
 
-impl ResolveTask<'_> {
+impl<'a> ResolveTask<'a> {
+    fn source_result(expression: &'a SurfaceExpr) -> Self {
+        match &expression.kind {
+            SurfaceExprKind::Hole(name) => Self::VisitHole(name, expression.span),
+            _ => Self::VisitExpr(expression),
+        }
+    }
+
     fn span(&self) -> crate::source::Span {
         match self {
             Self::VisitExpr(expression) => expression.span,
+            Self::VisitHole(_, span) => *span,
             Self::FinishDiagnostic { expression, .. } => expression.span,
             Self::VisitBlock(block) => block.span,
             Self::VisitRecursiveGroup(group) => group.span,
@@ -22824,6 +23049,7 @@ mod tests {
                 owners: &checked,
                 terms: &views,
                 advance_sites: &[],
+                synthesis: None,
             });
             resolver.syntax_expansion = Some(&mut expansion);
             let name = SurfaceName {
@@ -22940,6 +23166,7 @@ mod tests {
                 owners: &checked,
                 terms: &views,
                 advance_sites: &[],
+                synthesis: None,
             });
             resolver.syntax_expansion = Some(&mut expansion);
             let name = SurfaceName {
@@ -23182,6 +23409,7 @@ mod tests {
                 owners: &checked,
                 terms: &terms,
                 advance_sites: &[],
+                synthesis: None,
             });
             resolver.syntax_expansion = Some(&mut expansion);
             let ty = annotation(name);

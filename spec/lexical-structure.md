@@ -16,6 +16,10 @@ characters.
 Resolution determines the meaning of an uppercase occurrence from its
 syntactic position and scope.
 
+A source hole starts with `?` immediately followed by a lowercase
+identifier, as in `?body`. The prefix and identifier together form the
+source occurrence. Matcher quantifiers retain their syntax-template meaning.
+
 The reserved words `fn`, `let`, `rec`, `and`, `type`, `newtype`, `interface`,
 `impl`, `with`, `using`, `where`,
 `match`, `import`, `as`, `pub`, `opaque`, `syntax`, `Int`, `Bool`, `Unit`,

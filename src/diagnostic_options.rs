@@ -60,7 +60,7 @@ impl ProgramMode {
     fn option_values(&self, option: &OsStr) -> usize {
         match (self, option.to_str()) {
             (_, Some("--root"))
-            | (Self::Run | Self::Build, Some("--cache-dir"))
+            | (Self::Run | Self::Build, Some("--cache-dir" | "--synthesis-input"))
             | (
                 Self::Build,
                 Some(

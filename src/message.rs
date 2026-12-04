@@ -154,6 +154,7 @@ messages! {
     invocation_usage => "invocation-usage" {},
     standalone_usage => "standalone-usage" {},
     core_artifact_failure => "core-artifact-failure" { detail: &'a str = "incompatible Core dialect" },
+    synthesis_input_failure => "synthesis-input-failure" { detail: &'a str = "invalid candidate manifest" },
     build_failure => "build-failure" { detail: &'a str = "unsupported target" },
     check_ffi_failure => "check-ffi-failure" { detail: &'a str = "header mismatch" },
     output_write => "output-write" {},
@@ -1075,6 +1076,8 @@ messages! {
     type_infinite => "type-infinite" {},
     /// Inference cannot determine a complete type at this source location.
     type_ambiguous => "type-ambiguous" {},
+    synthesis_disabled => "synthesis-disabled" {},
+    synthesis_unresolved => "synthesis-unresolved" {},
     type_float_literal_width => "type-float-literal-width" {},
     type_float_literal_range => "type-float-literal-range" {},
     /// A recursive occurrence crosses a forcing or transporting expression.

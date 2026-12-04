@@ -228,6 +228,7 @@ impl Resolver<'_, '_> {
             Application(&'a mut ResolvedInterfaceApplication),
             Block(&'a mut ResolvedBlock),
             Expression(&'a mut ResolvedExpr),
+            Candidate(&'a mut crate::resolved::ResolvedHoleCandidate),
             Group(&'a mut ResolvedImplementationMethodGroup),
             GlobalFinish(&'a mut ResolvedExternalInterface),
             InlineFinish(&'a mut ResolvedInlineOperationalHeader),
@@ -280,19 +281,40 @@ impl Resolver<'_, '_> {
                 | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => {}
             }
         }
+        let mut candidate: Option<(&std::sync::OnceLock<String>, usize)> = None;
+        macro_rules! defer_candidate_error {
+            ($result:expr) => {
+                if let Err(error) = $result {
+                    if let Some((diagnostic, boundary)) = candidate
+                        && error.diagnostic().reason == ResolveReason::TypeKind
+                    {
+                        let _ = diagnostic.set(error.to_string());
+                        pending.truncate(boundary);
+                        candidate = None;
+                    } else {
+                        return Err(error);
+                    }
+                }
+            };
+        }
         while let Some(item) = pending.pop() {
+            if candidate.is_some_and(|(_, boundary)| pending.len() < boundary) {
+                candidate = None;
+            }
             self.type_work
                 .charge(1)
                 .map_err(|()| failure(ResolvedQualificationFailure::Resource, span))?;
             match item {
-                Work::Type(occurrence) => form_type(
+                Work::Type(occurrence) => defer_candidate_error!(form_type(
                     &view,
                     &mut occurrence.ty,
                     &occurrence.provenance,
                     occurrence.span,
                     &mut self.type_work,
-                )?,
-                Work::Argument(argument) => form_argument(&view, argument, &mut self.type_work)?,
+                )),
+                Work::Argument(argument) => {
+                    defer_candidate_error!(form_argument(&view, argument, &mut self.type_work));
+                }
                 Work::Application(application) => {
                     for argument in &mut application.arguments {
                         push!(Work::Argument(argument));
@@ -468,7 +490,18 @@ impl Resolver<'_, '_> {
                         }
                     }
                 }
+                Work::Candidate(snippet) => {
+                    if snippet.kind_error.get().is_none() {
+                        candidate = Some((&snippet.kind_error, pending.len()));
+                        push!(Work::Expression(&mut snippet.expression));
+                    }
+                }
                 Work::Expression(expression) => match &mut expression.kind {
+                    ResolvedExprKind::Hole(hole) => {
+                        for candidate in &mut hole.candidates {
+                            push!(Work::Candidate(candidate));
+                        }
+                    }
                     ResolvedExprKind::Tuple(fields) => {
                         for field in fields {
                             push!(Work::Expression(field));
@@ -485,7 +518,9 @@ impl Resolver<'_, '_> {
                         push!(Work::Expression(&mut binary.right));
                     }
                     ResolvedExprKind::Block(block) => push!(Work::Block(block)),
-                    ResolvedExprKind::Function(function) => push!(Work::Block(&mut function.body)),
+                    ResolvedExprKind::Function(function) => {
+                        push!(Work::Block(&mut function.body))
+                    }
                     ResolvedExprKind::Match(matching) => {
                         push!(Work::Expression(&mut matching.scrutinee));
                         for arm in &mut matching.arms {

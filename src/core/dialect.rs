@@ -2687,6 +2687,30 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
         self.nodes.len()
     }
 
+    pub(crate) fn describe_hole_nodes(&self, span: Span) -> String {
+        use std::fmt::Write;
+        let mut output = String::new();
+        for (index, node) in self.nodes.iter().enumerate() {
+            if node
+                .origin
+                .as_ref()
+                .is_some_and(|origin| origin.primary_span() == span)
+            {
+                let _ = writeln!(
+                    output,
+                    "{index}: {:?} : {} ! {}",
+                    node.kind,
+                    node.ty,
+                    F::effect_row(&node.effects)
+                );
+                if output.len() >= 16_384 {
+                    break;
+                }
+            }
+        }
+        output
+    }
+
     /// Installs the structurally assembled catalogue before any node or binder
     /// has been materialized in this arena.
     pub(crate) fn install_completed_method_evidence(

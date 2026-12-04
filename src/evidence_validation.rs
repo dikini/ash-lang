@@ -3604,6 +3604,7 @@ fn validate_pending_expressions<'a, 'body>(
         };
         charge(budget, 1, expression.span)?;
         match &expression.kind {
+            ResolvedExprKind::Hole(_) => {}
             ResolvedExprKind::Occurrence(occurrence) => {
                 if !headers_only {
                     validate_occurrence(

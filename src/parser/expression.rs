@@ -172,6 +172,10 @@ fn parse_primary(parser: &mut Parser<'_>, forms: &[PrimaryForm]) -> CompletedExp
             let _ = parser.bump();
         }
         Some(PrimaryForm::Qualified) => grammar::qualified_name(parser, false),
+        Some(PrimaryForm::Hole) => {
+            let _ = parser.bump();
+            let _ = parser.bump();
+        }
         Some(PrimaryForm::Parenthesized) => parse_parenthesized(parser),
         Some(PrimaryForm::SyntaxQuote) => grammar::syntax_quote(parser),
         Some(PrimaryForm::EffectRequest) => grammar::effect_request(parser),
@@ -288,6 +292,10 @@ fn primary_form(parser: &Parser<'_>, forms: &[PrimaryForm]) -> Option<PrimaryFor
             | (PrimaryForm::Identifier, Some(TokenKind::Identifier(_)))
             | (PrimaryForm::UpperIdentifier, Some(TokenKind::UpperIdentifier(_)))
             | (PrimaryForm::Parenthesized, Some(TokenKind::LeftParen)) => true,
+            (PrimaryForm::Hole, Some(TokenKind::Question)) => {
+                parser.quote_mode == QuoteMode::Ordinary
+                    && matches!(parser.nth(1), Some(TokenKind::Identifier(_)))
+            }
             (PrimaryForm::SyntaxQuote, Some(TokenKind::SyntaxKeyword)) => true,
             (PrimaryForm::EffectRequest, _) => grammar::starts_effect_request(parser),
             (PrimaryForm::EffectHandler, _) => grammar::starts_effect_handler(parser),

@@ -1199,6 +1199,9 @@ fn charge_owned_syntax(
                 copy_entries!(1, work);
                 selected_location!(expression.diagnostic.as_deref(), depth, work, budget)?;
                 match &expression.kind {
+                    SurfaceExprKind::Hole(name) => {
+                        selected_name!(name, depth, work, budget)?;
+                    }
                     SurfaceExprKind::Perform(request) => {
                         let child = type_depth(depth, 1)?;
                         selected_reference!(&request.effect.effect, child, inner_work, budget)?;

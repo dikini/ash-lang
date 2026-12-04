@@ -11,13 +11,14 @@ use {
     ash::build::BuildBackend,
     ash::build::BuildConfiguration,
     ash::build::NativeLinkInput,
-    ash::build::build_path,
     ash::build::module_cache::PrebuiltModuleProvider,
+    ash::build::{build_path, build_path_with_synthesis},
     ash::driver::FileFailure,
     ash::driver::Observation,
     ash::driver::PipelineFailure,
     ash::driver::RunConfiguration,
     ash::driver::run_path,
+    ash::driver::synthesis::SynthesisSession,
     ash::driver::{
         PrebuiltCompileError, compile_path_with_local_artifacts, compile_path_with_prebuilt_modules,
     },
@@ -115,8 +116,39 @@ where
         catalogue.as_ref(),
     );
     let run_result = match invocation {
-        Invocation::Run(configuration) => runner(configuration),
-        Invocation::Build(source, configuration) => {
+        Invocation::Run(configuration, options) => {
+            if options.is_default() {
+                runner(configuration)
+            } else {
+                let session = match options.session() {
+                    Ok(session) => session,
+                    Err(error) => {
+                        return report_synthesis_input_failure(
+                            stderr,
+                            &error.to_string(),
+                            format,
+                            catalogue.as_ref(),
+                        );
+                    }
+                };
+                if options.review {
+                    let result = ash::driver::compile_path_with_synthesis(configuration, &session);
+                    if serde_json::to_writer(&mut *stdout, &session.reports()).is_err()
+                        || writeln!(stdout).and_then(|()| stdout.flush()).is_err()
+                    {
+                        let _ = write_output_no_retry(stderr, &output_failure);
+                        return 2;
+                    }
+                    match result {
+                        Ok(_) => return 0,
+                        Err(failure) => Err(failure),
+                    }
+                } else {
+                    ash::driver::run_path_with_synthesis(configuration, &session)
+                }
+            }
+        }
+        Invocation::Build(source, configuration, options) => {
             return execute_build(
                 source,
                 configuration,
@@ -124,6 +156,7 @@ where
                 stderr,
                 format,
                 catalogue.as_ref(),
+                options,
             );
         }
         Invocation::ExportCore(source, module, output) => {
@@ -244,6 +277,21 @@ fn report_core_artifact_failure(
     2
 }
 
+fn report_synthesis_input_failure(
+    stderr: &mut impl Write,
+    detail: &str,
+    format: ash::diagnostic_options::MessageFormat,
+    catalogue: Option<&ash::message::Catalogue>,
+) -> u8 {
+    let _ = ash::presentation::write_compile_diagnostic(
+        stderr,
+        &ash::presentation::compile_synthesis_input_diagnostic(detail),
+        format,
+        catalogue,
+    );
+    2
+}
+
 fn canonical_core_input(path: &Path) -> io::Result<CanonicalModuleId> {
     let canonical = match fs::canonicalize(path) {
         Ok(canonical) => canonical,
@@ -267,8 +315,25 @@ fn execute_build(
     stderr: &mut impl Write,
     format: ash::diagnostic_options::MessageFormat,
     catalogue: Option<&ash::message::Catalogue>,
+    options: SynthesisOptions,
 ) -> u8 {
-    match build_path(source, configuration) {
+    let result = if options.is_default() {
+        build_path(source, configuration)
+    } else {
+        let session = match options.session() {
+            Ok(session) => session,
+            Err(error) => {
+                return report_synthesis_input_failure(
+                    stderr,
+                    &error.to_string(),
+                    format,
+                    catalogue,
+                );
+            }
+        };
+        build_path_with_synthesis(source, configuration, &session)
+    };
+    match result {
         Ok(built) => {
             if writeln!(stdout, "{}", built.executable().display())
                 .and_then(|()| stdout.flush())
@@ -352,10 +417,27 @@ enum ConfigurationFailure {
 }
 
 enum Invocation {
-    Run(RunConfiguration),
-    Build(RunConfiguration, BuildConfiguration),
+    Run(RunConfiguration, SynthesisOptions),
+    Build(RunConfiguration, BuildConfiguration, SynthesisOptions),
     ExportCore(RunConfiguration, PathBuf, PathBuf),
     AdmitCore(RunConfiguration, Vec<(PathBuf, PathBuf)>, Option<PathBuf>),
+}
+
+#[derive(Default)]
+struct SynthesisOptions {
+    disabled: bool,
+    input: Option<PathBuf>,
+    review: bool,
+}
+
+impl SynthesisOptions {
+    fn is_default(&self) -> bool {
+        !self.disabled && self.input.is_none() && !self.review
+    }
+
+    fn session(&self) -> io::Result<SynthesisSession> {
+        SynthesisSession::from_input(self.input.as_deref(), self.disabled, self.review)
+    }
 }
 
 enum CacheSelection {
@@ -401,9 +483,9 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
         return core_artifact_invocation(arguments.into_iter().skip(1), export);
     }
     if arguments.first().is_none_or(|argument| argument != "build") {
-        let (mut source, cache) = source_configuration(arguments)?;
+        let (mut source, cache, synthesis) = source_configuration(arguments)?;
         source.cache_dir = cache.resolve();
-        return Ok(Invocation::Run(source));
+        return Ok(Invocation::Run(source, synthesis));
     }
     let mut arguments = arguments.into_iter().skip(1);
     let mut source_arguments = Vec::new();
@@ -467,11 +549,11 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
                     NativeLinkInput::SharedProvider { library, path }
                 });
             }
-            Some("--root" | "--cache-dir") => {
+            Some("--root" | "--cache-dir" | "--synthesis-input") => {
                 source_arguments.push(argument);
                 source_arguments.push(arguments.next().ok_or(ConfigurationFailure::Usage)?);
             }
-            Some("--no-cache") => source_arguments.push(argument),
+            Some("--no-cache" | "--no-synthesis") => source_arguments.push(argument),
             _ if argument.as_encoded_bytes().starts_with(b"--") => {
                 return Err(ConfigurationFailure::Usage);
             }
@@ -481,7 +563,7 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
             }
         }
     }
-    let (mut source, module_cache) = source_configuration(source_arguments)?;
+    let (mut source, module_cache, synthesis) = source_configuration(source_arguments)?;
     let mut build = BuildConfiguration::new(output.ok_or(ConfigurationFailure::Usage)?);
     source.cache_dir = module_cache.resolve();
     if let Some(target) = target {
@@ -491,7 +573,7 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
     build.cache_dir = source.cache_dir.clone();
     build.backend = backend.unwrap_or_default();
     build.native_inputs = native_inputs;
-    Ok(Invocation::Build(source, build))
+    Ok(Invocation::Build(source, build, synthesis))
 }
 
 fn core_artifact_invocation(
@@ -535,7 +617,7 @@ fn core_artifact_invocation(
             }
         }
     }
-    let (source, _) = source_configuration(source)?;
+    let (source, _, _) = source_configuration(source)?;
     if export {
         Ok(Invocation::ExportCore(
             source,
@@ -551,11 +633,12 @@ fn core_artifact_invocation(
 
 fn source_configuration(
     arguments: impl IntoIterator<Item = OsString>,
-) -> Result<(RunConfiguration, CacheSelection), ConfigurationFailure> {
+) -> Result<(RunConfiguration, CacheSelection, SynthesisOptions), ConfigurationFailure> {
     let mut arguments = arguments.into_iter();
     let mut roots = Vec::new();
     let mut cache = CacheSelection::Default;
     let mut entry = None;
+    let mut synthesis = SynthesisOptions::default();
 
     while let Some(argument) = arguments.next() {
         if entry.is_some() {
@@ -576,6 +659,13 @@ fn source_configuration(
             Some("--no-cache") if matches!(cache, CacheSelection::Default) => {
                 cache = CacheSelection::Disabled;
             }
+            Some("--no-synthesis") if !synthesis.disabled => synthesis.disabled = true,
+            Some("--review-synthesis") if !synthesis.review => synthesis.review = true,
+            Some("--synthesis-input") if synthesis.input.is_none() => {
+                synthesis.input = Some(PathBuf::from(
+                    arguments.next().ok_or(ConfigurationFailure::Usage)?,
+                ));
+            }
             _ if argument.as_encoded_bytes().starts_with(b"--") => {
                 return Err(ConfigurationFailure::Usage);
             }
@@ -585,7 +675,7 @@ fn source_configuration(
 
     let entry = entry.ok_or(ConfigurationFailure::Usage)?;
     let roots = ModuleRoots::new(roots).map_err(ConfigurationFailure::Roots)?;
-    Ok((RunConfiguration::new(entry, roots), cache))
+    Ok((RunConfiguration::new(entry, roots), cache, synthesis))
 }
 
 #[cfg(unix)]
@@ -640,7 +730,7 @@ mod tests {
             "last archive.a",
             "entry.ash",
         ];
-        let Invocation::Build(_, build) =
+        let Invocation::Build(_, build, _) =
             invocation(arguments.map(OsString::from).to_vec()).expect("repeatable native inputs")
         else {
             panic!("build invocation")
@@ -672,7 +762,7 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
         for flag in ["--native-static", "--native-shared"] {
             let path = OsString::from_vec(b"native inputs/lib-\xff".to_vec());
-            let Invocation::Build(_, build) = invocation(vec![
+            let Invocation::Build(_, build, _) = invocation(vec![
                 "build".into(),
                 "--output".into(),
                 "program".into(),
@@ -720,7 +810,7 @@ mod tests {
             [None, None, None],
         );
         assert!(!options.invalid_options);
-        let Invocation::Build(_, build) = invocation(options.program_arguments).unwrap() else {
+        let Invocation::Build(_, build, _) = invocation(options.program_arguments).unwrap() else {
             panic!("provider build invocation")
         };
         assert!(matches!(&build.native_inputs[..], [

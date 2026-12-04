@@ -83,6 +83,759 @@ fn ash(arguments: impl IntoIterator<Item = OsString>) -> Output {
         .expect("the Ash executable should start")
 }
 
+#[test]
+fn a_dependency_hole_lowers_to_a_checked_expression_without_rewriting_source() {
+    let tree = TempTree::create();
+    let source = "pub choose : (Int, Int) -> Int\nchoose (left, right) = ?body\n";
+    let dependency = tree.write("chooser.ash", source);
+    let entry = tree.write(
+        "entry.ash",
+        "import chooser as Chooser\nmain : Unit -> Int\nmain () = Chooser.choose((17, 29))\n",
+    );
+
+    let output = ash([OsString::from("--no-cache"), entry.into_os_string()]);
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"17 : Int\n");
+    assert_eq!(fs::read_to_string(dependency).unwrap(), source);
+}
+
+#[test]
+fn hole_search_checks_the_candidate_against_the_annotated_result() {
+    let tree = TempTree::create();
+    let entry = tree.write(
+        "entry.ash",
+        "pick : (Bool, Int) -> Int\npick (wrong, right) = {\n    let saved = right\n    ?body\n}\nmain : Unit -> Int\nmain () = pick((false, 29))\n",
+    );
+    let output = ash([OsString::from("--no-cache"), entry.into_os_string()]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"29 : Int\n");
+}
+
+#[test]
+fn selected_snippets_are_checked_in_scope_and_replace_cached_choices() {
+    let tree = TempTree::create();
+    let dependency = "pub choose : (Int, Int) -> Int\nchoose (left, right) = ?body\n";
+    let dependency_path = tree.write("chooser.ash", dependency);
+    let entry = tree.write(
+        "entry.ash",
+        "import chooser as Chooser\nmain : Unit -> Int\nmain () = Chooser.choose((17, 29))\n",
+    );
+    let cache = tree.directory("cache");
+    let input = |choice: &str| {
+        tree.write("choices.json", &serde_json::json!({"holes": [{
+        "file": "chooser.ash", "label": "body", "candidates": ["true", "left", "right + 1"], "selected": choice,
+    }]}).to_string())
+    };
+    let build = |choice| {
+        ash([
+            OsString::from("--cache-dir"),
+            cache.as_os_str().to_owned(),
+            OsString::from("--synthesis-input"),
+            input(choice).into_os_string(),
+            entry.as_os_str().to_owned(),
+        ])
+    };
+    for (choice, result) in [
+        ("left", b"17 : Int\n"),
+        ("right + 1", b"30 : Int\n"),
+        ("left", b"17 : Int\n"),
+    ] {
+        let output = build(choice);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(&output.stdout, result);
+    }
+    assert!(!build("true").status.success());
+    let cache_dir = ash::build::module_cache::ModuleCache::new(cache.clone()).core_cache_dir();
+    let record = fs::read_dir(cache_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.extension().is_some_and(|ext| ext == "json")
+                && fs::read_to_string(path).is_ok_and(|text| text.contains("\"selected\":\"left\""))
+        })
+        .unwrap();
+    fs::remove_file(&record).unwrap();
+    assert!(build("left").status.success());
+    assert!(
+        record.is_file(),
+        "the producer must rebuild a missing selection record"
+    );
+    let original: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let mut altered = original.clone();
+    altered["holes"][0]["candidates"][0]["expression"] = serde_json::json!("altered");
+    fs::write(&record, serde_json::to_vec(&altered).unwrap()).unwrap();
+    assert!(build("left").status.success());
+    let rebuilt: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert_eq!(rebuilt["holes"], original["holes"]);
+    assert_eq!(rebuilt["checking_context"], original["checking_context"]);
+    assert_eq!(fs::read_to_string(dependency_path).unwrap(), dependency);
+}
+
+#[test]
+fn disabling_synthesis_rejects_source_even_with_a_warm_cache() {
+    let tree = TempTree::create();
+    let entry = tree.write("entry.ash", "main : Unit -> Int\nmain () = ?body\n");
+    let cache = tree.directory("cache");
+    let options = [OsString::from("--cache-dir"), cache.into_os_string()];
+    let compiled = ash(options
+        .clone()
+        .into_iter()
+        .chain([entry.as_os_str().to_owned()]));
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let disabled = ash(options
+        .into_iter()
+        .chain([OsString::from("--no-synthesis"), entry.into_os_string()]));
+    assert!(!disabled.status.success());
+    assert!(String::from_utf8_lossy(&disabled.stderr).contains("synthesis.disabled"));
+}
+
+#[test]
+fn synthesis_review_shows_checked_alternatives_and_the_emitted_core() {
+    let tree = TempTree::create();
+    let entry = tree.write("entry.ash", "type Box<A> = Box(A)\npick : (Int, Int) -> Int\npick (left, right) = ?body\nmain : Unit -> Int\nmain () = pick((17, 29))\n");
+    let input = tree.write(
+        "suggestions.json",
+        r#"{"holes":[{"file":"entry.ash","label":"body","candidates":["false","left","right","unknown","{\n    let value : Box = Box(1)\n    right\n}"]}]}"#,
+    );
+    let output = ash([
+        OsString::from("--review-synthesis"),
+        OsString::from("--no-cache"),
+        OsString::from("--synthesis-input"),
+        input.into_os_string(),
+        entry.as_os_str().to_owned(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report[0]["selected"], "left");
+    assert!(report[0]["core"].as_str().unwrap().contains("Variable"));
+    assert_eq!(report[0]["candidates"][0]["status"], "rejected");
+    assert_eq!(report[0]["candidates"][2]["status"], "checked");
+    let candidates = report[0]["candidates"].as_array().unwrap();
+    assert_eq!(
+        candidates
+            .iter()
+            .filter(|row| row["status"] == "rejected")
+            .count(),
+        3
+    );
+
+    let replay = tree.write("review.json", std::str::from_utf8(&output.stdout).unwrap());
+    let output = ash([
+        OsString::from("--no-cache"),
+        OsString::from("--synthesis-input"),
+        replay.into_os_string(),
+        entry.into_os_string(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"17 : Int\n");
+}
+
+#[test]
+fn synthesis_can_replay_a_review_larger_than_the_snippet_budget() {
+    use std::fmt::Write;
+
+    let tree = TempTree::create();
+    let mut source = String::new();
+    let mut holes = Vec::new();
+    let expression = ["1"; 45].join(" + ");
+    for index in 0..10 {
+        writeln!(
+            source,
+            "part{index} : Unit -> Int\npart{index} () = ?part{index}"
+        )
+        .unwrap();
+        holes.push(serde_json::json!({"file":"entry.ash", "label":format!("part{index}"), "selected":expression}));
+    }
+    source.push_str("main : Unit -> Int\nmain () = part0(())\n");
+    let entry = tree.write("entry.ash", &source);
+    let input = tree.write(
+        "input.json",
+        &serde_json::json!({"holes":holes}).to_string(),
+    );
+    let output = ash([
+        OsString::from("--review-synthesis"),
+        OsString::from("--no-cache"),
+        OsString::from("--synthesis-input"),
+        input.into_os_string(),
+        entry.as_os_str().to_owned(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.len() > 65_536);
+    let review = tree.write("review.json", std::str::from_utf8(&output.stdout).unwrap());
+    let replay = ash([
+        OsString::from("--no-cache"),
+        OsString::from("--synthesis-input"),
+        review.into_os_string(),
+        entry.into_os_string(),
+    ]);
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(replay.stdout, b"45 : Int\n");
+}
+
+#[test]
+fn synthesis_can_replay_32_explicit_holes() {
+    use std::fmt::Write;
+
+    let tree = TempTree::create();
+    let mut source = String::new();
+    let mut holes = Vec::new();
+    for index in 0..32 {
+        writeln!(
+            source,
+            "part{index} : Unit -> Int\npart{index} () = ?part{index}"
+        )
+        .unwrap();
+        holes.push(serde_json::json!({"file":"entry.ash", "label":format!("part{index}"), "selected":index.to_string()}));
+    }
+    source.push_str("main : Unit -> Int\nmain () = part31(())\n");
+    let (review, report) = review_holes(&tree, &source, holes.into());
+    assert!(
+        review.status.success(),
+        "{}",
+        String::from_utf8_lossy(&review.stderr)
+    );
+    let report = report.as_array().unwrap();
+    assert_eq!(report.len(), 32);
+    for (index, hole) in report.iter().enumerate() {
+        assert_eq!(hole["selected"], index.to_string());
+        assert_eq!(hole["budget_exhausted"], false);
+    }
+    let review = tree.write("review.json", std::str::from_utf8(&review.stdout).unwrap());
+    let replay = ash([
+        "--no-cache".into(),
+        "--synthesis-input".into(),
+        review.into_os_string(),
+        tree.path("entry.ash").into_os_string(),
+    ]);
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(replay.stdout, b"31 : Int\n");
+}
+
+#[test]
+fn hole_candidates_must_discharge_linear_use_in_the_enclosing_definition() {
+    let tree = TempTree::create();
+    let entry = tree.write(
+        "entry.ash",
+        concat!(
+            "linear type Ticket = Ticket(Int)\n",
+            "spend : Ticket -> Int\nspend (Ticket(amount)) = amount\n",
+            "pick : Ticket -> Int\npick ticket = ?body\n",
+            "main : Unit -> Int\nmain () = pick(Ticket(17))\n",
+        ),
+    );
+    let input = tree.write(
+        "suggestions.json",
+        r#"{"holes":[{"file":"entry.ash","label":"body","candidates":["0","spend(ticket)"]}]}"#,
+    );
+    let output = ash([
+        OsString::from("--no-cache"),
+        OsString::from("--synthesis-input"),
+        input.into_os_string(),
+        entry.into_os_string(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"17 : Int\n");
+    let source = fs::read_to_string(tree.path("entry.ash")).unwrap();
+    let (output, report) = review_holes(
+        &tree,
+        &source,
+        serde_json::json!([
+            {"file":"entry.ash", "label":"body", "selected":"0"},
+        ]),
+    );
+    assert!(!output.status.success());
+    assert_eq!(report[0]["candidates"][0]["status"], "rejected");
+    assert!(
+        report[0]["candidates"][0]["diagnostic"]
+            .as_str()
+            .unwrap()
+            .contains("type.value-usage")
+    );
+}
+
+#[test]
+fn hole_candidates_use_the_existing_effect_admission_and_core_checks() {
+    let tree = TempTree::create();
+    let entry = tree.write(
+        "entry.ash",
+        concat!(
+            "interface IFailure<H, A> {\n    fail : (H, Unit) -> A\n}\n",
+            "effect Failure handler<H, A> uses IFailure<H, A>\n",
+            "impl IFailure<Unit -> Int, Int> {\n    fail (on_error, value) = on_error value\n}\n",
+            "fallback : Unit -> Int\nfallback () = 42\n",
+                "identity : Int -> Int\nidentity n = n\n",
+                "run : ((Unit -> Int, Int -> Int) -> Int) -> Int\nrun body = body (fallback, identity)\n",
+            "fn main(ignored : Unit) -> Int {\n    ?body\n}\n",
+        ),
+    );
+    let input = tree.write(
+        "effects.json",
+        &serde_json::json!({"holes": [{
+            "file": "entry.ash", "label": "body", "candidates": [
+                "perform Failure.fail (())",
+                "handle (Failure) using (run) {\n    let _ : Int = perform Failure.fail (())\n    0\n}",
+            ],
+        }]})
+        .to_string(),
+    );
+    let output = ash([
+        OsString::from("--no-cache"),
+        OsString::from("--synthesis-input"),
+        input.into_os_string(),
+        entry.into_os_string(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"42 : Int\n");
+}
+
+#[test]
+fn stale_replay_offsets_cannot_silently_select_a_different_body() {
+    let tree = TempTree::create();
+    let entry = tree.write("entry.ash", "pick : (Int, Int) -> Int\npick (left, right) = ?body\nmain : Unit -> Int\nmain () = pick((17, 29))\n");
+    let input = tree.write(
+        "stale.json",
+        r#"{"holes":[{"file":"entry.ash","label":"body","offset":0,"selected":"right"}]}"#,
+    );
+    let output = ash([
+        OsString::from("--no-cache"),
+        OsString::from("--synthesis-input"),
+        input.into_os_string(),
+        entry.into_os_string(),
+    ]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("synthesis.input"));
+}
+
+#[test]
+fn synthesis_review_reports_the_candidates_that_failed() {
+    let tree = TempTree::create();
+    let entry = tree.write("entry.ash", "main : Unit -> Int\nmain () = ?body\n");
+    let input = tree.write(
+        "suggestions.json",
+        r#"{"holes":[{"file":"entry.ash","label":"body","candidates":["missing","false"]}]}"#,
+    );
+    let output = ash([
+        OsString::from("--review-synthesis"),
+        OsString::from("--no-cache"),
+        OsString::from("--synthesis-input"),
+        input.into_os_string(),
+        entry.into_os_string(),
+    ]);
+    assert!(!output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report[0]["selected"].is_null());
+    assert_eq!(report[0]["budget_exhausted"], false);
+    let candidates = report[0]["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(
+        candidates
+            .iter()
+            .all(|candidate| candidate["status"] == "rejected")
+    );
+}
+
+fn review_holes(
+    tree: &TempTree,
+    source: &str,
+    holes: serde_json::Value,
+) -> (Output, serde_json::Value) {
+    let entry = tree.write("entry.ash", source);
+    let input = tree.write(
+        "suggestions.json",
+        &serde_json::json!({"holes": holes}).to_string(),
+    );
+    let output = ash([
+        "--review-synthesis".into(),
+        "--no-cache".into(),
+        "--synthesis-input".into(),
+        input.into_os_string(),
+        entry.into_os_string(),
+    ]);
+    let report = serde_json::from_slice(&output.stdout).expect("structured synthesis review");
+    (output, report)
+}
+
+#[test]
+fn synthesis_requests_checked_nested_results_at_the_question_token() {
+    let tree = TempTree::create();
+    let source = "choose : Unit -> Int\nchoose () = {\n    {\n        let local = 17\n        (?body)\n    }\n}\nmain : Unit -> Int\nmain () = scope<S> {\n    (?body)\n}\n";
+    let offsets: Vec<_> = source.match_indices('?').map(|(index, _)| index).collect();
+    let (output, report) = review_holes(
+        &tree,
+        source,
+        serde_json::json!([
+            {"file":"entry.ash", "label":"body", "offset":offsets[0], "selected":"local"},
+            {"file":"entry.ash", "label":"body", "offset":offsets[1], "selected":"choose(())"},
+        ]),
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(report[0]["offset"], offsets[0]);
+    assert_eq!(report[1]["offset"], offsets[1]);
+    assert_eq!(report[0]["request"]["expected_type"], "Int");
+    assert!(
+        report[0]["request"]["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|binding| binding["name"] == "local" && binding["value_type"] == "Int")
+    );
+    assert_eq!(report[1]["selected"], "choose(())");
+}
+
+#[test]
+fn synthesis_checks_hole_results_in_contextual_tuple_fields() {
+    let tree = TempTree::create();
+    let source = concat!(
+        "pair : Unit -> (Int -> Int, Int)\npair () = ({\n    ?function\n}, 17)\n",
+        "main : Unit -> (Int, Int)\nmain () = ({\n    ?value\n}, 17)\n",
+    );
+    let (review, report) = review_holes(
+        &tree,
+        source,
+        serde_json::json!([
+            {"file":"entry.ash", "label":"function", "candidates":["fn(x) {\n    x\n}", "fn(x) {\n    x + 1\n}"]},
+            {"file":"entry.ash", "label":"value", "selected":"3"},
+        ]),
+    );
+    assert!(
+        review.status.success(),
+        "{}",
+        String::from_utf8_lossy(&review.stderr)
+    );
+    assert_eq!(report[0]["request"]["expected_type"], "Int -> Int");
+    assert_eq!(report[0]["selected"], "fn(x) {\n    x\n}");
+    assert_eq!(report[0]["candidates"][1]["status"], "checked");
+    assert_eq!(report[1]["request"]["expected_type"], "Int");
+    let review = tree.write("review.json", std::str::from_utf8(&review.stdout).unwrap());
+    let replay = ash([
+        "--no-cache".into(),
+        "--synthesis-input".into(),
+        review.into_os_string(),
+        tree.path("entry.ash").into_os_string(),
+    ]);
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(replay.stdout, b"(3, 17) : (Int, Int)\n");
+}
+
+#[test]
+fn synthesis_requires_context_for_an_inferred_tuple_field() {
+    let tree = TempTree::create();
+    let (review, report) = review_holes(
+        &tree,
+        "main : Unit -> (Int, Int)\nmain () = {\n    let pair = ({\n        ?value\n    }, 17)\n    pair\n}\n",
+        serde_json::json!([{"file":"entry.ash", "label":"value", "selected":"3"}]),
+    );
+    assert!(!review.status.success());
+    assert!(String::from_utf8_lossy(&review.stderr).contains("reason: synthesis.unresolved"));
+    assert!(report[0]["request"].is_null());
+    assert_eq!(report[0]["budget_exhausted"], false);
+}
+
+#[test]
+fn synthesis_requests_capture_the_operational_row_and_active_lexical_evidence() {
+    let tree = TempTree::create();
+    let source = concat!(
+        "interface IFailure<H, A> {\n    fail : (H, Unit) -> A\n}\n",
+        "effect Failure handler<H, A> uses IFailure<H, A>\n",
+        "fn probe(ignored : Unit) -> Int !{Failure} {\n    ?effectful\n}\n",
+        "interface Read<A> {\n    read : A -> Int\n}\n",
+        "main : Unit -> Int\nmain () = scope<S> {\n",
+        "    newtype Token = Token(Int)\n    let saved = Token(41)\n",
+        "    with Read<Token> {\n        read (Token(value)) = value + 1\n    }\n",
+        "    {\n        ?scoped\n    }\n}\n",
+    );
+    let (output, report) = review_holes(
+        &tree,
+        source,
+        serde_json::json!([
+            {"file":"entry.ash", "label":"effectful", "selected":"17"},
+            {"file":"entry.ash", "label":"scoped", "selected":"read(saved)"},
+        ]),
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(report[0]["request"]["expected_type"], "Int");
+    assert_ne!(report[0]["request"]["effect_row"], "{}");
+    assert_eq!(report[1]["request"]["effect_row"], "{}");
+    assert_eq!(
+        report[1]["request"]["lexical_evidence"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(report[1]["selected"], "read(saved)");
+}
+
+#[test]
+fn synthesis_checks_the_supplied_snippet_as_written() {
+    let tree = TempTree::create();
+    let source = "main : Unit -> (Int, Int)\nmain () = ?body\n";
+    for (selected, succeeds) in [("1, 2", false), ("(1, 2)", true)] {
+        let (output, report) = review_holes(
+            &tree,
+            source,
+            serde_json::json!([
+                {"file":"entry.ash", "label":"body", "selected":selected},
+            ]),
+        );
+        assert_eq!(output.status.success(), succeeds, "{report}");
+    }
+    let (output, _) = review_holes(
+        &tree,
+        "main : Unit -> Int\nmain () = ?body\n",
+        serde_json::json!([
+            {"file":"entry.ash", "label":"body", "selected":"1) + (2"},
+        ]),
+    );
+    assert!(!output.status.success());
+}
+
+#[test]
+fn synthesis_keeps_module_errors_and_unchecked_alternatives_in_review() {
+    let tree = TempTree::create();
+    let source = "main : Unit -> Int\nmain () = ?body\n";
+    let bad = format!("{source}bad : Unit -> Int\nbad () = false\n");
+    let (output, report) = review_holes(
+        &tree,
+        &bad,
+        serde_json::json!([
+            {"file":"entry.ash", "label":"body", "candidates":["1", "2"]},
+        ]),
+    );
+    assert!(!output.status.success());
+    assert!(
+        report[0]["diagnostic"]
+            .as_str()
+            .unwrap()
+            .contains("type.definition-result")
+    );
+    assert!(
+        report[0]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|candidate| candidate["status"] == "unchecked")
+    );
+
+    let (output, report) = review_holes(
+        &tree,
+        source,
+        serde_json::json!([
+            {"file":"entry.ash", "label":"body", "candidates":["1", "2"], "selected":"missing"},
+        ]),
+    );
+    assert!(!output.status.success());
+    let candidates = report[0]["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 3);
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate["expression"] == "1" && candidate["status"] == "unchecked")
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate["expression"] == "missing"
+                && candidate["status"] == "rejected")
+    );
+}
+
+#[test]
+fn unchanged_synthesis_choice_is_rechecked_when_an_import_changes_type() {
+    let tree = TempTree::create();
+    tree.write("value.ash", "pub get : Unit -> Int\nget () = 17\n");
+    tree.write(
+        "choice.ash",
+        "import value as Value\npub choose : Unit -> Int\nchoose () = ?body\n",
+    );
+    let entry = tree.write(
+        "entry.ash",
+        "import choice as Choice\nmain : Unit -> Int\nmain () = Choice.choose(())\n",
+    );
+    let selection = tree.write(
+        "choice.json",
+        r#"{"holes":[{"file":"choice.ash","label":"body","selected":"Value.get(())"}]}"#,
+    );
+    let cache = tree.directory("cache");
+    let run = || {
+        ash([
+            "--cache-dir".into(),
+            cache.as_os_str().into(),
+            "--synthesis-input".into(),
+            selection.as_os_str().into(),
+            entry.as_os_str().into(),
+        ])
+    };
+    let output = run();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"17 : Int\n");
+    tree.write("value.ash", "pub get : Unit -> Bool\nget () = false\n");
+    let output = run();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("type.definition-result"));
+}
+
+#[test]
+fn candidate_local_declarations_cannot_change_authored_scope_coordinates() {
+    let tree = TempTree::create();
+    let entry = tree.write(
+        "entry.ash",
+        "helper : Unit -> Int\nhelper () = ?body\nmain : Unit -> Int\nmain () = scope<S> {\n    helper(())\n}\n",
+    );
+    let local_type = "{\n    newtype Local = Local(Int)\n    42\n}";
+    let local_scope = "scope<Candidate> {\n    42\n}";
+    for selected in ["17", local_type, local_scope] {
+        let input = tree.write("choice.json", &serde_json::json!({"holes":[{
+            "file":"entry.ash", "label":"body", "candidates":[local_type, local_scope, "17"], "selected": selected,
+        }]}).to_string());
+        let output = ash([
+            OsString::from("--review-synthesis"),
+            OsString::from("--no-cache"),
+            OsString::from("--synthesis-input"),
+            input.into_os_string(),
+            entry.as_os_str().to_owned(),
+        ]);
+        assert_eq!(
+            output.status.success(),
+            selected == "17",
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let candidates = report[0]["candidates"].as_array().unwrap();
+        for rejected in [local_type, local_scope] {
+            let candidate = candidates
+                .iter()
+                .find(|row| row["expression"] == rejected)
+                .unwrap();
+            assert_eq!(candidate["status"], "rejected");
+            assert!(
+                candidate["diagnostic"]
+                    .as_str()
+                    .unwrap()
+                    .contains("authored source coordinate")
+            );
+        }
+    }
+}
+
+#[test]
+fn synthesis_review_keeps_combination_failures_and_search_exhaustion() {
+    use std::fmt::Write;
+
+    let tree = TempTree::create();
+    for (count, exhausted) in [(2, false), (6, true)] {
+        let mut source = String::new();
+        let mut holes = Vec::new();
+        for index in 0..count {
+            writeln!(
+                source,
+                "part{index} : Unit -> Int\npart{index} () = ?part{index}"
+            )
+            .unwrap();
+            let candidates = if exhausted && index + 1 == count {
+                vec!["false", "true"]
+            } else if exhausted {
+                vec!["0", "1"]
+            } else if index == 0 {
+                vec!["false"]
+            } else {
+                vec!["29"]
+            };
+            holes.push(serde_json::json!({"file":"entry.ash", "label":format!("part{index}"), "candidates":candidates}));
+        }
+        source.push_str("main : Unit -> Int\nmain () = part0(())\n");
+        let entry = tree.write("entry.ash", &source);
+        let input = tree.write(
+            "input.json",
+            &serde_json::json!({"holes":holes}).to_string(),
+        );
+        let output = ash([
+            OsString::from("--review-synthesis"),
+            OsString::from("--no-cache"),
+            OsString::from("--synthesis-input"),
+            input.into_os_string(),
+            entry.into_os_string(),
+        ]);
+        assert!(!output.status.success());
+        let report: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report.len(), count);
+        assert!(
+            report
+                .iter()
+                .all(|hole| hole["budget_exhausted"] == exhausted)
+        );
+        assert!(report.iter().all(|hole| {
+            hole["diagnostic"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty())
+        }));
+    }
+}
+
 fn human_diagnostic(failure: &ash::driver::FileFailure) -> String {
     let catalogue = ash::message::Catalogue::new(ash::message::Locale::English).unwrap();
     let mut output = Vec::new();

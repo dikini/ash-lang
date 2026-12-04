@@ -246,12 +246,14 @@ primary_expression ::=
   | string_literal
   | boolean
   | unit
+  | named_hole
   | unqualified_term_reference
   | qualified_term_reference
   | parenthesized_expression
   | effect_request
   | effect_handler
   | quotation ;
+named_hole ::= "?" identifier ;
 effect_request ::= "perform" effect_instance "." identifier
   parenthesized_expression ;
 effect_handler ::= "handle"

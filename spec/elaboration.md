@@ -454,6 +454,27 @@ Core checks validate the resulting captures, support, and use permissions
 before publication. Interface-backed requests and installations produce
 ordinary Core functions, calls, and evidence.
 
+### Checked source-hole lowering
+
+At a hole, the checker supplies the candidate provider with the expected
+computation type, visible typed bindings, active lexical evidence and
+enclosing checking obligations. Lowering checks a selected candidate in that
+context before publishing the filled definition.
+
+Lowering obtains bounded candidate expressions from the source compilation
+driver. Each candidate is resolved in the hole's source context. The
+enclosing definition checks with the candidate substituted before its typed
+Core is retained. The source keeps its hole. The selected candidate supplies
+ordinary Core nodes whose causal source origin identifies the hole. The
+module crosses its ordinary independent validation boundary before
+publication, linking or execution.
+
+An explicit choice must check in the current context. Otherwise the compiler
+uses the first checking candidate in provider order. A checked choice and
+the corresponding emitted Core are available for review. A source build
+with disabled synthesis reports its unresolved hole even after an enabled
+build has retained verified Core for that source.
+
 ## Interface-evidence lowering
 
 The checked requirements of a global signature or implementation flatten in

@@ -611,6 +611,11 @@ fn admitted_type_depth_survives_synthesized_tuple_and_function_wrappers() {
                     .expect("tuple/function lowering must fit");
                 assert_eq!(observation.value_display(), "0");
 
+                let synthesized = operational.replace("main () = 0", "main () = ?body");
+                let observation = run_module("synthesis-type-boundary.ash", &synthesized)
+                    .expect("source-hole lowering must fit");
+                assert_eq!(observation.value_display(), "0");
+
                 let declaration = format!(
                     "type Boxed =\nMake({deep_type}, Int)\n\nmain : Unit -> Int\nmain () = 0\n"
                 );

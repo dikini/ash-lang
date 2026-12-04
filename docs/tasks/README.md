@@ -9,6 +9,9 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Pending deliveries
 
+- [TASK-0090: Checked Synthesis at Source Holes](TASK-0090-checked-synthesis-at-source-holes.md)
+  covers the first production source-to-Core delivery from
+  [CP-0043](../proposals/CP-0043-checked-synthesis-at-source-holes.md).
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
   plans a separate source proposal over the accepted ordinary foundation.
 - [TASK-0069: Effects and Resources Foundation Proofs](TASK-0069-effects-foundation-proof-correspondence.md)
