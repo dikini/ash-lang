@@ -9,8 +9,6 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Pending deliveries
 
-- [TASK-0091: Algebraic index checking](TASK-0091-algebraic-index-checking.md)
-  tracks the implementation and verification authorized by CP-0044.
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
   plans a separate source proposal over the accepted ordinary foundation.
 - [TASK-0069: Effects and Resources Foundation Proofs](TASK-0069-effects-foundation-proof-correspondence.md)
@@ -37,6 +35,14 @@ uses that boundary in the proposed workspace and installed standard-library
 workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
+
+[TASK-0091 (history)](https://github.com/dikini/ash-lang/blob/2b6a97dcd738a33485a4ab0ba34af392c06072d1/docs/tasks/TASK-0091-algebraic-index-checking.md)
+delivered [algebraic index checking](../../spec/static-semantics.md#algebraic-indices)
+under [CP-0044 (history)](https://github.com/dikini/ash-lang/blob/2b6a97dcd738a33485a4ab0ba34af392c06072d1/docs/proposals/CP-0044-algebraic-index-checking.md)
+in [2b6a97dc](https://github.com/dikini/ash-lang/commit/2b6a97dcd738a33485a4ab0ba34af392c06072d1).
+The matching candidate [e17c723e](https://github.com/dikini/ash-lang/commit/e17c723e1fb7aa656c983fb120d135aa2ef7b9e7)
+passed all seven stages of `cargo xtask verify` with 3,784 passing tests,
+zero failures, and 81 ignored.
 
 TASK-0090 delivered checked source-hole synthesis in `959d777a`. Independent
 review covered contextual tuple fields and the candidate-trial boundary. The

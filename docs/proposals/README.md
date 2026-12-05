@@ -17,12 +17,6 @@ integration; it does not make the change current.
 
 Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
-## Accepted for implementation
-
-- [CP-0044: Algebraic index checking](CP-0044-algebraic-index-checking.md)
-  covers ordered traces, dimensions, and bounded index inference for
-  ordinary types and source-hole review.
-
 ## Proposed changes
 
 - [CP-0032: Effects and Resources through Typed Interfaces](CP-0032-row-indexed-handler-contexts.md)
@@ -35,6 +29,12 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 ## Retained changes
 
 The [specification](../../spec/README.md) records current Ash.
+
+[Algebraic indices](../../spec/static-semantics.md#algebraic-indices)
+were implemented under [CP-0044 (history)](https://github.com/dikini/ash-lang/blob/2b6a97dcd738a33485a4ab0ba34af392c06072d1/docs/proposals/CP-0044-algebraic-index-checking.md)
+in [2b6a97dc](https://github.com/dikini/ash-lang/commit/2b6a97dcd738a33485a4ab0ba34af392c06072d1). See
+[TASK-0091's retained evidence](../tasks/README.md#retained-delivery-evidence).
+
 [Named source holes](../../spec/static-semantics.md#named-source-holes)
 were implemented under CP-0043 in `959d777a`. See
 [TASK-0090's retained evidence](../tasks/README.md#retained-delivery-evidence).

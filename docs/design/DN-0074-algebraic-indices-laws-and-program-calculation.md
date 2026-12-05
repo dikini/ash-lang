@@ -5,7 +5,7 @@
 - Related: [DN-0059](DN-0059-compositional-contracts-and-evidence.md),
   [DN-0073](DN-0073-refinement-types-and-local-entailment.md),
   [DN-0075](DN-0075-resource-guarantees-from-use-cases.md),
-  [CP-0044](../proposals/CP-0044-algebraic-index-checking.md)
+  [CP-0044 (history)](https://github.com/dikini/ash-lang/blob/2b6a97dcd738a33485a4ab0ba34af392c06072d1/docs/proposals/CP-0044-algebraic-index-checking.md)
 
 Ash admits [named source holes][source-holes], automatic filling during Core
 lowering, and [candidate review][source-review]. CP-0043 delivered that path
@@ -199,8 +199,9 @@ in a dependency, and observes the selected Core through an importing program.
 Reuse that path for the later deliveries, including review of the emitted body
 and replay of an alternative that changes the compiled result.
 
-[CP-0044](../proposals/CP-0044-algebraic-index-checking.md) defines the
-accepted implementation scope for dimensions and traces in hole checking.
+CP-0044 delivered [algebraic index checking][algebraic-indices], including
+dimensions and traces in hole checking. The [retained delivery
+evidence](../tasks/README.md#retained-delivery-evidence) records verification.
 Later deliveries bring named laws and their evidence across an opaque module
 boundary, then use that evidence in candidate search and checked rewrites.
 The checks below guide those deliveries and comparisons of specific approaches.
@@ -246,6 +247,7 @@ they enter a delivery.
   rejected obligations to choose or revise a candidate without reconstructing
   the search?
 
+[algebraic-indices]: ../../spec/static-semantics.md#algebraic-indices
 [kinds]: ../../spec/static-semantics.md#kinds-monotypes-and-schemes
 [interfaces]: ../../spec/static-semantics.md#interfaces-and-constrained-schemes
 [rows]: ../../spec/static-semantics.md#computation-types-and-effect-rows
