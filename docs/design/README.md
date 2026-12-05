@@ -85,6 +85,21 @@ and exclusions remain at their linked owners.
 
 ## Current notes
 
+### Late Stage-0 readiness
+
+- [DN-0080: Late Stage-0 readiness](DN-0080-late-stage-0-readiness.md)
+  records the plan audit, the complete delivery target, and the connected
+  acceptance cases.
+- [DN-0081: Stage-0 laws and contracts](DN-0081-stage-0-laws-and-contracts.md)
+  explores a total specification fragment, bounded discharge, and assumption
+  provenance across modules.
+- [DN-0082: Source-hole snapshots and candidate checking](DN-0082-source-hole-snapshots-and-candidate-checking.md)
+  extends current hole review with revision-bound inspection and trial results.
+- [DN-0083: A stdio compiler harness](DN-0083-stdio-compiler-harness.md)
+  proposes four compiler tools for use from existing clients.
+- [DN-0084: Stage-0 qualification](DN-0084-stage-0-bootstrap-qualification.md)
+  proposes acceptance evidence for the Rust compiler and its tools.
+
 ### Foundations
 
 - [DN-0001: Ash Reboot Foundations](DN-0001-reboot-foundations.md)
