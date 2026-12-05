@@ -100,6 +100,15 @@ and exclusions remain at their linked owners.
 - [DN-0084: Stage-0 qualification](DN-0084-stage-0-bootstrap-qualification.md)
   proposes acceptance evidence for the Rust compiler and its tools.
 
+### Standard library
+
+- [DN-0085: Standard library abstractions](DN-0085-standard-library-abstractions.md)
+  records which algebraic and functional interfaces Stage-1 can use in
+  current Ash and where grammar, evidence, and laws limit their design.
+- [DN-0086: Methodless interfaces](DN-0086-methodless-interfaces.md)
+  explores marker evidence, law-only interfaces, and the binding between a
+  law and the operation it describes.
+
 ### Foundations
 
 - [DN-0001: Ash Reboot Foundations](DN-0001-reboot-foundations.md)
