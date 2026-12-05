@@ -226,6 +226,7 @@ impl ResolvedRegistry {
                             | Type::Int
                             | Type::Bool
                             | Type::Unit
+                            | Type::Index(_)
                             | Type::Variable(_)
                             | Type::Nominal(_),
                             ResolvedTypeProvenanceNode::Fact(_),
@@ -771,7 +772,8 @@ impl ResolvedRegistry {
                     completed.push(ValueUsage::Unrestricted);
                 }
                 Task::Visit(
-                    Type::Bytes
+                    Type::Index(_)
+                    | Type::Bytes
                     | Type::String
                     | Type::Int
                     | Type::Bool
@@ -973,7 +975,8 @@ impl ResolvedRegistry {
                     tasks.extend(projected.into_iter().rev().map(Task::Visit));
                 }
                 Task::Visit(
-                    Type::Bytes
+                    Type::Index(_)
+                    | Type::Bytes
                     | Type::String
                     | Type::Int
                     | Type::Bool
@@ -1185,7 +1188,12 @@ impl ResolvedRegistry {
                     Type::Forall(_, _) | Type::Inference(_) => {
                         return Err(Failure::Unsupported);
                     }
-                    Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit => {}
+                    Type::Index(_)
+                    | Type::Bytes
+                    | Type::String
+                    | Type::Int
+                    | Type::Bool
+                    | Type::Unit => {}
                 },
             }
         }
@@ -1421,7 +1429,12 @@ impl ResolvedRegistry {
                 Type::Forall(_, _) | Type::Inference(_) => {
                     return Err(Failure::Unsupported);
                 }
-                Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit => {}
+                Type::Index(_)
+                | Type::Bytes
+                | Type::String
+                | Type::Int
+                | Type::Bool
+                | Type::Unit => {}
             }
         }
         for hidden in hidden_names {

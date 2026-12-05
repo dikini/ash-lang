@@ -337,6 +337,7 @@ mod tests {
                 capture: crate::core::capture::CaptureValueSummary::default(),
                 binder: BinderId::resolved(module, 0),
                 scheme: ConstrainedScheme {
+                    index_free_parameters: Box::new([]),
                     type_parameters: Box::new([(actual, Kind::Scope)]),
                     requirements: Box::new([]),
                     value_type: Type::Unit,

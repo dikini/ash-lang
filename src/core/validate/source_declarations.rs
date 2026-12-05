@@ -45,6 +45,11 @@ enum NominalRole {
         usage: crate::types::ValueUsage,
         contract: usize,
     },
+    IndexGenerator {
+        name: Span,
+        kind: crate::types::IndexGeneratorKind,
+        public: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1089,6 +1094,38 @@ impl DeclarationCoordinates {
             };
             match node.kind {
                 NodeKind::ImportDeclaration => result.foreign_import(node, tokens, work)?,
+                NodeKind::IndexDeclaration => {
+                    use crate::types::IndexGeneratorKind;
+                    let mut public = false;
+                    let mut kind = None;
+                    for child in &node.children {
+                        charge(work, 1)?;
+                        if let ConcreteElement::Token(index) = child {
+                            match &tokens[*index].kind {
+                                TokenKind::Pub => public = true,
+                                TokenKind::Identifier(word) if word == "event" => {
+                                    kind = Some(IndexGeneratorKind::Event);
+                                }
+                                TokenKind::Identifier(word) if word == "unit" => {
+                                    kind = Some(IndexGeneratorKind::Unit);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    push(
+                        &mut result.nominals,
+                        NominalCoordinate {
+                            origin: span(node, tokens, work)?,
+                            role: NominalRole::IndexGenerator {
+                                name: name(node, tokens, work)?,
+                                kind: kind.ok_or_else(registry)?,
+                                public,
+                            },
+                        },
+                        work,
+                    )?;
+                }
                 NodeKind::ForeignAbstractDeclaration => {
                     let contract = result.foreign_abstracts.len();
                     let coordinate = foreign_abstract_coordinate(node, tokens, work)?;
@@ -1958,6 +1995,15 @@ fn authenticate_module(
             return Err(registry_error());
         }
         match coordinate.role {
+            NominalRole::IndexGenerator { name, kind, public } => {
+                if nominal.declaration_kind
+                    != (ResolvedNominalDeclarationKind::IndexGenerator { kind, public })
+                    || nominal.usage != crate::types::ValueUsage::Unrestricted
+                    || !same_name(source, name, &nominal.spelling, work)?
+                {
+                    return Err(registry_error());
+                }
+            }
             NominalRole::Data {
                 newtype,
                 constructors,
@@ -2202,6 +2248,7 @@ fn authenticate_usage_with_scope(
                     nominal.declaration_kind,
                     ResolvedNominalDeclarationKind::ForeignAbstract
                         | ResolvedNominalDeclarationKind::Scope
+                        | ResolvedNominalDeclarationKind::IndexGenerator { .. }
                 )
         });
     for source in sources.values() {
@@ -2218,6 +2265,8 @@ fn authenticate_usage_with_scope(
             (matches!(&pair[0].kind, TokenKind::Identifier(name) if name == "linear" || name == "affine" || name == "foreign")
                 && matches!(pair[1].kind, TokenKind::Type | TokenKind::Newtype))
                 || (matches!(&pair[0].kind, TokenKind::Identifier(name) if name == "scope") && pair[1].kind == TokenKind::Less)
+                || (matches!(&pair[0].kind, TokenKind::Identifier(name) if name == "index")
+                    && matches!(&pair[1].kind, TokenKind::Identifier(word) if matches!(word.as_str(), "event" | "unit")))
         });
     }
     if !required {
@@ -2737,6 +2786,7 @@ mod tests {
             binder: callable.name.id,
             spelling: callable.name.spelling.clone(),
             scheme: ConstrainedScheme {
+                index_free_parameters: Box::new([]),
                 type_parameters: callable
                     .type_parameters
                     .iter()

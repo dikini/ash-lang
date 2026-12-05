@@ -173,6 +173,7 @@ enum DelimiterContext {
     File,
     Paren,
     Brace,
+    Bracket,
     TemplateRepeat { emits_line_end: bool },
     // The derive template uses ordinary parenthesis line-end rules.
     GeneratorRepeat,
@@ -182,7 +183,7 @@ impl DelimiterContext {
     const fn emits_line_end(self) -> bool {
         match self {
             Self::File | Self::Brace => true,
-            Self::Paren | Self::GeneratorRepeat => false,
+            Self::Paren | Self::Bracket | Self::GeneratorRepeat => false,
             Self::TemplateRepeat { emits_line_end } => emits_line_end,
         }
     }
@@ -427,10 +428,16 @@ pub(crate) fn lex_with_budget(
             b')' => single(&mut offset, TokenKind::RightParen),
             b'{' => single(&mut offset, TokenKind::LeftBrace),
             b'}' => single(&mut offset, TokenKind::RightBrace),
+            b'[' => single(&mut offset, TokenKind::LeftBracket),
+            b']' => single(&mut offset, TokenKind::RightBracket),
             b'@' => single(&mut offset, TokenKind::At),
             b'$' => single(&mut offset, TokenKind::Dollar),
             b'.' => single(&mut offset, TokenKind::Dot),
             b':' => single(&mut offset, TokenKind::Colon),
+            b'+' if bytes.get(offset + 1) == Some(&b'+') => {
+                offset += 2;
+                TokenKind::PlusPlus
+            }
             b'+' => single(&mut offset, TokenKind::Plus),
             b'*' => single(&mut offset, TokenKind::Star),
             b'/' => single(&mut offset, TokenKind::Slash),
@@ -785,6 +792,7 @@ fn update_delimiter_contexts(
         }
         TokenKind::LeftParen => contexts.push(DelimiterContext::Paren),
         TokenKind::LeftBrace => contexts.push(DelimiterContext::Brace),
+        TokenKind::LeftBracket => contexts.push(DelimiterContext::Bracket),
         TokenKind::RightParen
             if matches!(
                 contexts.last(),
@@ -798,6 +806,9 @@ fn update_delimiter_contexts(
             let _ = contexts.pop();
         }
         TokenKind::RightBrace if contexts.last() == Some(&DelimiterContext::Brace) => {
+            let _ = contexts.pop();
+        }
+        TokenKind::RightBracket if contexts.last() == Some(&DelimiterContext::Bracket) => {
             let _ = contexts.pop();
         }
         _ => {}

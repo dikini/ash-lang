@@ -107,6 +107,11 @@ pub(super) fn encode_summary_section(
         enc.write_binder_id(def.binder)?;
         enc.write_canonical_module(&def.defining_module)?;
         enc.write_type(&def.core_type)?;
+        enc.write_index_free_positions(&def.index_free_parameters)?;
+        enc.body.write_bool(def.source_scheme.is_some());
+        if let Some(scheme) = &def.source_scheme {
+            enc.write_constrained_scheme(scheme)?;
+        }
         enc.body.write_bool(def.runtime_safe);
         match def.direct_intrinsic {
             None => enc.body.write_u8(0),
@@ -424,6 +429,20 @@ pub(super) fn decode_summary_section(
         let binder = dec.read_binder_id()?;
         let defining_module = dec.read_canonical_module()?;
         let core_type = dec.read_type(work)?;
+        let index_free_parameters = dec.read_index_free_positions(usize::MAX, work)?;
+        let source_scheme = if dec.reader.read_bool()? {
+            work.charge(1)
+                .map_err(|()| ContainerError::ResourceExhausted)?;
+            let scheme = dec.read_constrained_scheme(work)?;
+            if scheme.type_parameters.is_empty()
+                || scheme.index_free_parameters() != index_free_parameters.as_ref()
+            {
+                return Err(ContainerError::InvalidRecord);
+            }
+            Some(std::sync::Arc::new(scheme))
+        } else {
+            None
+        };
         let runtime_safe = dec.reader.read_bool()?;
         let direct_intrinsic = match dec.reader.read_u8()? {
             0 => None,
@@ -434,6 +453,8 @@ pub(super) fn decode_summary_section(
             binder,
             defining_module,
             core_type,
+            index_free_parameters,
+            source_scheme,
             runtime_safe,
             direct_intrinsic,
         });
@@ -780,6 +801,9 @@ pub(super) fn decode_summary_section(
         },
         recorded_semantic_hash,
     );
+    if let Some(exports) = &export_summary {
+        validate_algebraic_exports(&summary, exports, work)?;
+    }
 
     Ok(DecodedSummarySection {
         summary: Arc::new(summary),
@@ -789,6 +813,71 @@ pub(super) fn decode_summary_section(
         selected_syntax_hashes,
         encoded_bytes: bytes.len(),
     })
+}
+
+fn validate_algebraic_exports(
+    summary: &VerifiedModuleSummary,
+    exports: &ExportSummary,
+    work: &mut TypeWorkBudget,
+) -> Result<(), ContainerError> {
+    let resource = || ContainerError::ResourceExhausted;
+    let mut restrictions = HashMap::new();
+    let local_definitions = summary
+        .definitions()
+        .iter()
+        .filter(|definition| definition.is_public && !definition.is_implementation_method)
+        .map(|definition| (definition.binder, definition.scheme.index_free_parameters()));
+    let reexports = summary
+        .reexported_definitions()
+        .iter()
+        .map(|definition| (definition.binder, definition.index_free_parameters.as_ref()));
+    for (binder, positions) in local_definitions.chain(reexports) {
+        work.charge(1).map_err(|()| resource())?;
+        if !positions.is_empty() {
+            restrictions.try_reserve(1).map_err(|_| resource())?;
+            restrictions.insert(binder, (positions, false));
+        }
+    }
+    for (_, exported) in exports.terms() {
+        let positions = exported.scheme.index_free_parameters();
+        work.charge(1 + positions.len()).map_err(|()| resource())?;
+        if let Some((verified, seen)) = restrictions.get_mut(&exported.binder) {
+            if *verified != positions {
+                return Err(ContainerError::InvalidRecord);
+            }
+            *seen = true;
+        } else if !positions.is_empty() {
+            return Err(ContainerError::InvalidRecord);
+        }
+    }
+    if restrictions.values().any(|(_, seen)| !seen) {
+        return Err(ContainerError::InvalidRecord);
+    }
+
+    use crate::resolved::ResolvedNominalDeclarationKind::IndexGenerator;
+    let mut generators = HashMap::new();
+    for nominal in summary.nominals() {
+        work.charge(1).map_err(|()| resource())?;
+        if nominal.is_public && matches!(nominal.declaration_kind, IndexGenerator { .. }) {
+            generators.try_reserve(1).map_err(|_| resource())?;
+            generators.insert(nominal.id, (nominal.declaration_kind, false));
+        }
+    }
+    for (_, exported) in exports.nominals() {
+        work.charge(1).map_err(|()| resource())?;
+        if let Some((verified, seen)) = generators.get_mut(&exported.id) {
+            if *verified != exported.declaration_kind {
+                return Err(ContainerError::InvalidRecord);
+            }
+            *seen = true;
+        } else if matches!(exported.declaration_kind, IndexGenerator { .. }) {
+            return Err(ContainerError::InvalidRecord);
+        }
+    }
+    if generators.values().any(|(_, seen)| !seen) {
+        return Err(ContainerError::InvalidRecord);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -2419,6 +2508,7 @@ fn clone_checked_impl_fact(
             method: m.method,
             binder: m.binder,
             scheme: crate::interface::ConstrainedScheme {
+                index_free_parameters: Box::new([]),
                 type_parameters: crate::types::clone_kinded_type_parameters_with_budget(
                     &m.scheme.type_parameters,
                     work,

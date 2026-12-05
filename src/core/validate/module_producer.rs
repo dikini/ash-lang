@@ -59,6 +59,7 @@ pub(super) struct ExternalVerifiedBinding {
 pub(super) struct ModuleValidationContext<'a> {
     pub(super) module: ModuleId,
     pub(super) external_definitions: HashMap<BinderId, ExternalVerifiedBinding>,
+    pub(super) external_index_restrictions: HashMap<BinderId, Box<[u32]>>,
     pub(super) external_type_variable_kinds: HashMap<TypeVariableId, crate::types::Kind>,
     pub(super) external_source_bounds: HashMap<SourceId, u32>,
     pub(super) external_nominals: HashMap<NominalTypeId, &'a VerifiedNominalFact>,
@@ -426,14 +427,30 @@ where
     let mut external_def_records: HashMap<BinderId, ExternalVerifiedDefinition> = HashMap::new();
     for &summary in imported_summaries {
         work.charge(1).map_err(|()| resource())?;
-        for ext in summary.exported_external_definitions() {
-            work.charge(1).map_err(|()| resource())?;
+        for ext in summary
+            .exported_external_definitions_with_budget(work)
+            .map_err(|()| resource())?
+        {
             let Some(owner_mod) = ext.binder.module() else {
                 return Err(invalid());
             };
             let remapped = remap_external_type(owner_mod, &ext.core_type, work)?;
             if let Some(prev) = external_definitions.get(&ext.binder) {
-                if prev.core_type != remapped || prev.runtime_safe != ext.runtime_safe {
+                if prev.core_type != remapped
+                    || prev.runtime_safe != ext.runtime_safe
+                    || external_def_records[&ext.binder].index_free_parameters
+                        != ext.index_free_parameters
+                    || match (
+                        external_def_records[&ext.binder].source_scheme.as_deref(),
+                        ext.source_scheme.as_deref(),
+                    ) {
+                        (Some(left), Some(right)) => !left
+                            .same_index_premise_with_budget(right, work)
+                            .map_err(|()| resource())?,
+                        (None, None) => false,
+                        _ => true,
+                    }
+                {
                     return Err(invalid());
                 }
             } else {
@@ -455,7 +472,8 @@ where
         }
     }
     for ext in options.extra_external_definitions {
-        work.charge(1).map_err(|()| resource())?;
+        work.charge(1 + ext.index_free_parameters.len())
+            .map_err(|()| resource())?;
         let remapped = if let Some(owner_mod) = ext.binder.module() {
             remap_external_type(owner_mod, &ext.core_type, work)?
         } else {
@@ -464,6 +482,8 @@ where
         if let Some(prev) = external_definitions.get(&ext.binder) {
             if prev.core_type != remapped
                 || prev.runtime_safe != ext.runtime_safe
+                || external_def_records[&ext.binder].index_free_parameters
+                    != ext.index_free_parameters
                 || imported_direct_intrinsics.get(&ext.binder).copied() != ext.direct_intrinsic
             {
                 return Err(invalid());
@@ -495,7 +515,10 @@ where
                 runtime_safe: ext.runtime_safe,
             },
         );
-        external_def_records.insert(ext.binder, ext.clone());
+        external_def_records.insert(
+            ext.binder,
+            ext.clone_with_budget(work).map_err(|()| resource())?,
+        );
     }
 
     let imported_local_aliases: HashSet<TypeVariableId> = prepared
@@ -544,9 +567,47 @@ where
     };
 
     // 5. Run independent module-local Core validation.
+    let mut external_index_restrictions = HashMap::new();
+    for (binder, definition) in &external_def_records {
+        let positions = &definition.index_free_parameters;
+        if !positions.is_empty() {
+            work.charge(positions.len()).map_err(|()| resource())?;
+            external_index_restrictions
+                .try_reserve(1)
+                .map_err(|_| resource())?;
+            external_index_restrictions.insert(*binder, positions.clone());
+        }
+    }
+    if let Some(fragment) = checked.typed_fragment() {
+        fragment
+            .verify_index_restrictions(
+                checked.schemes(),
+                checked.definitions(),
+                checked.implementations(),
+                |binder| {
+                    external_def_records
+                        .get(&binder)
+                        .and_then(|def| def.source_scheme.as_deref())
+                },
+                work,
+            )
+            .map_err(|error| {
+                if matches!(
+                    error,
+                    crate::elaborate::TypeError::Internal(
+                        crate::elaborate::ElaborationFailure::TypeResourceExhausted
+                    )
+                ) {
+                    resource()
+                } else {
+                    invalid()
+                }
+            })?;
+    }
     let module_context = ModuleValidationContext {
         module: checked.module(),
         external_definitions,
+        external_index_restrictions,
         external_type_variable_kinds,
         external_source_bounds: external_source_bounds.clone(),
         external_nominals,
@@ -706,6 +767,7 @@ where
         &imported_direct_intrinsics,
         &external_def_records,
         &external_source_bounds,
+        &module_context.external_interfaces,
         &method_evidence,
         work,
     )?;
@@ -1038,6 +1100,7 @@ pub(crate) fn validate_independent_effect_fragment(
     let mut context = ModuleValidationContext {
         module,
         external_definitions: HashMap::new(),
+        external_index_restrictions: HashMap::new(),
         external_type_variable_kinds: HashMap::new(),
         external_source_bounds: HashMap::from([(source, provenance.source_byte_len)]),
         external_nominals: HashMap::new(),
@@ -1112,6 +1175,17 @@ pub(crate) fn validate_independent_effect_fragment(
             }
             let core_type =
                 clone_type_with_budget(&definition.core_type, work).map_err(|()| resource())?;
+            let positions = definition.scheme.index_free_parameters();
+            if !positions.is_empty() {
+                work.charge(positions.len()).map_err(|()| resource())?;
+                context
+                    .external_index_restrictions
+                    .try_reserve(1)
+                    .map_err(|_| resource())?;
+                context
+                    .external_index_restrictions
+                    .insert(definition.binder, positions.into());
+            }
             if context
                 .external_definitions
                 .insert(
@@ -1578,6 +1652,7 @@ fn build_verified_module_summary(
     imported_direct_intrinsics: &HashMap<BinderId, DirectIntrinsicOp>,
     external_def_records: &HashMap<BinderId, ExternalVerifiedDefinition>,
     external_source_bounds: &HashMap<SourceId, u32>,
+    external_interfaces: &HashMap<InterfaceId, &VerifiedInterfaceFact>,
     method_evidence: &crate::core::dialect::MethodEvidenceCatalog,
     work: &mut TypeWorkBudget,
 ) -> Result<VerifiedModuleSummary, ValidationError> {
@@ -1615,7 +1690,10 @@ fn build_verified_module_summary(
         }
         let value_type =
             clone_type_with_budget(&scheme.value_type, work).map_err(|()| resource())?;
+        work.charge(scheme.index_free_parameters().len())
+            .map_err(|()| resource())?;
         Ok(ConstrainedScheme {
+            index_free_parameters: scheme.index_free_parameters.clone(),
             type_parameters,
             requirements: requirements.into_boxed_slice(),
             value_type,
@@ -1682,7 +1760,7 @@ fn build_verified_module_summary(
             reexported_definitions
                 .try_reserve(1)
                 .map_err(|_| resource())?;
-            reexported_definitions.push(ext.clone());
+            reexported_definitions.push(ext.clone_with_budget(work).map_err(|()| resource())?);
         }
     }
     for auth_impl in exports.implementations() {
@@ -1697,7 +1775,8 @@ fn build_verified_module_summary(
                     reexported_definitions
                         .try_reserve(1)
                         .map_err(|_| resource())?;
-                    reexported_definitions.push(ext.clone());
+                    reexported_definitions
+                        .push(ext.clone_with_budget(work).map_err(|()| resource())?);
                 }
             }
         }
@@ -1964,6 +2043,60 @@ fn build_verified_module_summary(
     for fact in exports.hidden_interfaces() {
         if iface_seen.insert(fact.id) {
             interfaces.push(convert_iface(fact, false, work)?);
+        }
+    }
+    // A re-export keeps the defining module's lowered scheme, including the
+    // method catalogue used to verify a restricted scheme. These interface
+    // facts authorize Core checks without adding source lookup routes.
+    let restricted_reexport_owners: HashSet<_> = reexported_definitions
+        .iter()
+        .filter(|definition| !definition.index_free_parameters.is_empty())
+        .filter_map(|definition| definition.binder.module())
+        .collect();
+    if !restricted_reexport_owners.is_empty() {
+        for method in method_evidence.methods() {
+            work.charge(1).map_err(|()| resource())?;
+            let id = method.id.interface();
+            if !restricted_reexport_owners.contains(&id.module()) || !iface_seen.insert(id) {
+                continue;
+            }
+            let fact = external_interfaces.get(&id).ok_or_else(invalid)?;
+            let parameters = clone_kinded_type_parameters_with_budget(&fact.parameters, work)
+                .map_err(|()| resource())?;
+            work.charge(
+                fact.methods
+                    .len()
+                    .saturating_add(fact.determination_positions.len()),
+            )
+            .map_err(|()| resource())?;
+            let mut methods = Vec::new();
+            methods
+                .try_reserve_exact(fact.methods.len())
+                .map_err(|_| resource())?;
+            for method in &fact.methods {
+                work.charge(method.spelling.len())
+                    .map_err(|()| resource())?;
+                methods.push(VerifiedInterfaceMethodFact {
+                    id: method.id,
+                    spelling: method.spelling.clone(),
+                    type_parameters: clone_kinded_type_parameters_with_budget(
+                        &method.type_parameters,
+                        work,
+                    )
+                    .map_err(|()| resource())?
+                    .into_boxed_slice(),
+                    value_type: clone_type_with_budget(&method.value_type, work)
+                        .map_err(|()| resource())?,
+                });
+            }
+            interfaces.try_reserve(1).map_err(|_| resource())?;
+            interfaces.push(VerifiedInterfaceFact {
+                id,
+                parameters: parameters.into_boxed_slice(),
+                determination_positions: fact.determination_positions.clone(),
+                methods: methods.into_boxed_slice(),
+                is_public: false,
+            });
         }
     }
 

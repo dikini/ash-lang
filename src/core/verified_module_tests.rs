@@ -17,7 +17,8 @@ use crate::{
     },
     driver::{
         CheckedModuleSnapshot, RunConfiguration, check_path_modules_for_test,
-        check_path_pure_modules_for_test, compile_path, compile_path_verified_modular, execute,
+        check_path_modules_with_synthesis_for_test, check_path_pure_modules_for_test, compile_path,
+        compile_path_verified_modular, execute, synthesis::SynthesisSession,
         verify_path_modules_for_test,
     },
     eval::{evaluate, evaluate_effect},
@@ -93,6 +94,256 @@ fn verify_snapshot_effect(
 
 fn summary_refs(modules: &[VerifiedEffectModule]) -> Vec<&VerifiedModuleSummary> {
     modules.iter().map(|m| m.summary().as_ref()).collect()
+}
+
+#[test]
+fn private_index_key_survives_verification_and_missing_restriction_fails() {
+    let dir = temp_test_dir("private-index-key");
+    let path = write_module_file(
+        &dir,
+        "entry.ash",
+        &format!(
+            "{}\nmain : Unit -> Int\nmain () = forward ()\n",
+            include_str!("../../tests/fixtures/polymorphism/private-index-key.ash")
+        ),
+    );
+    let config = config_for(path);
+    let (mut snapshots, entry) = check_path_modules_for_test(config).unwrap();
+    let mut verified = HashMap::new();
+    for snapshot in &mut snapshots {
+        let lookup = verified.iter().map(|(&id, module)| (id, module)).collect();
+        let accepted =
+            verify_snapshot_effect(snapshot, &lookup, ProducerValidationOptions::default())
+                .unwrap();
+        if snapshot.module == entry {
+            let forward = accepted
+                .summary()
+                .definition_by_spelling("forward")
+                .unwrap();
+            assert_eq!(forward.scheme.index_free_parameters(), &[0]);
+            let checked =
+                Arc::get_mut(&mut snapshot.checked).expect("fixture holds the checked module");
+            let forward = checked
+                .schemes_mut_for_test()
+                .iter_mut()
+                .find(|scheme| scheme.spelling == "forward")
+                .unwrap();
+            forward.scheme.index_free_parameters = Box::new([]);
+            let error =
+                verify_snapshot_effect(snapshot, &lookup, ProducerValidationOptions::default())
+                    .expect_err("the producer must reject the missing restriction");
+            assert_eq!(error.reason(), ValidationReason::Registry);
+            break;
+        }
+        verified.insert(snapshot.module, accepted);
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn module_producer_authenticates_the_inferred_actual_at_an_erased_call() {
+    let dir = temp_test_dir("private-index-inferred-call");
+    let path = write_module_file(
+        &dir,
+        "entry.ash",
+        &format!(
+            "no prelude\n{}\nmain : Unit -> Int\nmain () = forward ()\n",
+            include_str!("../../tests/fixtures/polymorphism/private-index-key.ash")
+        ),
+    );
+    for replacement in [None, Some(Type::Unit)] {
+        let (mut snapshots, entry) = check_path_modules_for_test(config_for(path.clone())).unwrap();
+        let snapshot = snapshots
+            .iter_mut()
+            .find(|snapshot| snapshot.module == entry)
+            .unwrap();
+        let checked =
+            Arc::get_mut(&mut snapshot.checked).expect("fixture holds the checked module");
+        let pick = checked
+            .schemes()
+            .iter()
+            .find(|scheme| scheme.spelling == "pick")
+            .unwrap()
+            .binder;
+        let forward = checked
+            .schemes_mut_for_test()
+            .iter_mut()
+            .find(|scheme| scheme.spelling == "forward")
+            .unwrap();
+        let owner = forward.binder;
+        forward.scheme.index_free_parameters = Box::new([]);
+        checked
+            .typed_fragment_mut_for_test()
+            .corrupt_index_use_for_test(owner, Some(pick), replacement);
+        let error = verify_snapshot_effect(
+            snapshot,
+            &HashMap::new(),
+            ProducerValidationOptions::default(),
+        )
+        .expect_err("a forged inferred actual must fail even when the claimed restriction agrees");
+        assert_eq!(error.reason(), ValidationReason::Registry);
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn module_producer_authenticates_a_deferred_handler_key_from_a_filled_hole() {
+    let dir = temp_test_dir("private-index-filled-hole");
+    let path = write_module_file(
+        &dir,
+        "entry.ash",
+        "no prelude
+interface IFailure<H, P, A> {
+    fail : (H, P) -> A
+}
+effect First<E> handler<H, A> uses IFailure<H, H, A>
+effect Second<E> handler<H, A> uses IFailure<H, A, A>
+impl IFailure<Int, Int, Bool> {
+    fail (_, _) = true
+}
+impl IFailure<Int, Bool, Bool> {
+    fail (_, value) = value
+}
+run : ((Int, Int, Bool -> Bool) -> Bool) -> Bool
+run body = body (10, 20, finish)
+finish : Bool -> Bool
+finish value = value
+main : Unit -> Bool
+main () = ?chosen
+",
+    );
+    let input = write_module_file(
+        &dir,
+        "offers.json",
+        r#"{"holes":[{"file":"entry.ash","label":"chosen","candidates":["handle (Second<Unit>, First<Int>) matching (IFailure.fail : Int, IFailure.fail : Bool) using (run) {\n    match true {\n        true => perform First<Int>.fail (10)\n        false => perform Second<Unit>.fail (true)\n    }\n}"]}]}"#,
+    );
+    let synthesis = SynthesisSession::from_input(Some(&input), false, true).unwrap();
+    let (mut snapshots, entry) =
+        check_path_modules_with_synthesis_for_test(config_for(path), true, Some(&synthesis))
+            .unwrap();
+    let snapshot = snapshots
+        .iter_mut()
+        .find(|snapshot| snapshot.module == entry)
+        .unwrap();
+    verify_snapshot_effect(
+        snapshot,
+        &HashMap::new(),
+        ProducerValidationOptions::default(),
+    )
+    .unwrap();
+    let checked = Arc::get_mut(&mut snapshot.checked).expect("fixture holds the checked module");
+    let owner = checked
+        .schemes()
+        .iter()
+        .find(|scheme| scheme.spelling == "main")
+        .unwrap()
+        .binder;
+    checked
+        .typed_fragment_mut_for_test()
+        .corrupt_index_use_for_test(owner, None, None);
+    let error = verify_snapshot_effect(
+        snapshot,
+        &HashMap::new(),
+        ProducerValidationOptions::default(),
+    )
+    .expect_err("an omitted deferred handler key from a filled expression must fail");
+    assert_eq!(error.reason(), ValidationReason::Registry);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_body_only_index_restriction_changes_the_verified_semantic_hash() {
+    let dir = temp_test_dir("private-index-summary-hash");
+    let generic = include_str!("../../tests/fixtures/polymorphism/private-index-key.ash");
+    let constant =
+        generic
+            .replace("Pass<E>", "Pass<Unit>")
+            .replacen("effect Pass<Unit>", "effect Pass<E>", 1);
+    let mut hashes = Vec::new();
+    for (producer, positions) in [(generic, &[0][..]), (&constant, &[][..])] {
+        let path = write_module_file(
+            &dir,
+            "entry.ash",
+            &format!("{producer}\nmain : Unit -> Int\nmain () = forward ()\n",),
+        );
+        let (modules, entry) = verify_path_modules_for_test(config_for(path)).unwrap();
+        let summary = modules
+            .iter()
+            .find(|module| module.summary().module_id() == entry)
+            .unwrap()
+            .summary();
+        assert_eq!(
+            summary
+                .definition_by_spelling("forward")
+                .unwrap()
+                .scheme
+                .index_free_parameters(),
+            positions
+        );
+        hashes.push(summary.semantic_hash());
+    }
+    assert_ne!(hashes[0], hashes[1]);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn copying_an_imported_indexed_type_requires_a_paid_ledger() {
+    let dir = temp_test_dir("indexed-import-copy-budget");
+    let trace = format!("{}Read", "Read, ".repeat(255));
+    let source = format!(
+        "index event Read\ntype Plan<T : Trace> = Plan(Unit)\npub item : Unit -> Plan<[{trace}]>\nitem () = Plan(())\nmain : Unit -> Int\nmain () = 42\n",
+    );
+    let path = write_module_file(&dir, "entry.ash", &source);
+    let (modules, entry) = verify_path_modules_for_test(config_for(path)).unwrap();
+    let summary = modules
+        .iter()
+        .find(|module| module.summary().module_id() == entry)
+        .unwrap()
+        .summary();
+    let mut paid = TypeWorkBudget::unbounded();
+    assert_eq!(
+        summary
+            .exported_external_definitions_with_budget(&mut paid)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(paid.used() >= 256);
+    assert!(
+        summary
+            .exported_external_definitions_with_budget(&mut TypeWorkBudget::with_limit(255))
+            .is_err()
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn warm_index_importer_checks_against_an_opaque_producer() {
+    let dir = temp_test_dir("private-index-warm");
+    write_module_file(
+        &dir,
+        "plan.ash",
+        include_str!("../../tests/fixtures/polymorphism/indexed-plan.ash"),
+    );
+    const ENTRY: &str = "import plan as PlanApi\nmain : Unit -> Int\nmain () = PlanApi.consumeSecret(PlanApi.makeSecret(()))\n";
+    let path = write_module_file(&dir, "entry.ash", ENTRY);
+    let config = config_for(path.clone()).with_cache_dir(dir.join("cache"));
+    let cold = compile_path(config.clone()).unwrap();
+    assert_eq!(execute(&cold).unwrap().value_display(), "23");
+    fs::write(&path, format!("\n{ENTRY}")).unwrap();
+    let mut stats = crate::driver::IncrementalCacheStats::default();
+    let warm = crate::driver::incremental_cache::compile_path_incremental_with_stats(
+        config,
+        crate::driver::ProvenanceRetention::Retain,
+        None,
+        Some(&mut stats),
+        None,
+    )
+    .unwrap();
+    assert_eq!(execute(&warm).unwrap().value_display(), "23");
+    assert_eq!(stats.checked_modules.len(), 1);
+    assert!(stats.cache_hits >= 2, "{stats:?}");
+    let _ = fs::remove_dir_all(dir);
 }
 
 fn assert_modular_matches_whole_and_stage0(label: &str, config: RunConfiguration) {
@@ -1133,6 +1384,8 @@ main () = P.not_an_intrinsic (1, 2)
         .find(|s| s.module == entry_id)
         .expect("entry snapshot");
     let wrong_external_def = ExternalVerifiedDefinition {
+        source_scheme: None,
+        index_free_parameters: Box::new([]),
         binder: BinderId::Resolved {
             module: producer_snapshot.module,
             local: match not_intrinsic_binder {
@@ -1149,6 +1402,8 @@ main () = P.not_an_intrinsic (1, 2)
         direct_intrinsic: None,
     };
     let wrong_row_def = ExternalVerifiedDefinition {
+        source_scheme: None,
+        index_free_parameters: Box::new([]),
         binder: wrong_external_def.binder,
         defining_module: producer_snapshot.canonical_id.clone(),
         core_type: Type::EffectfulFunction(
@@ -1180,6 +1435,8 @@ main () = P.not_an_intrinsic (1, 2)
     assert_eq!(err.reason(), ValidationReason::Registry);
 
     let conflicting_flag_def = ExternalVerifiedDefinition {
+        source_scheme: None,
+        index_free_parameters: Box::new([]),
         binder: wrong_external_def.binder,
         defining_module: producer_snapshot.canonical_id.clone(),
         core_type: Type::Function(

@@ -317,13 +317,13 @@ fn projected_instantiation_rolls_back_debts_and_inference_with_an_existing_prefi
         e
     };
     let mut measured = fresh();
-    let _ = measured.instantiate(&fact, false, span()).unwrap();
+    let _ = measured.instantiate(&fact, false, span(), None).unwrap();
     let exact = measured.type_work.used();
     for limit in 0..exact {
         let mut e = fresh();
         e.type_work = TypeWorkBudget::with_limit(limit);
         assert_eq!(
-            e.instantiate(&fact, false, span()),
+            e.instantiate(&fact, false, span(), None),
             Err(type_resource()),
             "limit {limit}"
         );
@@ -333,7 +333,7 @@ fn projected_instantiation_rolls_back_debts_and_inference_with_an_existing_prefi
         assert_eq!(e.inference_variables.len(), 0);
         assert_eq!(e.generated_type_variables.len(), 0);
         e.type_work = TypeWorkBudget::with_limit(exact);
-        let (ty, arguments, _) = e.instantiate(&fact, false, span()).unwrap();
+        let (ty, arguments, _) = e.instantiate(&fact, false, span(), None).unwrap();
         assert_eq!(e.type_work.used(), exact);
         assert_eq!(e.support_projections.marker(), 2);
         assert_eq!(arguments.len(), 1);

@@ -142,6 +142,9 @@ impl Encoder<'_> {
                             Kind::Type => scalar!(41u32),
                             Kind::Scope => scalar!(44u32),
                             Kind::EffectRow => scalar!(42u32),
+                            Kind::Trace | Kind::Dimension => {
+                                return Err(ImageFailure::Unsupported(Unsupported::Type));
+                            }
                             Kind::Arrow(domain, codomain) => {
                                 scalar!(43u32);
                                 child!(Input::Kind(domain), depth + 1);
@@ -200,6 +203,9 @@ impl Encoder<'_> {
                                             Input::Structural(StructuralInput::Type(shape)),
                                             depth + 1
                                         );
+                                    }
+                                    Type::Index(_) => {
+                                        return Err(ImageFailure::Unsupported(Unsupported::Type));
                                     }
                                     Type::Int => scalar!(0u32),
                                     Type::Bool => scalar!(1u32),

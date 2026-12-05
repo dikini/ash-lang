@@ -206,6 +206,10 @@ and constructors forward without copying.
 A type application evaluates its function, saves caller instantiation, substitutes
 ordinary type and complete row arguments under that caller context, and binds
 them simultaneously in an immutable view of the retained definition context.
+Trace and dimension arguments normalize after substitution. The runtime
+type-work ledger pays before materializing the substituted forms, including
+the expanded trace atoms and dimension exponents. Indexed values use the
+ordinary representation of their nominal data type.
 Direct-callable instantiation does not recreate the record, enter a source
 function body or mutate sibling views. A later call uses that lexical type/term
 context while fresh construction uses managed storage. Recursive lookup retains

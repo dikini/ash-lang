@@ -3002,6 +3002,10 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
         Ok(retained)
     }
 
+    pub(crate) fn checked_fragment_registry(&self) -> &ResolvedRegistry {
+        &self.registry
+    }
+
     pub(crate) fn checked_fragment_node<'a>(
         &'a self,
         id: NodeId,
@@ -5522,6 +5526,14 @@ fn scan_type_admission<'a>(
                     let child_depth = depth.saturating_add(1);
                     exceeded |= child_depth > CORE_PAYLOAD_DEPTH_LIMIT;
                     work.push(TypeAdmissionTask::Visit(shape, child_depth));
+                }
+                Type::Index(index) => {
+                    if charge_structure {
+                        index
+                            .charge(type_work)
+                            .map_err(|()| BuildError::TypeWorkExceeded)?;
+                    }
+                    contains_inference |= index.contains_inference();
                 }
                 Type::Inference(_) => contains_inference = true,
                 Type::Application(function, argument) => {

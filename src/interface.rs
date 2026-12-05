@@ -174,6 +174,7 @@ impl InterfaceConstraintBudget {
                             pending.try_reserve(1).map_err(|_| ())?;
                             pending.push(Task::Type(body));
                         }
+                        Type::Index(index) => index.charge(&mut |n| self.charge(n))?,
                         Type::Bytes
                         | Type::String
                         | Type::Int
@@ -220,7 +221,9 @@ impl InterfaceConstraintBudget {
             match (left, right) {
                 (Kind::Type, Kind::Type)
                 | (Kind::Scope, Kind::Scope)
-                | (Kind::EffectRow, Kind::EffectRow) => {}
+                | (Kind::EffectRow, Kind::EffectRow)
+                | (Kind::Trace, Kind::Trace)
+                | (Kind::Dimension, Kind::Dimension) => {}
                 (
                     Kind::Arrow(left_domain, left_codomain),
                     Kind::Arrow(right_domain, right_codomain),
@@ -349,6 +352,11 @@ impl InterfaceConstraintBudget {
                 (Type::Nominal(left), Type::Nominal(right)) if left == right => {}
                 (Type::Variable(left), Type::Variable(right)) if left == right => {}
                 (Type::Inference(left), Type::Inference(right)) if left == right => {}
+                (Type::Index(left), Type::Index(right)) => {
+                    if !left.compare(right, &mut |n| self.charge(n))?.is_eq() {
+                        return Ok(false);
+                    }
+                }
 
                 (
                     Type::Qualified(left, left_usage, left_support),
@@ -533,6 +541,15 @@ fn type_contains_any_variable(
         budget.charge(1)?;
         match ty {
             Type::Qualified(_, _, _) => return Ok(true),
+            Type::Index(index) => {
+                index.charge(&mut |n| budget.charge(n))?;
+                if index
+                    .atoms()
+                    .any(|atom| matches!(atom, crate::types::IndexAtom::Rigid(_)))
+                {
+                    return Ok(true);
+                }
+            }
             Type::Variable(_) => return Ok(true),
             Type::Tuple(elements) => {
                 budget.charge(elements.len())?;
@@ -643,6 +660,7 @@ fn schedule_type_children<'a>(
         | Type::Unit
         | Type::Nominal(_)
         | Type::Variable(_)
+        | Type::Index(_)
         | Type::Inference(_) => {}
     }
     Ok(())
@@ -709,6 +727,14 @@ pub(crate) fn collect_type_nominal_identities_with_constraint_budget(
                         atom
                     {
                         nominal_identities.observe(*id, budget)?;
+                    }
+                }
+            }
+            Type::Index(index) => {
+                index.charge(&mut |n| budget.charge(n))?;
+                for atom in index.atoms() {
+                    if let crate::types::IndexAtom::Generator(id) = atom {
+                        nominal_identities.observe(id, budget)?;
                     }
                 }
             }
@@ -1010,6 +1036,18 @@ fn same_type_with_constraint_budget_inner(
             (Type::Nominal(left), Type::Nominal(right)) if left == right => {
                 if let Some(nominal_identities) = nominal_identities.as_deref_mut() {
                     nominal_identities.observe(*left, budget)?;
+                }
+            }
+            (Type::Index(left), Type::Index(right)) => {
+                if !left.compare(right, &mut |n| budget.charge(n))?.is_eq() {
+                    return Ok(false);
+                }
+                if let Some(identities) = nominal_identities.as_deref_mut() {
+                    for atom in left.atoms() {
+                        if let crate::types::IndexAtom::Generator(id) = atom {
+                            identities.observe(id, budget)?;
+                        }
+                    }
                 }
             }
             (Type::Variable(left), Type::Variable(right)) if left == right => {}
@@ -1654,7 +1692,7 @@ fn validate_match_type(
                     return Err(HeadMatchFailure::InvalidState);
                 }
             }
-            Type::Forall(_, _) | Type::Inference(_) => {
+            Type::Index(_) | Type::Forall(_, _) | Type::Inference(_) => {
                 return Err(HeadMatchFailure::InvalidState);
             }
             Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit | Type::Nominal(_) => {
@@ -2520,7 +2558,9 @@ fn overlap_occurs<'a>(
             }
             Type::Function(_, _) | Type::EffectfulFunction(_, _) => unreachable!(),
             Type::Variable(_) => return Err(OverlapFailure::InvalidState),
-            Type::Forall(_, _) | Type::Inference(_) => return Err(OverlapFailure::InvalidState),
+            Type::Index(_) | Type::Forall(_, _) | Type::Inference(_) => {
+                return Err(OverlapFailure::InvalidState);
+            }
             Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit | Type::Nominal(_) => {
             }
         }
@@ -4362,6 +4402,8 @@ impl CheckedRequirement {
 pub struct ConstrainedScheme {
     /// Ordered outer rank-1 type parameters and their fixed kinds.
     pub type_parameters: Box<[(TypeVariableId, Kind)]>,
+    /// Ordered parameter positions that require index-free instantiation.
+    pub(crate) index_free_parameters: Box<[u32]>,
     /// Ordered explicit interface requirements.
     pub requirements: Box<[CheckedRequirement]>,
     /// Source value type without an enclosing `forall` node.
@@ -4495,6 +4537,45 @@ impl CheckedImplementation {
 }
 
 impl ConstrainedScheme {
+    pub(crate) fn same_index_premise_with_budget(
+        &self,
+        other: &Self,
+        work: &mut TypeWorkBudget,
+    ) -> Result<bool, ()> {
+        work.charge(1 + self.index_free_parameters.len())?;
+        if self.index_free_parameters != other.index_free_parameters
+            || self.requirements.len() != other.requirements.len()
+            || !crate::types::same_kinded_type_parameters_with_budget(
+                &self.type_parameters,
+                &other.type_parameters,
+                work,
+            )?
+            || !crate::types::same_type_with_budget(&self.value_type, &other.value_type, work)?
+        {
+            return Ok(false);
+        }
+        for (left, right) in self.requirements.iter().zip(&other.requirements) {
+            work.charge(1)?;
+            if left.interface() != right.interface()
+                || left.arguments().len() != right.arguments().len()
+            {
+                return Ok(false);
+            }
+            for (left, right) in left.arguments().iter().zip(right.arguments()) {
+                if !crate::types::same_kinded_argument_with_budget(left, right, work)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Returns the declaration-order positions whose actuals must be index-free.
+    #[must_use]
+    pub const fn index_free_parameters(&self) -> &[u32] {
+        &self.index_free_parameters
+    }
+
     /// Borrows the source value type without its outer rank-1 binders.
     #[must_use]
     pub const fn value_type(&self) -> &Type {
@@ -4506,11 +4587,13 @@ impl ConstrainedScheme {
         match scheme {
             Type::Forall(type_parameters, value_type) => Self {
                 type_parameters,
+                index_free_parameters: Box::new([]),
                 requirements: Box::new([]),
                 value_type: *value_type,
             },
             value_type => Self {
                 type_parameters: Box::new([]),
+                index_free_parameters: Box::new([]),
                 requirements: Box::new([]),
                 value_type,
             },
@@ -4518,7 +4601,11 @@ impl ConstrainedScheme {
     }
 
     pub(crate) fn clone_with_budget(&self, budget: &mut TypeWorkBudget) -> Result<Self, ()> {
-        budget.charge(self.requirements.len())?;
+        budget.charge(
+            self.requirements
+                .len()
+                .saturating_add(self.index_free_parameters.len()),
+        )?;
         let type_parameters =
             clone_kinded_type_parameters_with_budget(&self.type_parameters, budget)?;
         let mut requirements = Vec::new();
@@ -4538,6 +4625,7 @@ impl ConstrainedScheme {
         }
         Ok(Self {
             type_parameters: type_parameters.into_boxed_slice(),
+            index_free_parameters: self.index_free_parameters.clone(),
             requirements: requirements.into_boxed_slice(),
             value_type: clone_type_with_budget(&self.value_type, budget)?,
         })
@@ -4840,6 +4928,7 @@ mod tests {
         const WORK: usize = 5;
         let parameter = TypeVariableId::resolved(ModuleId::new(5), 9);
         let scheme = ConstrainedScheme {
+            index_free_parameters: Box::new([]),
             type_parameters: Box::new([(
                 parameter,
                 Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type)),

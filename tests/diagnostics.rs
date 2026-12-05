@@ -2348,7 +2348,9 @@ fn assert_public_kind_diagnostic(case: &KindDiagnosticCase) {
                 KindReason::Argument => {
                     format!("This argument needs kind `{expected}`, but has kind `{found}`.")
                 }
-                KindReason::EffectArgumentCount => unreachable!("kind-only diagnostic fixture"),
+                KindReason::EffectArgumentCount
+                | KindReason::UnusedIndexParameter
+                | KindReason::IndexFreeArgument => unreachable!("kind-only diagnostic fixture"),
             };
             assert!(output.contains(&title), "{output}");
         }

@@ -23,6 +23,7 @@ module ::= [ prelude_directive line_end ]
 prelude_directive ::= "no" "prelude" ;
 module_declaration ::=
     type_declaration
+  | index_declaration
   | newtype_declaration
   | interface_declaration
   | effect_declaration
@@ -124,7 +125,8 @@ type_parameters ::=
   "<" type_parameter { "," type_parameter } ">" ;
 type_parameter ::= upper_identifier [ ":" kind ] ;
 kind ::= kind_atom [ "->" kind ] ;
-kind_atom ::= "Type" | "Scope" | "EffectRow" | "(" kind ")" ;
+kind_atom ::= "Type" | "Scope" | "EffectRow" | "Trace" | "Dimension" | "(" kind ")" ;
+index_declaration ::= [ "pub" ] "index" ( "event" | "unit" ) upper_identifier ;
 constructor_declaration ::=
   upper_identifier [ "(" type { "," type } ")" ] ;
 newtype_declaration ::=
@@ -306,7 +308,14 @@ unqualified_atomic_type ::=
 nominal_type_reference ::=
   upper_identifier | upper_identifier "." upper_identifier ;
 type_arguments ::= "<" type_argument { "," type_argument } ">" ;
-type_argument ::= type | effect_row ;
+type_argument ::= type | effect_row | trace_expression | dimension_expression ;
+trace_expression ::= trace_atom { "++" trace_atom } ;
+trace_atom ::=
+    "[" [ nominal_type_reference { "," nominal_type_reference } ] "]"
+  | upper_identifier
+  | "(" trace_expression ")" ;
+dimension_expression ::= dimension_atom { ( "*" | "/" ) dimension_atom } ;
+dimension_atom ::= "1" | nominal_type_reference | "(" dimension_expression ")" ;
 parenthesized_type ::= "(" type [ "," type { "," type } ] ")" ;
 effect_row ::=
   "{"
@@ -327,6 +336,13 @@ boolean ::= "true" | "false" ;
 unit ::= "(" ")" ;
 line_end ::= /logical-newline-in-module-or-block-context/ ;
 ```
+
+The spellings `index`, `event` and `unit` are contextual in an index
+declaration. `Trace` and `Dimension` are contextual kind names. Index
+operators associate to the left, and the two dimension operators have equal
+precedence. A bare name in a type argument uses ordinary type-level lookup.
+The [index formation rules](static-semantics.md#algebraic-indices) determine
+which names and operators an argument can use.
 
 `syntax_invocation` is selected by a locally imported syntax name; the
 remainder is determined by that declaration's matcher, not by a global parser

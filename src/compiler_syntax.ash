@@ -74,6 +74,9 @@ pub type TokenKind = Wildcard
     | LineEnd
     | SyntaxKeyword
     | Dollar
+    | LeftBracket
+    | RightBracket
+    | PlusPlus
     | TripleBang
     | PipeForward
     | FloatLiteral

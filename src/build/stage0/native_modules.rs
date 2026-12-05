@@ -339,6 +339,8 @@ pub(in crate::build) fn prepare(
                     Kind::Type => 0,
                     Kind::Scope => 1,
                     Kind::EffectRow => 2,
+                    Kind::Trace => 4,
+                    Kind::Dimension => 5,
                     Kind::Arrow(domain, codomain) => {
                         kinds.extend([codomain.as_ref(), domain.as_ref()]);
                         3

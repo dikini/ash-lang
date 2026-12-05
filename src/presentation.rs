@@ -1062,6 +1062,26 @@ fn compile_kind_diagnostic_with_provenance<'a>(
             ],
         });
     }
+    if matches!(
+        error.expectation(),
+        crate::kind::KindExpectation::IndexFree | crate::kind::KindExpectation::IndexOccurrence
+    ) {
+        let message = error.message().ok_or(PresentationError::MissingFact)?;
+        return Ok(CompileDiagnostic {
+            reason: error.reason.to_string(),
+            responsibility: "source",
+            message: message.clone(),
+            primary: Some(resolve_source_label(
+                error.primary.span(),
+                sources,
+                message,
+                "algebraic_index",
+                Vec::new(),
+            )?),
+            related: Vec::new(),
+            facts: Vec::new(),
+        });
+    }
     let expected = error
         .diagnostic()
         .expected
@@ -1075,7 +1095,9 @@ fn compile_kind_diagnostic_with_provenance<'a>(
     let (shape, expected_format) = match error.expectation() {
         crate::kind::KindExpectation::Exact(_) => ("exact", "kind"),
         crate::kind::KindExpectation::Function { .. } => ("function", "kind-pattern"),
-        crate::kind::KindExpectation::EffectArguments { .. } => {
+        crate::kind::KindExpectation::EffectArguments { .. }
+        | crate::kind::KindExpectation::IndexFree
+        | crate::kind::KindExpectation::IndexOccurrence => {
             return Err(PresentationError::MissingFact);
         }
     };

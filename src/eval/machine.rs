@@ -4383,6 +4383,39 @@ fn apply_integer_arithmetic(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn effect_core_trace_forwarding_uses_the_runtime_type_work_ledger() {
+        use crate::driver::{RunConfiguration, compile_path_with_effect_validation_for_test};
+
+        let entry = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/polymorphism/trace-forwarding.ash");
+        let config = RunConfiguration::new(entry, crate::module::ModuleRoots::empty());
+        compile_path_with_effect_validation_for_test(
+            config,
+            |program, sources, modules, linked| {
+                let program = crate::core::validate::validate_effect_modules_linked_with_work(
+                    program,
+                    sources,
+                    modules,
+                    linked,
+                    &mut TypeWorkBudget::unbounded(),
+                )?;
+                let result = evaluate_effect(&program).unwrap();
+                assert_eq!(result.value.to_string(), "42");
+                let mut short = Machine::new_effect(&program);
+                short.instantiation_work = TypeWorkBudget::with_limit(result.runtime_work - 1);
+                let RuntimeFailure::Report(report) = short.run().unwrap_err() else {
+                    panic!("short Effect execution must report a runtime resource failure");
+                };
+                let failure = report.primary.resource().expect("runtime work exhaustion");
+                assert_eq!(failure.cause, ResourceFailureCause::WorkBudgetExhausted);
+                assert_eq!(failure.phase, RuntimePhase::Evaluation);
+                Ok(program)
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn declaration_host_runs_the_unchanged_public_graph() {
         use crate::{
             driver::{RunConfiguration, compile_path, execute},

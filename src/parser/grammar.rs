@@ -586,6 +586,7 @@ fn starts_module_declaration(parser: &Parser<'_>) -> bool {
         || parser.selected_declaration_syntax().is_some()
         || foreign::starts_library(parser)
         || starts_effect_declaration(parser)
+        || starts_index_declaration(parser)
         || parser.at(&TokenKind::Type)
         || parser.at(&TokenKind::Newtype)
         || parser.at(&TokenKind::Interface)
@@ -642,6 +643,9 @@ fn module_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
         TypeParametersOutcome::Complete
     } else if foreign::starts_library(parser) {
         foreign::library(parser)
+    } else if starts_index_declaration(parser) {
+        index_declaration(parser);
+        TypeParametersOutcome::Complete
     } else if starts_newtype_declaration(parser) {
         newtype_declaration(parser, true)
     } else if parser.at(&TokenKind::Type)
@@ -662,6 +666,23 @@ fn module_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
     } else {
         global_definition(parser)
     }
+}
+
+fn starts_index_declaration(parser: &Parser<'_>) -> bool {
+    let offset = usize::from(parser.at(&TokenKind::Pub));
+    matches!(parser.nth(offset), Some(TokenKind::Identifier(word)) if word == "index")
+        && matches!(parser.nth(offset + 1), Some(TokenKind::Identifier(word)) if matches!(word.as_str(), "event" | "unit"))
+}
+
+fn index_declaration(parser: &mut Parser<'_>) {
+    parser.start(NodeKind::IndexDeclaration);
+    if parser.at(&TokenKind::Pub) {
+        let _ = parser.bump();
+    }
+    let _ = parser.bump();
+    let _ = parser.bump();
+    expect_upper_identifier(parser);
+    parser.finish();
 }
 
 fn starts_syntax_declaration(parser: &Parser<'_>) -> bool {
@@ -4032,7 +4053,10 @@ fn kind_atom(parser: &mut Parser<'_>, owner: TypeParameterOwnerBoundary) -> bool
     }
     match parser.current() {
         Some(TokenKind::UpperIdentifier(name))
-            if name == "Type" || name == "EffectRow" || name == "Scope" =>
+            if matches!(
+                name.as_str(),
+                "Type" | "EffectRow" | "Scope" | "Trace" | "Dimension"
+            ) =>
         {
             let _ = parser.bump();
             true
@@ -4283,6 +4307,10 @@ fn typed_pattern(parser: &mut Parser<'_>) {
 }
 
 pub(super) fn type_expression(parser: &mut Parser<'_>) {
+    type_expression_mode(parser, false);
+}
+
+fn type_expression_mode(parser: &mut Parser<'_>, index_argument: bool) {
     parser.start(NodeKind::Type);
     if parser.at_forwarded_declaration() {
         parser.report(ParseReason::ExpectedForm, ExpectedForm::Type);
@@ -4295,7 +4323,15 @@ pub(super) fn type_expression(parser: &mut Parser<'_>) {
         parser.finish();
         return;
     }
-    qualified::atomic_type(parser);
+    qualified::atomic_type(parser, index_argument);
+    if index_argument && at_index_operator(parser) {
+        while at_index_operator(parser) {
+            let _ = parser.bump();
+            qualified::atomic_type(parser, true);
+        }
+        parser.finish();
+        return;
+    }
     if parser.at(&TokenKind::Arrow) && !parser.at_syntax_stop() {
         let _ = parser.bump();
         let outer_depth = parser.nesting_depth;
@@ -4324,6 +4360,13 @@ pub(super) fn type_expression(parser: &mut Parser<'_>) {
         qualified::authority(parser);
     }
     parser.finish();
+}
+
+fn at_index_operator(parser: &Parser<'_>) -> bool {
+    matches!(
+        parser.current(),
+        Some(TokenKind::PlusPlus | TokenKind::Star | TokenKind::Slash)
+    )
 }
 
 fn computation_type(parser: &mut Parser<'_>) {
@@ -4519,9 +4562,15 @@ fn starts_type(parser: &Parser<'_>) -> bool {
         || starts_lowercase_qualification(parser)
 }
 
-fn atomic_type(parser: &mut Parser<'_>) {
+fn atomic_type(parser: &mut Parser<'_>, index_argument: bool) {
     parser.start(NodeKind::AtomicType);
-    if starts_lowercase_qualification(parser) {
+    if index_argument && parser.at(&TokenKind::LeftBracket) {
+        trace_literal(parser);
+    } else if index_argument
+        && matches!(parser.current(), Some(TokenKind::Integer(value)) if value.to_i64() == Some(1))
+    {
+        let _ = parser.bump();
+    } else if starts_lowercase_qualification(parser) {
         reject_lowercase_qualification(parser);
     } else {
         match atomic_type_form(parser) {
@@ -4552,10 +4601,30 @@ fn atomic_type(parser: &mut Parser<'_>) {
                     type_arguments(parser);
                 }
             }
-            Some(AtomicTypeForm::Parenthesized) => parenthesized_type(parser),
+            Some(AtomicTypeForm::Parenthesized) => parenthesized_type(parser, index_argument),
             _ => parser.report(ParseReason::ExpectedForm, ExpectedForm::Type),
         }
     }
+    parser.finish();
+}
+
+fn trace_literal(parser: &mut Parser<'_>) {
+    parser.start(NodeKind::TraceLiteral);
+    let _ = parser.bump();
+    if !parser.at(&TokenKind::RightBracket) {
+        loop {
+            if parser.nth(1) == Some(&TokenKind::Dot) {
+                qualified_name(parser, true);
+            } else {
+                expect_upper_identifier(parser);
+            }
+            if !parser.at(&TokenKind::Comma) {
+                break;
+            }
+            let _ = parser.bump();
+        }
+    }
+    let _ = parser.expect(&TokenKind::RightBracket, ExpectedForm::Type);
     parser.finish();
 }
 
@@ -4582,7 +4651,7 @@ fn application_argument(parser: &mut Parser<'_>) {
             parser.consume_rest();
         }
     } else {
-        type_expression(parser);
+        type_expression_mode(parser, true);
     }
 }
 
@@ -4642,13 +4711,13 @@ pub(super) fn reject_lowercase_qualification(parser: &mut Parser<'_>) {
     parser.finish();
 }
 
-fn parenthesized_type(parser: &mut Parser<'_>) {
+fn parenthesized_type(parser: &mut Parser<'_>, index_argument: bool) {
     parser.start(NodeKind::ParenthesizedType);
     let opening = parser.current_span();
     let _ = parser.bump();
     if parser.enter_structure() {
         let tuple_start = parser.event_position();
-        type_expression(parser);
+        type_expression_mode(parser, index_argument);
         if parser.at(&TokenKind::Comma) {
             let _ = parser.insert_start(tuple_start, NodeKind::TupleType);
             while parser.at(&TokenKind::Comma) {

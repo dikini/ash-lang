@@ -864,11 +864,28 @@ fn charge_type_value_inner(
                         reserve_pending!(1);
                         pending.push(Pending::Row(row, child_depth));
                     }
+                    SurfaceTypeKind::TraceLiteral(events) => {
+                        budget.charge_units(events.len())?;
+                        for event in events {
+                            charge_type_reference_inner(event, depth, work, copy_origins, budget)?;
+                        }
+                    }
+                    SurfaceTypeKind::IndexChain { first, rest } => {
+                        let child_depth = type_depth(depth, 1)?;
+                        budget.charge_units(rest.len())?;
+                        reserve_pending!(rest.len() + 1);
+                        pending.push(Pending::Type(first, child_depth));
+                        pending.extend(
+                            rest.iter()
+                                .map(|(_, operand)| Pending::Type(operand, child_depth)),
+                        );
+                    }
                     SurfaceTypeKind::Int
                     | SurfaceTypeKind::Bytes
                     | SurfaceTypeKind::String
                     | SurfaceTypeKind::Bool
-                    | SurfaceTypeKind::Unit => {}
+                    | SurfaceTypeKind::Unit
+                    | SurfaceTypeKind::DimensionIdentity => {}
                 }
             }
             Pending::Row(row, depth) => {
@@ -1535,7 +1552,11 @@ fn charge_owned_syntax(
                 push!(OwnedSyntax::Expression(&equation.body), depth, work);
             }
             OwnedSyntax::Kind(kind) => match &kind.kind {
-                SurfaceKindKind::Type | SurfaceKindKind::EffectRow | SurfaceKindKind::Scope => {}
+                SurfaceKindKind::Type
+                | SurfaceKindKind::EffectRow
+                | SurfaceKindKind::Scope
+                | SurfaceKindKind::Trace
+                | SurfaceKindKind::Dimension => {}
                 SurfaceKindKind::Function { domain, codomain } => {
                     let child = type_depth(depth, 1)?;
                     copy_entries!(2, work);

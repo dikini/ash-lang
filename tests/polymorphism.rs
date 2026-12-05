@@ -1029,6 +1029,7 @@ fn eligible_local_relay_generalizes_higher_kinded_parameters() {
                     | ash::types::Type::Int
                     | ash::types::Type::Bool
                     | ash::types::Type::Unit
+                    | ash::types::Type::Index(_)
                     | ash::types::Type::Nominal(_)
                     | ash::types::Type::Variable(_)
                     | ash::types::Type::Inference(_),

@@ -1030,7 +1030,7 @@ fn collect_linked_constraint_variables(
             Type::Function(_, _) | Type::EffectfulFunction(_, _) => unreachable!(),
             Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit | Type::Nominal(_) => {
             }
-            Type::Inference(_) | Type::Forall(_, _) => return Err(unknown(span)),
+            Type::Index(_) | Type::Inference(_) | Type::Forall(_, _) => return Err(unknown(span)),
         }
     }
     Ok(())
@@ -4694,7 +4694,7 @@ fn validate_type_with_application_policy(
                             return Err(invalid_root(span));
                         }
                     }
-                    Type::Inference(_) | Type::Forall(_, _) => {
+                    Type::Index(_) | Type::Inference(_) | Type::Forall(_, _) => {
                         return Err(invalid_root(span));
                     }
                     Type::Variable(variable) if unique.contains(variable) => {}

@@ -449,7 +449,7 @@ const TASK_4_PHASE_CONSTRAINT: &str = "kind inference is intentionally absent on
 #[rustfmt::skip]
 const KIND_SITES: &[KindSite] = &[
     // Verified Core exports share their original module authority.
-    kind_site!("src/core/mod.rs::ExternalVerifiedDefinition.$alias", FieldVerifiedSummary),
+    kind_site!("src/core/mod.rs::ExternalVerifiedDefinition.$alias", FieldVerifiedSummary, Mixed),
     kind_site!("src/core/mod.rs::ProducerValidationOptions.$alias", FieldTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeTransientWork, Borrowed),
     kind_site!("src/core/mod.rs::VerifiedCoreFragment.$alias", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
     kind_site!("src/core/mod.rs::VerifiedCoreModule.$alias", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
@@ -511,6 +511,7 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/core/verified_module.rs::$impl_SemanticHasher::$fn_ty::Item.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
     kind_site!("src/core/verified_module.rs::$impl_SemanticHasher::$fn_ty::Item.Type.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
     kind_site!("src/core/verified_module.rs::ExternalVerifiedDefinition.core_type", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::ExternalVerifiedDefinition.source_scheme", FieldVerifiedSummary, Shared),
     kind_site!("src/core/verified_module.rs::LinkedVerifiedMacroEntry.entry", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
     kind_site!("src/core/verified_module.rs::LinkedVerifiedMacroEntry.quote_sites", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
     kind_site!("src/core/verified_module.rs::VerifiedBinding.binder", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
@@ -551,14 +552,14 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/core/verified_module.rs::VerifiedModuleSummary.implementations", FieldVerifiedSummary),
     kind_site!("src/core/verified_module.rs::VerifiedModuleSummary.interfaces", FieldVerifiedSummary),
     kind_site!("src/core/verified_module.rs::VerifiedModuleSummary.nominals", FieldVerifiedSummary),
-    kind_site!("src/core/verified_module.rs::VerifiedModuleSummary.reexported_definitions", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummary.reexported_definitions", FieldVerifiedSummary, Mixed),
     kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.constructors", FieldVerifiedSummary),
     kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.definitions", FieldVerifiedSummary),
     kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.effects", FieldVerifiedSummary, Mixed),
     kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.implementations", FieldVerifiedSummary),
     kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.interfaces", FieldVerifiedSummary),
     kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.nominals", FieldVerifiedSummary),
-    kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.reexported_definitions", FieldVerifiedSummary),
+    kind_site!("src/core/verified_module.rs::VerifiedModuleSummaryParts.reexported_definitions", FieldVerifiedSummary, Mixed),
     kind_site!("src/core/verified_module.rs::VerifiedNominalFact.parameters", FieldVerifiedSummary),
     kind_site!("src/core/verified_module.rs::VerifiedNominalFact.representation", FieldVerifiedSummary),
     kind_site!("src/core/verified_module.rs::VerifiedPureModule.$alias", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
@@ -1617,6 +1618,8 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/elaborate.rs::CoreElaborator.generated_type_variables", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::CoreElaborator.inference_solutions", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::CoreElaborator.inference_variables", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::CoreElaborator.index_restriction_uses", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::IndexRestrictionUse.argument", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::CoreElaborator.registry", FieldRegistryCarrierRetentionPreservedCarrierElaborationInferenceTypeRegistryTree, Shared),
     kind_site!("src/elaborate.rs::CoreElaborator.selection", FieldMixedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeEvidenceTreeAndTransientWork),
     kind_site!("src/elaborate.rs::PatternDecisionBinderBuffer.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
@@ -2195,6 +2198,8 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/surface.rs::SurfaceTypeDeclaration.parameters", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceTypeKind.Application.arguments", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceTypeKind.Function.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceTypeKind.IndexChain.first", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceTypeKind.IndexChain.rest", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceTypeKind.Tuple.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceTypeParameter.kind", FieldSurfaceDeclaredKindDeclaredProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceTypedBinder.annotation", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
@@ -2325,6 +2330,13 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/resolved.rs::CheckedModuleParts.typed_fragment", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedModuleGroup.typed_fragment", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree, Mixed),
     kind_site!("src/elaborate.rs::CheckedTypedFragment.generated_type_variables", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree),
+    kind_site!("src/elaborate.rs::CheckedTypedFragment.index_restrictions", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree),
+    kind_site!("src/elaborate.rs::IndexRestrictionPublication.recorded", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree),
+    kind_site!("src/elaborate.rs::IndexRestrictionPublication.replayed", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree),
+    kind_site!("src/elaborate.rs::CoreElaborator.index_restriction_evidence", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree),
+    kind_site!("src/elaborate.rs::IndexRestrictionEvidence.uses", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree),
+    kind_site!("src/elaborate.rs::IndexRestrictionEvidence.imported_schemes", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree),
+    kind_site!("src/elaborate.rs::IndexRestrictionImport.scheme", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree),
     kind_site!("src/elaborate.rs::CheckedTypedFragment.globals", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree),
     kind_site!("src/elaborate.rs::CheckedTypedFragment.physical_bindings", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree),
     kind_site!("src/elaborate.rs::ModuleLowering.abi_variables", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree),
@@ -2446,6 +2458,7 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/resolved.rs::ResolvedHandlerPredicate.candidates", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
     kind_site!("src/resolved.rs::ResolvedHandlerSelection.call_slots", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
     kind_site!("src/resolved.rs::ResolvedHandlerSelection.predicates", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedHandlerSelection.installed_keys", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedInterfaceEffect.backing", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedInterfaceEffect.installation_parameters", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedOccurrence.effect_method", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
@@ -2769,7 +2782,12 @@ fn canonical_nominal_kind_views_follow_ultimate_referents() {
 fn kind_inventory_is_closed() {
     fn exhaust_kind_variants(kind: &Kind) {
         match kind {
-            Kind::Type | Kind::Scope | Kind::EffectRow | Kind::Arrow(_, _) => {}
+            Kind::Type
+            | Kind::Scope
+            | Kind::EffectRow
+            | Kind::Trace
+            | Kind::Dimension
+            | Kind::Arrow(_, _) => {}
         }
     }
 
@@ -2782,6 +2800,7 @@ fn kind_inventory_is_closed() {
             | Type::Bool
             | Type::Unit
             | Type::Tuple(_)
+            | Type::Index(_)
             | Type::Nominal(_)
             | Type::Variable(_)
             | Type::Inference(_)
@@ -3452,6 +3471,12 @@ const METHOD_PARAMETER_CARRIERS: &[MethodParameterCarrier] = &[
         "src/elaborate.rs",
         ELABORATE_SOURCE,
         "struct FragmentEvidenceIndex"
+    ),
+    method_parameter_carrier!(
+        "core_authentication.index_restriction_evidence",
+        "src/elaborate.rs",
+        ELABORATE_SOURCE,
+        "struct IndexRestrictionEvidence"
     ),
     method_parameter_carrier!(
         "core_authentication.lexical_evidence_progress",

@@ -3001,6 +3001,8 @@ struct Resolver<'state, 'inputs> {
     syntax_qualified_interfaces: HashMap<(String, String, usize), InterfaceId>,
     globals: HashMap<String, GlobalFact>,
     type_names: HashMap<String, NominalTypeId>,
+    index_generators: HashMap<NominalTypeId, crate::types::IndexGeneratorKind>,
+    index_variables: HashMap<TypeVariableId, crate::types::IndexGeneratorKind>,
     interface_names: HashMap<String, InterfaceId>,
     effect_names: HashMap<String, EffectId>,
     local_effect_headers: Vec<(usize, Span)>,
@@ -3555,6 +3557,8 @@ impl Resolver<'_, '_> {
             syntax_qualified_interfaces: HashMap::new(),
             globals: HashMap::new(),
             type_names: HashMap::new(),
+            index_generators: HashMap::new(),
+            index_variables: HashMap::new(),
             interface_names: HashMap::new(),
             effect_names: HashMap::new(),
             local_effect_headers: Vec::new(),
@@ -8057,6 +8061,23 @@ impl Resolver<'_, '_> {
                     pending.push(Task::Type(domain));
                 }
                 Type::Forall(_, body) => pending.push(Task::Type(body)),
+                Type::Index(index) => {
+                    index
+                        .charge(&mut self.type_work)
+                        .map_err(|()| Self::index_work_error(span))?;
+                    for atom in index.atoms() {
+                        if let crate::types::IndexAtom::Generator(id) = atom {
+                            self.type_work
+                                .charge(seen.len() + 1)
+                                .map_err(|()| Self::index_work_error(span))?;
+                            if !seen.contains(&id) {
+                                seen.try_reserve(1)
+                                    .map_err(|_| Self::index_work_error(span))?;
+                                seen.push(id);
+                            }
+                        }
+                    }
+                }
                 Type::Bytes
                 | Type::String
                 | Type::Int
@@ -11341,6 +11362,17 @@ impl Resolver<'_, '_> {
             })?;
             let id = NominalTypeId::new(self.module, index);
             self.type_names.insert(declaration.name.text.clone(), id);
+            if let SurfaceNominalDeclarationKind::IndexGenerator(kind) =
+                declaration.declaration_kind
+            {
+                self.type_work
+                    .charge(1)
+                    .map_err(|()| Self::index_work_error(declaration.span))?;
+                self.index_generators
+                    .try_reserve(1)
+                    .map_err(|_| Self::index_work_error(declaration.span))?;
+                self.index_generators.insert(id, kind);
+            }
             nominal_ids.push(id);
             if declaration.name.introduction != 0 {
                 introduced_nominal_count = introduced_nominal_count.saturating_add(1);
@@ -11813,6 +11845,12 @@ impl Resolver<'_, '_> {
                     SurfaceNominalDeclarationKind::Newtype => {
                         ResolvedNominalDeclarationKind::Newtype
                     }
+                    SurfaceNominalDeclarationKind::IndexGenerator(kind) => {
+                        ResolvedNominalDeclarationKind::IndexGenerator {
+                            kind,
+                            public: declaration.visibility != SurfaceTypeVisibility::Private,
+                        }
+                    }
                 },
                 usage: declaration.usage,
                 support: None,
@@ -12107,6 +12145,155 @@ impl Resolver<'_, '_> {
         );
     }
 
+    fn index_generator(&self, id: NominalTypeId) -> Option<crate::types::IndexGeneratorKind> {
+        self.index_generators.get(&id).copied().or_else(|| {
+            match self.imported.nominal(id)?.declaration_kind {
+                ResolvedNominalDeclarationKind::IndexGenerator { kind, .. } => Some(kind),
+                _ => None,
+            }
+        })
+    }
+
+    fn index_work_error(span: Span) -> ResolveError {
+        error(
+            ResolveReason::TypeResourceExhausted,
+            span,
+            "index normalization exceeded its type-work budget",
+        )
+    }
+
+    fn resolve_algebraic_index(
+        &mut self,
+        root: &SurfaceType,
+    ) -> Result<crate::types::AlgebraicIndex, ResolveError> {
+        use crate::surface::SurfaceIndexOperator as Operator;
+        use crate::types::{AlgebraicIndex, IndexAtom, IndexGeneratorKind};
+        let family = match &root.kind {
+            SurfaceTypeKind::TraceLiteral(_) => IndexGeneratorKind::Event,
+            SurfaceTypeKind::DimensionIdentity => IndexGeneratorKind::Unit,
+            SurfaceTypeKind::IndexChain { rest, .. } => match rest.first().map(|(op, _)| op) {
+                Some(Operator::Concatenate) => IndexGeneratorKind::Event,
+                Some(Operator::Multiply | Operator::Divide) => IndexGeneratorKind::Unit,
+                None => {
+                    return Err(error(
+                        ResolveReason::InternalState,
+                        root.span,
+                        "empty index operator chain",
+                    ));
+                }
+            },
+            _ => {
+                return Err(error(
+                    ResolveReason::InternalState,
+                    root.span,
+                    "expected algebraic index syntax",
+                ));
+            }
+        };
+        let resource = || Self::index_work_error(root.span);
+        let mut pending = Vec::new();
+        self.type_work.charge(1).map_err(|()| resource())?;
+        pending.try_reserve(1).map_err(|_| resource())?;
+        pending.push((root, false));
+        let mut result = match family {
+            IndexGeneratorKind::Event => AlgebraicIndex::Trace(Vec::new()),
+            IndexGeneratorKind::Unit => {
+                AlgebraicIndex::Dimension(std::collections::BTreeMap::new())
+            }
+        };
+        while let Some((current, inverse)) = pending.pop() {
+            self.type_work.charge(1).map_err(|()| resource())?;
+            let wrong_kind = || {
+                error(
+                    ResolveReason::TypeKind,
+                    current.span,
+                    "index operand has the wrong kind",
+                )
+            };
+            match &current.kind {
+                SurfaceTypeKind::IndexChain { first, rest } => {
+                    let count = rest.len() + 1;
+                    self.type_work.charge(count).map_err(|()| resource())?;
+                    pending.try_reserve(count).map_err(|_| resource())?;
+                    for (operator, term) in rest.iter().rev() {
+                        let divide = match (family, operator) {
+                            (IndexGeneratorKind::Event, Operator::Concatenate)
+                            | (IndexGeneratorKind::Unit, Operator::Multiply) => false,
+                            (IndexGeneratorKind::Unit, Operator::Divide) => true,
+                            _ => return Err(wrong_kind()),
+                        };
+                        pending.push((term, inverse ^ divide));
+                    }
+                    pending.push((first, inverse));
+                }
+                SurfaceTypeKind::TraceLiteral(events) if family == IndexGeneratorKind::Event => {
+                    let AlgebraicIndex::Trace(atoms) = &mut result else {
+                        unreachable!()
+                    };
+                    for event in events {
+                        self.type_work.charge(1).map_err(|()| resource())?;
+                        let id = self.nominal_reference(event)?.id;
+                        if self.index_generator(id) != Some(family) {
+                            return Err(error(
+                                ResolveReason::TypeKind,
+                                event.span(),
+                                "trace literals require event names",
+                            ));
+                        }
+                        AlgebraicIndex::append_trace(
+                            atoms,
+                            &[IndexAtom::Generator(id)],
+                            &mut self.type_work,
+                        )
+                        .map_err(|()| resource())?;
+                    }
+                }
+                SurfaceTypeKind::DimensionIdentity if family == IndexGeneratorKind::Unit => {}
+                SurfaceTypeKind::Named(name) => {
+                    let atom = if matches!(name, SurfaceReference::Unqualified(_))
+                        && let Some(id) = self.contextual_type_variable(name.member())
+                    {
+                        if self.index_variables.get(&id) != Some(&family) {
+                            return Err(wrong_kind());
+                        }
+                        IndexAtom::Rigid(id)
+                    } else if family == IndexGeneratorKind::Unit {
+                        let id = self.nominal_reference(name)?.id;
+                        if self.index_generator(id) != Some(family) {
+                            return Err(wrong_kind());
+                        }
+                        IndexAtom::Generator(id)
+                    } else {
+                        return Err(wrong_kind());
+                    };
+                    match &mut result {
+                        AlgebraicIndex::Trace(atoms) => {
+                            AlgebraicIndex::append_trace(atoms, &[atom], &mut self.type_work)
+                                .map_err(|()| resource())?;
+                        }
+                        AlgebraicIndex::Dimension(terms) => {
+                            let AlgebraicIndex::Dimension(single) =
+                                AlgebraicIndex::dimension_atom(atom, &mut self.type_work)
+                                    .map_err(|()| resource())?
+                            else {
+                                unreachable!()
+                            };
+                            AlgebraicIndex::add_dimension(
+                                terms,
+                                &single,
+                                inverse,
+                                &mut self.type_work,
+                            )
+                            .map_err(|()| resource())?;
+                        }
+                    }
+                }
+                _ => return Err(wrong_kind()),
+            }
+        }
+        Ok(result)
+    }
+
     fn resolve_type(&mut self, surface: &SurfaceType) -> Result<ResolvedType, ResolveError> {
         self.resolve_type_mode(surface, false)
     }
@@ -12382,7 +12569,25 @@ impl Resolver<'_, '_> {
                             {
                                 Type::Variable(variable)
                             } else {
-                                Type::Nominal(self.nominal_reference(name)?.id)
+                                let id = self.nominal_reference(name)?.id;
+                                match self.index_generator(id) {
+                                    Some(crate::types::IndexGeneratorKind::Unit) => {
+                                        let entry = crate::types::AlgebraicIndex::dimension_atom(
+                                            crate::types::IndexAtom::Generator(id),
+                                            &mut self.type_work,
+                                        )
+                                        .map_err(|()| Self::index_work_error(current.span))?;
+                                        Type::Index(Box::new(entry))
+                                    }
+                                    Some(crate::types::IndexGeneratorKind::Event) => {
+                                        return Err(error(
+                                            ResolveReason::TypeKind,
+                                            current.span,
+                                            "event names appear in trace literals",
+                                        ));
+                                    }
+                                    None => Type::Nominal(id),
+                                }
                             };
                             provenance.push(ResolvedTypeProvenanceNode::Fact(current.span));
                             let root = provenance.len() - 1;
@@ -12394,6 +12599,13 @@ impl Resolver<'_, '_> {
                                 diagnostics[slot].0 = root;
                             }
                             completed.push((ty, root));
+                        }
+                        SurfaceTypeKind::TraceLiteral(_)
+                        | SurfaceTypeKind::DimensionIdentity
+                        | SurfaceTypeKind::IndexChain { .. } => {
+                            let index = self.resolve_algebraic_index(current)?;
+                            provenance.push(ResolvedTypeProvenanceNode::Fact(current.span));
+                            completed.push((index.into_type(), provenance.len() - 1));
                         }
                         SurfaceTypeKind::Application {
                             constructor,
@@ -13153,6 +13365,20 @@ impl Resolver<'_, '_> {
                     "the program contains too many type binders",
                 )
             })?;
+        let index = match kind {
+            Kind::Trace => Some(crate::types::IndexGeneratorKind::Event),
+            Kind::Dimension => Some(crate::types::IndexGeneratorKind::Unit),
+            _ => None,
+        };
+        if let Some(index) = index {
+            self.type_work
+                .charge(1)
+                .map_err(|()| Self::index_work_error(name.span))?;
+            self.index_variables
+                .try_reserve(1)
+                .map_err(|_| Self::index_work_error(name.span))?;
+            self.index_variables.insert(id, index);
+        }
         Ok(ResolvedTypeVariable {
             id,
             spelling,
@@ -15973,6 +16199,16 @@ fn surface_kind_to_kind(root: &SurfaceKind, budget: &mut TypeWorkBudget) -> Resu
                         #[cfg(test)]
                         SURFACE_KIND_REBUILT.set(SURFACE_KIND_REBUILT.get().saturating_add(1));
                     }
+                    SurfaceKindKind::Trace => {
+                        rebuilt.push(Kind::Trace);
+                        #[cfg(test)]
+                        SURFACE_KIND_REBUILT.set(SURFACE_KIND_REBUILT.get().saturating_add(1));
+                    }
+                    SurfaceKindKind::Dimension => {
+                        rebuilt.push(Kind::Dimension);
+                        #[cfg(test)]
+                        SURFACE_KIND_REBUILT.set(SURFACE_KIND_REBUILT.get().saturating_add(1));
+                    }
                     SurfaceKindKind::Function { domain, codomain } => {
                         work.push(Task::Arrow);
                         work.push(Task::Visit(codomain));
@@ -16281,7 +16517,13 @@ impl Resolver<'_, '_> {
                     work.push(Task::Visit(&function.codomain));
                     work.push(Task::Visit(&function.domain));
                 }
-                SurfaceTypeKind::Bytes
+                SurfaceTypeKind::IndexChain { first, rest } => {
+                    work.extend(rest.iter().rev().map(|(_, operand)| Task::Visit(operand)));
+                    work.push(Task::Visit(first));
+                }
+                SurfaceTypeKind::TraceLiteral(_)
+                | SurfaceTypeKind::DimensionIdentity
+                | SurfaceTypeKind::Bytes
                 | SurfaceTypeKind::String
                 | SurfaceTypeKind::Int
                 | SurfaceTypeKind::Bool
@@ -22297,6 +22539,7 @@ mod tests {
                         method,
                         binder: BinderId::resolved(module, 0),
                         scheme: ConstrainedScheme {
+                            index_free_parameters: Box::new([]),
                             type_parameters: Box::new([(parameter, kind())]),
                             requirements: Box::new([]),
                             value_type: Type::Function(

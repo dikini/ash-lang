@@ -414,6 +414,16 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                     | SurfaceTypeKind::Tuple(arguments) => {
                         pending.extend(arguments.iter().map(|ty| Visit::Type(ty, depth + 1)));
                     }
+                    SurfaceTypeKind::TraceLiteral(events) => {
+                        features.type_nodes += events.len();
+                        if !events.is_empty() {
+                            features.type_depth = features.type_depth.max(depth + 1);
+                        }
+                    }
+                    SurfaceTypeKind::IndexChain { first, rest } => {
+                        pending.push(Visit::Type(first, depth + 1));
+                        pending.extend(rest.iter().map(|(_, ty)| Visit::Type(ty, depth + 1)));
+                    }
                     SurfaceTypeKind::Function(function) => {
                         pending.push(Visit::Type(&function.domain, depth + 1));
                         pending.push(Visit::Type(&function.codomain, depth + 1));
@@ -426,6 +436,7 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                     | SurfaceTypeKind::String
                     | SurfaceTypeKind::Bool
                     | SurfaceTypeKind::Unit
+                    | SurfaceTypeKind::DimensionIdentity
                     | SurfaceTypeKind::Named(_) => {}
                 }
             }
@@ -437,8 +448,11 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                         pending.push(Visit::Kind(domain, depth + 1));
                         pending.push(Visit::Kind(codomain, depth + 1));
                     }
-                    SurfaceKindKind::Type | SurfaceKindKind::Scope | SurfaceKindKind::EffectRow => {
-                    }
+                    SurfaceKindKind::Type
+                    | SurfaceKindKind::Trace
+                    | SurfaceKindKind::Dimension
+                    | SurfaceKindKind::Scope
+                    | SurfaceKindKind::EffectRow => {}
                 }
             }
             Visit::Parameter(parameter) => {

@@ -151,6 +151,7 @@ mod tests {
         )
         .unwrap();
         let scheme = ConstrainedScheme {
+            index_free_parameters: Box::new([]),
             type_parameters: Box::new([(parameter, Kind::Scope)]),
             requirements: Box::new([]),
             value_type: Type::function_computation(

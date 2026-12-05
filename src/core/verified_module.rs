@@ -48,7 +48,7 @@ use crate::{
 };
 
 /// Current format version recorded on [`CheckingBasis`].
-pub const VERIFIED_MODULE_FORMAT_VERSION: u32 = 4;
+pub const VERIFIED_MODULE_FORMAT_VERSION: u32 = 6;
 
 /// Core dialect under which a verified module was checked.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -163,10 +163,82 @@ pub struct ExternalVerifiedDefinition {
     pub defining_module: CanonicalModuleId,
     /// Verified Core type / rank-1 scheme expected at `Variable(binder)`.
     pub core_type: Type,
+    /// Ordered scheme parameter positions whose instantiations must be index-free.
+    pub index_free_parameters: Box<[u32]>,
+    /// Checked polymorphic source scheme for verification of inferred actuals.
+    pub source_scheme: Option<Arc<ConstrainedScheme>>,
     /// Whether calling this definition is runtime-safe (reaches no compiler-host op).
     pub runtime_safe: bool,
     /// Optional verified direct-intrinsic operation for body-free lowering.
     pub direct_intrinsic: Option<DirectIntrinsicOp>,
+}
+
+impl ExternalVerifiedDefinition {
+    pub(crate) fn from_fact_with_budget(
+        def: &VerifiedDefinitionFact,
+        defining_module: &CanonicalModuleId,
+        direct_intrinsic: Option<DirectIntrinsicOp>,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, ()> {
+        let source_scheme = if def.scheme.type_parameters.is_empty() {
+            None
+        } else {
+            work.charge(1)?;
+            Some(Arc::new(def.scheme.clone_with_budget(work)?))
+        };
+        Self::retain_with_budget(
+            def.binder,
+            defining_module,
+            &def.core_type,
+            def.scheme.index_free_parameters(),
+            source_scheme,
+            def.runtime_safe,
+            direct_intrinsic,
+            work,
+        )
+    }
+
+    pub(crate) fn clone_with_budget(&self, work: &mut TypeWorkBudget) -> Result<Self, ()> {
+        Self::retain_with_budget(
+            self.binder,
+            &self.defining_module,
+            &self.core_type,
+            &self.index_free_parameters,
+            self.source_scheme.as_ref().map(Arc::clone),
+            self.runtime_safe,
+            self.direct_intrinsic,
+            work,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn retain_with_budget(
+        binder: BinderId,
+        defining_module: &CanonicalModuleId,
+        core_type: &Type,
+        index_free_parameters: &[u32],
+        source_scheme: Option<Arc<ConstrainedScheme>>,
+        runtime_safe: bool,
+        direct_intrinsic: Option<DirectIntrinsicOp>,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, ()> {
+        let name_len = match defining_module {
+            CanonicalModuleId::Builtin(name) => name.len(),
+            CanonicalModuleId::Prelude => 0,
+            CanonicalModuleId::CanonicalPath(path) => path.as_os_str().len(),
+        };
+        work.charge(1 + name_len + index_free_parameters.len())?;
+        let core_type = crate::types::clone_type_with_budget(core_type, work)?;
+        Ok(Self {
+            binder,
+            defining_module: defining_module.clone(),
+            core_type,
+            index_free_parameters: index_free_parameters.into(),
+            source_scheme,
+            runtime_safe,
+            direct_intrinsic,
+        })
+    }
 }
 
 /// Verified nominal or newtype fact (public or hidden).
@@ -578,7 +650,7 @@ impl VerifiedModuleSummary {
         }
 
         let mut hasher = SemanticHasher::new(&module_map);
-        hasher.bytes(b"ash.verified_module_summary.v2");
+        hasher.bytes(b"ash.verified_module_summary.v3");
         hasher.canonical_module_id(&self.canonical_id);
         hasher.checking_basis(&self.checking_basis);
 
@@ -606,6 +678,11 @@ impl VerifiedModuleSummary {
             hasher.binder_id(def.binder);
             hasher.canonical_module_id(&def.defining_module);
             hasher.ty(&def.core_type);
+            hasher.index_free_positions(&def.index_free_parameters);
+            hasher.bool(def.source_scheme.is_some());
+            if let Some(scheme) = &def.source_scheme {
+                hasher.constrained_scheme(scheme);
+            }
             hasher.bool(def.runtime_safe);
             hasher.opt_direct_intrinsic_op(def.direct_intrinsic);
         }
@@ -961,30 +1038,57 @@ impl VerifiedModuleSummary {
     /// re-exported definitions).
     #[must_use]
     pub fn exported_external_definitions(&self) -> Vec<ExternalVerifiedDefinition> {
+        self.exported_external_definitions_with_budget(&mut TypeWorkBudget::unbounded())
+            .expect("unbounded external definition collection")
+    }
+
+    pub(crate) fn exported_external_definitions_with_budget(
+        &self,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Vec<ExternalVerifiedDefinition>, ()> {
+        let count = self
+            .definitions
+            .len()
+            .checked_add(self.reexported_definitions.len())
+            .ok_or(())?;
+        work.charge(
+            count
+                .checked_add(self.direct_intrinsic_aliases.len())
+                .ok_or(())?,
+        )?;
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        let direct_map: HashMap<BinderId, DirectIntrinsicOp> = self
-            .direct_intrinsic_aliases
-            .iter()
-            .map(|alias| (alias.binder, alias.operation))
-            .collect();
+        let mut direct_map = HashMap::new();
+        direct_map
+            .try_reserve(self.direct_intrinsic_aliases.len())
+            .map_err(|_| ())?;
+        direct_map.extend(
+            self.direct_intrinsic_aliases
+                .iter()
+                .map(|alias| (alias.binder, alias.operation)),
+        );
         for def in &self.definitions {
-            if def.is_public && seen.insert(def.binder) {
-                out.push(ExternalVerifiedDefinition {
-                    binder: def.binder,
-                    defining_module: self.canonical_id.clone(),
-                    core_type: def.core_type.clone(),
-                    runtime_safe: def.runtime_safe,
-                    direct_intrinsic: direct_map.get(&def.binder).copied(),
-                });
+            if def.is_public {
+                seen.try_reserve(1).map_err(|_| ())?;
+                if seen.insert(def.binder) {
+                    out.try_reserve(1).map_err(|_| ())?;
+                    out.push(ExternalVerifiedDefinition::from_fact_with_budget(
+                        def,
+                        &self.canonical_id,
+                        direct_map.get(&def.binder).copied(),
+                        work,
+                    )?);
+                }
             }
         }
         for def in &self.reexported_definitions {
+            seen.try_reserve(1).map_err(|_| ())?;
             if seen.insert(def.binder) {
-                out.push(def.clone());
+                out.try_reserve(1).map_err(|_| ())?;
+                out.push(def.clone_with_budget(work)?);
             }
         }
-        out
+        Ok(out)
     }
 
     /// Test-only helper for forging/mutating summary fields in negative tests.
@@ -1000,6 +1104,7 @@ impl VerifiedModuleSummary {
                             tw: &mut TypeWorkBudget,
                             cw: &mut InterfaceConstraintBudget| {
             ConstrainedScheme {
+                index_free_parameters: scheme.index_free_parameters.clone(),
                 type_parameters: scheme.type_parameters.clone(),
                 requirements: scheme
                     .requirements
@@ -1712,9 +1817,33 @@ pub(crate) fn validate_verified_link_with_budgets(
         }
     }
 
-    // 4. ImplId authorization-route continuity across facades.
+    // 4. Re-exported restrictions and implementation authorization routes.
     for &summary in summaries {
         let module = summary.module_id();
+        for reexport in summary.reexported_definitions() {
+            type_work
+                .charge(1 + reexport.index_free_parameters.len())
+                .map_err(|()| resource())?;
+            let defining = defining_defs
+                .get(&reexport.binder)
+                .map(|(_, fact)| &fact.scheme);
+            let positions = defining.map_or(&[][..], ConstrainedScheme::index_free_parameters);
+            let require_scheme = defining.filter(|scheme| !scheme.type_parameters.is_empty());
+            let same_scheme = match (require_scheme, reexport.source_scheme.as_deref()) {
+                (Some(defining), Some(reexported)) => defining
+                    .same_index_premise_with_budget(reexported, type_work)
+                    .map_err(|()| resource())?,
+                (None, None) => true,
+                _ => false,
+            };
+            if positions != reexport.index_free_parameters.as_ref() || !same_scheme {
+                return Err(LinkValidationError::new(
+                    LinkValidationReason::PremiseMismatch,
+                    Some(module),
+                    "re-exported index premise disagrees with the defining scheme",
+                ));
+            }
+        }
         for imp in summary.implementations() {
             if imp.is_public {
                 authenticate_route(
@@ -3518,6 +3647,9 @@ impl<'a> SemanticHasher<'a> {
             ResolvedNominalDeclarationKind::Newtype => 1,
             ResolvedNominalDeclarationKind::ForeignAbstract => 2,
             ResolvedNominalDeclarationKind::Scope => 3,
+            ResolvedNominalDeclarationKind::IndexGenerator { kind, public } => {
+                kind.declaration_tag(public)
+            }
         });
     }
 
@@ -3615,6 +3747,8 @@ impl<'a> SemanticHasher<'a> {
                 Kind::Scope => self.u8(0),
                 Kind::Type => self.u8(1),
                 Kind::EffectRow => self.u8(2),
+                Kind::Trace => self.u8(4),
+                Kind::Dimension => self.u8(5),
                 Kind::Arrow(domain, result) => {
                     self.u8(3);
                     stack.push(result);
@@ -3640,6 +3774,45 @@ impl<'a> SemanticHasher<'a> {
                 self.ty(t);
             }
         }
+    }
+
+    fn index_atom(&mut self, atom: crate::types::IndexAtom) {
+        match atom {
+            crate::types::IndexAtom::Generator(id) => {
+                self.u8(0);
+                self.nominal_id(id);
+            }
+            crate::types::IndexAtom::Rigid(id) => {
+                self.u8(1);
+                self.type_var_id(id);
+            }
+            crate::types::IndexAtom::Inference(id) => {
+                self.u8(2);
+                self.u32(id.value());
+            }
+        }
+    }
+
+    fn index_atom_order(
+        &self,
+        atom: crate::types::IndexAtom,
+    ) -> (u8, Option<&'a CanonicalModuleId>, Option<ModuleId>, u32) {
+        use crate::types::{IndexAtom, TypeVariableId};
+        let (tag, module, ordinal) = match atom {
+            IndexAtom::Generator(id) => (0, Some(id.module()), id.declaration()),
+            IndexAtom::Rigid(TypeVariableId::Resolved { module, local }) => {
+                (1, Some(module), local)
+            }
+            IndexAtom::Rigid(TypeVariableId::Generated(local)) => (2, None, local),
+            IndexAtom::Inference(id) => (3, None, id.value()),
+        };
+        let canonical = module.and_then(|id| self.module_map.get(&id).copied());
+        (
+            tag,
+            canonical,
+            if canonical.is_none() { module } else { None },
+            ordinal,
+        )
     }
 
     fn ty(&mut self, ty: &Type) {
@@ -3682,6 +3855,32 @@ impl<'a> SemanticHasher<'a> {
                     Type::Inference(id) => {
                         self.u8(9);
                         self.u32(id.value());
+                    }
+                    Type::Index(index) => {
+                        self.u8(14);
+                        match index.as_ref() {
+                            crate::types::AlgebraicIndex::Trace(atoms) => {
+                                self.u8(0);
+                                self.len(atoms.len());
+                                for atom in atoms {
+                                    self.index_atom(*atom);
+                                }
+                            }
+                            crate::types::AlgebraicIndex::Dimension(terms) => {
+                                self.u8(1);
+                                self.len(terms.len());
+                                let mut ordered = terms.iter().collect::<Vec<_>>();
+                                ordered.sort_unstable_by_key(|(atom, _)| {
+                                    self.index_atom_order(**atom)
+                                });
+                                for (atom, exponent) in ordered {
+                                    self.index_atom(*atom);
+                                    let (sign, bytes) = exponent.to_bytes_le();
+                                    self.u8(u8::from(sign == num_bigint::Sign::Minus));
+                                    self.bytes(&bytes);
+                                }
+                            }
+                        }
                     }
                     Type::Application(left, right) => {
                         self.u8(10);
@@ -3791,11 +3990,19 @@ impl<'a> SemanticHasher<'a> {
 
     fn constrained_scheme(&mut self, scheme: &ConstrainedScheme) {
         self.kinded_type_params(&scheme.type_parameters);
+        self.index_free_positions(scheme.index_free_parameters());
         self.len(scheme.requirements.len());
         for req in &scheme.requirements {
             self.checked_requirement(req);
         }
         self.ty(&scheme.value_type);
+    }
+
+    fn index_free_positions(&mut self, positions: &[u32]) {
+        self.len(positions.len());
+        for &position in positions {
+            self.u32(position);
+        }
     }
 
     fn implementation_authorization(&mut self, auth: &ImplementationAuthorization) {
