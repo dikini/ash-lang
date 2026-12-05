@@ -66,15 +66,15 @@ use crate::{
     },
     source::{GeneratedReason, Origin, Span, discard_origin_iteratively},
     types::{
-        ComputationType, EffectInstance, EffectRow, EffectRowError, EffectRowVariable,
-        InferenceVariableId, IterativeTypeOwner, Kind, NominalTypeId, Type, TypeVariableId,
-        TypeWorkBudget, charge_type_cells, clone_effect_row_with_budget, clone_kind_with_budget,
-        clone_kinded_type_parameters_with_budget, compare_effect_instances_with_budget,
-        discard_type_iteratively, effect_row_from_owned_parts_with_budget,
-        rebuild_effect_row_with_budget, replace_type_iteratively, same_effect_rows_with_budget,
-        same_kind_with_budget, same_kinded_type_parameters_with_budget, same_type,
-        same_type_with_budget, substitute_type_and_row_variables_with,
-        substitute_type_variables_with,
+        ComputationType, ConstructorId, EffectInstance, EffectRow, EffectRowError,
+        EffectRowVariable, InferenceVariableId, IterativeTypeOwner, Kind, NominalTypeId, Type,
+        TypeVariableId, TypeWorkBudget, charge_type_cells, clone_effect_row_with_budget,
+        clone_kind_with_budget, clone_kinded_type_parameters_with_budget,
+        compare_effect_instances_with_budget, discard_type_iteratively,
+        effect_row_from_owned_parts_with_budget, rebuild_effect_row_with_budget,
+        replace_type_iteratively, same_effect_rows_with_budget, same_kind_with_budget,
+        same_kinded_type_parameters_with_budget, same_type, same_type_with_budget,
+        substitute_type_and_row_variables_with, substitute_type_variables_with,
     },
 };
 
@@ -3320,6 +3320,7 @@ pub struct CoreElaborator<F: CoreLoweringFamily> {
     index_equations: Vec<PendingIndexEquation>,
     index_restriction_uses: Vec<IndexRestrictionUse>,
     index_restriction_evidence: IndexRestrictionEvidence,
+    replaying_index_uses: bool,
 
     authenticated_inference_solutions: HashSet<InferenceVariableId>,
     support_projections: support_projection::SupportProjections,
@@ -3939,6 +3940,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             index_equations: Vec::new(),
             index_restriction_uses: Vec::new(),
             index_restriction_evidence: IndexRestrictionEvidence::default(),
+            replaying_index_uses: false,
 
             authenticated_inference_solutions: HashSet::new(),
             support_projections: support_projection::SupportProjections::default(),
@@ -4051,6 +4053,26 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         Self::for_module_with_prepared_builder(module, registry, type_work, coverage_work, builder)
     }
 
+    #[inline(never)]
+    fn for_module_boxed(
+        module: &ResolvedModule,
+        registry: Arc<ResolvedRegistry>,
+        type_work: &mut TypeWorkBudget,
+        coverage_work: UsefulnessBudget,
+        primary_work: Option<TypeWorkBudget>,
+        rewrite_work: Option<TypeWorkBudget>,
+    ) -> Result<Box<Self>, TypeError> {
+        type_work.charge(1).map_err(|()| type_resource())?;
+        Ok(Box::new(Self::for_module_with_registry_and_work(
+            module,
+            registry,
+            type_work,
+            coverage_work,
+            primary_work,
+            rewrite_work,
+        )?))
+    }
+
     fn for_module_with_prepared_builder(
         module: &ResolvedModule,
         registry: Arc<ResolvedRegistry>,
@@ -4104,6 +4126,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             index_equations: Vec::new(),
             index_restriction_uses: Vec::new(),
             index_restriction_evidence: IndexRestrictionEvidence::default(),
+            replaying_index_uses: false,
 
             authenticated_inference_solutions: HashSet::new(),
             support_projections: support_projection::SupportProjections::default(),
@@ -4468,6 +4491,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             index_equations: Vec::new(),
             index_restriction_uses: Vec::new(),
             index_restriction_evidence: IndexRestrictionEvidence::default(),
+            replaying_index_uses: false,
 
             authenticated_inference_solutions: HashSet::new(),
             support_projections: support_projection::SupportProjections::default(),
@@ -5376,6 +5400,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             index_equations: Vec::new(),
             index_restriction_uses: Vec::new(),
             index_restriction_evidence: IndexRestrictionEvidence::default(),
+            replaying_index_uses: false,
 
             authenticated_inference_solutions: HashSet::new(),
             support_projections: support_projection::SupportProjections::default(),
@@ -6018,7 +6043,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             generated_type_variables: GeneratedTypeVariableRegistry::default(),
             imported_type_origins: HashMap::new(),
             next_generated_type_variable: u32::MAX,
-            index_restriction_evidence: IndexRestrictionEvidence::default(),
+            index_restrictions: None,
         };
 
         self.evidence_lowering = Some(lowering);
@@ -7249,6 +7274,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         fact: &TypeFact,
         rigid: bool,
         origin: Span,
+        target: Option<IndexRestrictionTarget>,
     ) -> Result<(Type, Vec<Type>, Vec<EffectRow>), TypeError> {
         if fact.quantified.is_empty() {
             return Ok((
@@ -7394,7 +7420,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 )
             })?;
             let instantiated = IterativeTypeOwner::new(instantiated);
-            if self.purpose == ElaborationPurpose::ModuleCheck && self.checked_body_owner.is_some()
+            if self.purpose == ElaborationPurpose::ModuleCheck
+                && let (Some((_, owner)), Some(target)) = (self.checked_body_owner, target)
             {
                 let actuals = OwnedArgumentBuffer::retain_actuals(
                     &fact.quantified,
@@ -7408,12 +7435,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 self.index_restriction_uses
                     .try_reserve(actuals.len())
                     .map_err(|_| type_resource())?;
-                for ((formal, _), argument) in fact.quantified.iter().zip(actuals.into_vec()) {
+                for (position, ((formal, _), argument)) in
+                    fact.quantified.iter().zip(actuals.into_vec()).enumerate()
+                {
                     self.index_restriction_uses.push(IndexRestrictionUse {
                         formal: Some(*formal),
                         argument: crate::types::IterativeArgumentOwner::new(argument),
                         span: origin,
-                        installed: None,
+                        site: IndexRestrictionSite { owner, target },
+                        position,
+                        installation: None,
                     });
                 }
             }
@@ -7433,28 +7464,54 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         &mut self,
         arguments: &[crate::types::KindedArgument],
         span: Span,
+        target: IndexRestrictionTarget,
     ) -> Result<(), TypeError> {
         if self.purpose != ElaborationPurpose::ModuleCheck {
             return Ok(());
         }
-        let arguments =
-            crate::types::clone_kinded_arguments_with_budget(arguments.iter(), &mut self.type_work)
-                .map_err(|()| type_resource())?;
-        self.type_work
-            .charge(arguments.len())
-            .map_err(|()| type_resource())?;
-        self.index_restriction_uses
-            .try_reserve(arguments.len())
-            .map_err(|_| type_resource())?;
-        for argument in arguments.into_vec() {
-            self.index_restriction_uses.push(IndexRestrictionUse {
-                formal: None,
-                argument: crate::types::IterativeArgumentOwner::new(argument),
-                span,
-                installed: None,
-            });
+        retain_index_key_uses(
+            &mut self.index_restriction_uses,
+            arguments,
+            span,
+            IndexRestrictionSite {
+                owner: self.checked_body_owner.ok_or_else(invalid_state)?.1,
+                target,
+            },
+            &mut self.type_work,
+        )
+        .map_err(|()| type_resource())
+    }
+
+    fn retain_installed_index_key(
+        &mut self,
+        key: &crate::types::EffectInstance,
+        span: Span,
+        installation: IndexInstallation,
+    ) -> Result<(), TypeError> {
+        let start = self.index_restriction_uses.len();
+        self.retain_index_key(
+            key.arguments(),
+            span,
+            IndexRestrictionTarget::Effect(key.effect()),
+        )?;
+        for record in &mut self.index_restriction_uses[start..] {
+            record.installation = Some(installation);
         }
         Ok(())
+    }
+
+    fn retain_type_index_keys(&mut self, ty: &Type, span: Span) -> Result<(), TypeError> {
+        if self.purpose != ElaborationPurpose::ModuleCheck {
+            return Ok(());
+        }
+        retain_type_index_key_uses(
+            &mut self.index_restriction_uses,
+            ty,
+            span,
+            self.checked_body_owner.ok_or_else(invalid_state)?.1,
+            &mut self.type_work,
+        )
+        .map_err(|()| type_resource())
     }
 
     fn close_index_restrictions(
@@ -7467,55 +7524,63 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         for scheme in schemes.iter() {
             let span = scheme.origin.primary_span();
             for requirement in &scheme.scheme.requirements {
-                self.retain_index_key(requirement.arguments(), span)?;
+                retain_index_key_uses(
+                    &mut self.index_restriction_uses,
+                    requirement.arguments(),
+                    span,
+                    IndexRestrictionSite {
+                        owner: scheme.binder,
+                        target: IndexRestrictionTarget::Interface(
+                            requirement.application().interface(),
+                        ),
+                    },
+                    &mut self.type_work,
+                )
+                .map_err(|()| type_resource())?;
             }
             if let Some(fixed) = &scheme.fixed_effects {
                 for slot in &fixed.slots {
-                    self.retain_index_key(slot.key.arguments(), span)?;
+                    retain_index_key_uses(
+                        &mut self.index_restriction_uses,
+                        slot.key.arguments(),
+                        span,
+                        IndexRestrictionSite {
+                            owner: scheme.binder,
+                            target: IndexRestrictionTarget::Effect(slot.key.effect()),
+                        },
+                        &mut self.type_work,
+                    )
+                    .map_err(|()| type_resource())?;
                 }
             }
-            let mut keys = Vec::new();
-            crate::types::visit_type_structure_and_instances_with_budget(
+            retain_type_index_key_uses(
+                &mut self.index_restriction_uses,
                 scheme.scheme.value_type(),
+                span,
+                scheme.binder,
                 &mut self.type_work,
-                |_, _| Ok(false),
-                |instance, work| {
-                    work.charge(1)?;
-                    keys.try_reserve(1).map_err(|_| ())?;
-                    keys.push(clone_effect_instance_with_budget(instance, work).map_err(|_| ())?);
-                    Ok(false)
-                },
             )
             .map_err(|()| type_resource())?;
-            for key in keys {
-                self.retain_index_key(key.arguments(), span)?;
-            }
         }
 
-        let mut imported_formals = Vec::new();
+        let mut imported_schemes = Vec::new();
         let mut restricted = HashSet::new();
         for imported in module.imported_facts().globals() {
             if imported.scheme.type_parameters.is_empty() {
                 continue;
             }
-            self.type_work
-                .charge(1 + imported.scheme.type_parameters.len())
-                .map_err(|()| type_resource())?;
-            let mut formals = Vec::new();
-            formals
-                .try_reserve_exact(imported.scheme.type_parameters.len())
-                .map_err(|_| type_resource())?;
-            formals.extend(imported.scheme.type_parameters.iter().map(|(id, _)| *id));
-            retain_imported_index_formals(
-                &formals,
-                imported.scheme.index_free_parameters(),
-                &mut restricted,
-                &mut self.type_work,
-            )?;
-            imported_formals
+            retain_imported_index_formals(&imported.scheme, &mut restricted, &mut self.type_work)?;
+            self.type_work.charge(1).map_err(|()| type_resource())?;
+            imported_schemes
                 .try_reserve(1)
                 .map_err(|_| type_resource())?;
-            imported_formals.push((imported.binder, formals.into_boxed_slice()));
+            imported_schemes.push(IndexRestrictionImport {
+                binder: imported.binder,
+                scheme: imported
+                    .scheme
+                    .clone_with_budget(&mut self.type_work)
+                    .map_err(|()| type_resource())?,
+            });
         }
         let mut uses = std::mem::take(&mut self.index_restriction_uses);
         for record in &mut uses {
@@ -7546,7 +7611,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         }
         self.index_restriction_evidence = IndexRestrictionEvidence {
             uses,
-            imported_formals,
+            imported_schemes,
         };
         Ok(())
     }
@@ -8308,7 +8373,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 ty: value_type.into_inner(),
                 quantified: fact_parameters,
             });
-            let (ty, arguments, row_arguments) = self.instantiate(&fact, false, span)?;
+            let (ty, arguments, row_arguments) = self.instantiate(
+                &fact,
+                false,
+                span,
+                Some(IndexRestrictionTarget::Method(method)),
+            )?;
             let ty = IterativeTypeOwner::new(ty);
             let arguments = OwnedTypeBuffer(arguments);
             let interface_parameter_count = method_fact.interface_parameters().len();
@@ -8337,15 +8407,27 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     &mut self.type_work,
                 )?,
             );
-            self.retain_index_key(application.arguments(), span)?;
+            self.retain_index_key(
+                application.arguments(),
+                span,
+                IndexRestrictionTarget::Interface(interface),
+            )?;
             for method_argument in method_arguments {
                 let argument = crate::types::IterativeArgumentOwner::new(
                     crate::types::KindedArgument::TypeArg(self.clone_type(method_argument)?),
                 );
-                self.retain_index_key(std::slice::from_ref(&*argument), span)?;
+                self.retain_index_key(
+                    std::slice::from_ref(&*argument),
+                    span,
+                    IndexRestrictionTarget::Method(method),
+                )?;
             }
             if let Some(operation) = &occurrence.effect_method {
-                self.retain_index_key(operation.requirement.key.arguments(), span)?;
+                self.retain_index_key(
+                    operation.requirement.key.arguments(),
+                    span,
+                    IndexRestrictionTarget::Effect(operation.requirement.key.effect()),
+                )?;
                 let handler =
                     crate::types::KindedArgument::TypeArg(self.fresh_inference(&Kind::Type, span)?);
                 let answer =
@@ -11304,6 +11386,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         quantifiers: Option<&[InferenceVariableId]>,
     ) -> Result<(), TypeError> {
         use crate::types::IndexAtom;
+        let mut failure: Option<Diagnostic<TypeReason>> = None;
         for position in 0..self.index_equations.len() {
             let (left, right, origin) = self.zonk_index_equation(position)?;
             if quantifiers.is_some_and(|vars| {
@@ -11324,16 +11407,30 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 } else {
                     TypeReason::UnequalIndexEquation
                 };
-                return Err(index_equation_error(
-                    reason,
-                    origin,
-                    &left,
-                    &right,
-                    &self.registry,
-                ));
+                let equation = format!(
+                    "{} = {}",
+                    self.registry.display_index(&left),
+                    self.registry.display_index(&right),
+                );
+                if let Some(diagnostic) = &mut failure {
+                    self.type_work.charge(1).map_err(|()| type_resource())?;
+                    diagnostic
+                        .related
+                        .try_reserve(1)
+                        .map_err(|_| type_resource())?;
+                    diagnostic.related.push(SourceLabel::new(origin, equation));
+                } else {
+                    let mut diagnostic =
+                        Diagnostic::new(reason, SourceLabel::new(origin, "index equation"));
+                    diagnostic.expected = Some(equation);
+                    if self.hole_probe.is_none() {
+                        return Err(TypeError::source(diagnostic));
+                    }
+                    failure = Some(diagnostic);
+                }
             }
         }
-        Ok(())
+        failure.map_or(Ok(()), |diagnostic| Err(TypeError::source(diagnostic)))
     }
 
     /// Unifies the alternating Type/owner-argument/row graph on one work stack.
@@ -14894,7 +14991,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         &mut self,
         source: &'a crate::resolved::ResolvedLexicalEvidence,
     ) -> Result<Box<LexicalEvidenceProgress<'a>>, TypeError> {
-        if self.selection.is_some() && source.checked.get().is_some() {
+        if self.selection.is_some() && !self.replaying_index_uses && source.checked.get().is_some()
+        {
             return Err(invalid_state());
         }
         let interface = source.application.interface.id;
@@ -14998,7 +15096,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             application_arguments = retained.into_boxed_slice();
         }
         let application = InterfaceApplication::new_kinded(interface, application_arguments);
-        self.retain_index_key(application.arguments(), source.application.span)?;
+        self.retain_index_key(
+            application.arguments(),
+            source.application.span,
+            IndexRestrictionTarget::Interface(interface),
+        )?;
         let mut methods = Vec::new();
         self.constraint_work
             .charge(method_ids.len())
@@ -15476,20 +15578,22 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     &mut self.constraint_work,
                 )
                 .map_err(|error| selection_failure(error, Some(source.application.span)))?;
-            source
-                .checked
-                .fill(crate::interface::CheckedLexicalEvidence {
-                    id: source.id,
-                    application: fact_application,
-                    methods: checked_methods.into_boxed_slice(),
-                })
-                .map_err(|()| invalid_state())?;
-            // Clone only after filling: unfilled lexical slots clone as a new
-            // transaction, whereas this fragment must retain the exact fact.
-            self.checked_lexical_sources.push(CheckedLexicalSource {
-                slot: source.checked.clone(),
-                span: source.span,
-            });
+            if !self.replaying_index_uses {
+                source
+                    .checked
+                    .fill(crate::interface::CheckedLexicalEvidence {
+                        id: source.id,
+                        application: fact_application,
+                        methods: checked_methods.into_boxed_slice(),
+                    })
+                    .map_err(|()| invalid_state())?;
+                // Clone only after filling: unfilled lexical slots clone as a new
+                // transaction, whereas this fragment must retain the exact fact.
+                self.checked_lexical_sources.push(CheckedLexicalSource {
+                    slot: source.checked.clone(),
+                    span: source.span,
+                });
+            }
         }
         Ok(ElaboratedDeclaration::Evidence {
             source: source.id,
@@ -16452,7 +16556,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             .ok_or_else(|| handler_selection_failure(HandlerSelectionCause::NoRoute, span))?;
         let fact = context.fact(binder).ok_or_else(invalid_state)?;
         let rigid = self.monomorphic_recursive.contains(&binder);
-        let (ty, arguments, row_arguments) = self.instantiate(fact, rigid, span)?;
+        let (ty, arguments, row_arguments) = self.instantiate(
+            fact,
+            rigid,
+            span,
+            Some(IndexRestrictionTarget::Global(binder)),
+        )?;
         if let Some(pins) = &occurrence.fixed_arguments {
             let types = fact
                 .quantified
@@ -17406,12 +17515,17 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     provenance: scheme_provenance,
                     quantified: quantified.into_boxed_slice(),
                 });
-                let (ty, arguments, row_arguments) =
-                    self.instantiate(&fact, false, current.span)?;
+                let (ty, arguments, row_arguments) = self.instantiate(
+                    &fact,
+                    false,
+                    current.span,
+                    Some(IndexRestrictionTarget::Constructor(occurrence.constructor)),
+                )?;
                 if !row_arguments.is_empty() {
                     return Err(invalid_state());
                 }
                 let ty = IterativeTypeOwner::new(ty);
+                self.retain_type_index_keys(&ty, current.span)?;
                 let arguments = OwnedTypeBuffer(arguments);
                 let TypeFact {
                     ty: fact_ty,
@@ -17583,7 +17697,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             )
             .map_err(|()| type_resource())?;
             let owner = self.checked_body_owner.map(|(_, owner)| owner);
-            let mut index_equations = Vec::new();
+            let mut equations = Vec::new();
             for position in 0..self.index_equations.len() {
                 if self.index_equations[position].owner != owner {
                     continue;
@@ -17595,32 +17709,59 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     .is_eq()
                 {
                     self.type_work.charge(1).map_err(|()| type_resource())?;
-                    index_equations
-                        .try_reserve(1)
-                        .map_err(|_| type_resource())?;
-                    index_equations.push(format!(
-                        "{} = {}",
-                        self.registry.display_index(&left),
-                        self.registry.display_index(&right)
-                    ));
+                    equations.try_reserve(1).map_err(|_| type_resource())?;
+                    equations.push((left, right));
                 }
             }
+            let render_equation = |left, right| {
+                format!(
+                    "{} = {}",
+                    self.registry.display_index(left),
+                    self.registry.display_index(right)
+                )
+            };
             if unresolved || open || !computation.closed {
-                let error = inference_failure(
-                    TypeReason::SynthesisUnresolved,
-                    span,
-                    "the hole requires a closed expected computation type",
-                );
-                if let Some(equation) = index_equations.first() {
+                let relevant =
+                    relevant_index_equations(&expected, &equations, &mut self.type_work)?;
+                if relevant.iter().any(|&connected| connected) {
                     let mut diagnostic = Diagnostic::new(
                         TypeReason::OpenIndexHole,
                         SourceLabel::new(span, "open index at source hole"),
                     );
-                    diagnostic.expected = Some(equation.clone());
+                    let mut display = String::new();
+                    for ((left, right), connected) in equations.iter().zip(relevant) {
+                        if connected {
+                            let text = render_equation(left, right);
+                            self.type_work
+                                .charge(1 + text.len())
+                                .map_err(|()| type_resource())?;
+                            display
+                                .try_reserve(1 + text.len())
+                                .map_err(|_| type_resource())?;
+                            if !display.is_empty() {
+                                display.push('\n');
+                            }
+                            display.push_str(&text);
+                        }
+                    }
+                    diagnostic.expected = Some(display);
                     return Err(TypeError::source(diagnostic));
                 }
-                return Err(error);
+                return Err(inference_failure(
+                    TypeReason::SynthesisUnresolved,
+                    span,
+                    "the hole requires a closed expected computation type",
+                ));
             }
+            let mut index_equations = Vec::new();
+            index_equations
+                .try_reserve_exact(equations.len())
+                .map_err(|_| type_resource())?;
+            index_equations.extend(
+                equations
+                    .iter()
+                    .map(|(left, right)| render_equation(left, right)),
+            );
             let mut bindings = Vec::new();
             for (name, term) in &site.bindings {
                 self.type_work.charge(1).map_err(|()| type_resource())?;
@@ -17922,6 +18063,19 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         match task {
             ElaborationTask::Equation(_) => return Err(invalid_state()),
             ElaborationTask::RetainLocalNewtype(owner) => {
+                if self.purpose == ElaborationPurpose::ModuleCheck {
+                    let nominal = self.registry.nominal(owner).ok_or_else(invalid_state)?;
+                    if let Some(representation) = &nominal.representation {
+                        retain_type_index_key_uses(
+                            &mut self.index_restriction_uses,
+                            representation,
+                            nominal.origin.primary_span(),
+                            self.checked_body_owner.ok_or_else(invalid_state)?.1,
+                            &mut self.type_work,
+                        )
+                        .map_err(|()| type_resource())?;
+                    }
+                }
                 declarations.push(ElaboratedDeclaration::Newtype(owner));
             }
             ElaborationTask::Synthesize { .. } => return Err(invalid_state()),
@@ -18074,6 +18228,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             ElaborationTask::BeginRecursiveGroup(group) => {
                 for member in &group.members {
                     validate_recursive_member(group, member, &self.registry)?;
+                    self.retain_type_index_keys(&member.annotation.ty, member.annotation.span)?;
                 }
                 for member in &group.members {
                     let mut expected =
@@ -19585,7 +19740,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         if self.purpose != ElaborationPurpose::ModuleCheck {
             return Ok(());
         }
-        self.retain_index_key(key.arguments(), span)?;
+        self.retain_index_key(
+            key.arguments(),
+            span,
+            IndexRestrictionTarget::Effect(key.effect()),
+        )?;
         let handler =
             IterativeArgumentOwner::new(KindedArgument::TypeArg(self.clone_type(handler)?));
         let answer = IterativeArgumentOwner::new(KindedArgument::TypeArg(self.clone_type(answer)?));
@@ -19625,7 +19784,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             .map(IterativeArgumentOwner::into_inner)
             .collect();
         let application = InterfaceApplication::new_kinded(interface, arguments);
-        self.retain_index_key(application.arguments(), span)?;
+        self.retain_index_key(
+            application.arguments(),
+            span,
+            IndexRestrictionTarget::Interface(interface),
+        )?;
         let selector = self.selection.as_ref().ok_or_else(invalid_state)?;
         selector
             .check_installation(
@@ -21947,6 +22110,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 None,
             ));
         }
+        if let Some(payload_type) = payload_type.as_deref() {
+            self.retain_type_index_keys(payload_type, whole_pattern.span)?;
+        }
         let mut payload_contains_newtype = false;
         let mut payload_pattern_count = 0usize;
         let checked_payload = match (payload, payload_type.as_deref()) {
@@ -22031,6 +22197,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         finish_expected: Option<ProvenancedType>,
         tasks: &mut ElaborationTaskBuffer<'a>,
     ) -> Result<(), TypeError> {
+        if let Some(annotation) = &binding.annotation {
+            self.retain_type_index_keys(&annotation.ty, annotation.span)?;
+        }
         let mut expected = expected.map(ProvenancedTypeOwner::new);
         let mut finish_expected = finish_expected.map(ProvenancedTypeOwner::new);
         if let Some(expected) = expected.as_mut() {
@@ -22234,15 +22403,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
     ) -> Result<(), TypeError> {
         if selection.predicates.is_empty() {
             for key in &selection.installed_keys {
-                let first = self.index_restriction_uses.len();
-                self.retain_index_key(key.arguments(), selection.span)?;
-                if let Some((_, owner)) = self.checked_body_owner {
-                    for (position, use_record) in
-                        self.index_restriction_uses[first..].iter_mut().enumerate()
-                    {
-                        use_record.installed = Some((owner, key.effect(), position));
-                    }
-                }
+                self.retain_installed_index_key(key, selection.span, IndexInstallation::Exact)?;
             }
         }
         if !selection.has_routes() {
@@ -22307,7 +22468,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     .installed_keys
                     .get(key)
                     .ok_or_else(invalid_state)?;
-                self.retain_index_key(installed_key.arguments(), predicate.span)?;
+                self.retain_installed_index_key(
+                    installed_key,
+                    predicate.span,
+                    IndexInstallation::Deferred,
+                )?;
                 let binder = *selection.slots.get(slot).ok_or_else(invalid_state)?;
                 let target = targets.get_mut(key).ok_or_else(invalid_state)?;
                 if target.replace(binder).is_some() {
@@ -25399,6 +25564,14 @@ fn selection_failure(error: SelectionFailure, span: Option<Span>) -> TypeError {
             ),
             None => invalid_state(),
         },
+        SelectionFailure::IndexedKey { span: cause } => match cause.or(span) {
+            Some(span) => inference_failure(
+                TypeReason::IndexedKey,
+                span,
+                "this actual argument must be free of algebraic indices",
+            ),
+            None => invalid_state(),
+        },
         SelectionFailure::Kind {
             context,
             span: retained_span,
@@ -26740,7 +26913,7 @@ fn check_module_attempt<
         constraint_work,
         type_work,
     )?;
-    let mut elaborator = CoreElaborator::<F>::for_module_with_registry_and_work(
+    let mut elaborator = CoreElaborator::<F>::for_module_boxed(
         resolved,
         registry,
         type_work,
@@ -26750,6 +26923,7 @@ fn check_module_attempt<
     )?;
     elaborator.quote_syntax_work = syntax_work.as_deref_mut().map(std::mem::take);
     elaborator.hole_probe = probe.as_deref_mut().and_then(Option::take);
+    let replay_syntax_work = elaborator.quote_syntax_work.clone();
     let result: Result<_, TypeError> = (|| {
         if let Some((requested, _)) = escape.as_ref() {
             elaborator
@@ -26764,25 +26938,13 @@ fn check_module_attempt<
                 .escape_result_requests
                 .extend_from_slice(requested);
         }
-        elaborator.install_quote_sites(resolved.module(), resolved.quote_sites())?;
-        elaborator.install_advance_sites(resolved.advance_sites())?;
-        let mut schemes = elaborator.checked_module_schemes(resolved.definitions())?;
-        expand_global_implications(
+        let mut schemes = prepare_module_body_schemes(
+            &mut elaborator,
             resolved,
-            &interface_facts,
-            &mut schemes,
-            constraint_work,
-            &mut elaborator.type_work,
-        )?;
-        elaborator.selection = Some(build_evidence_selector(
-            resolved,
-            &elaborator.registry,
-            &schemes,
             &interface_facts,
             &checked_implementations,
-            &mut elaborator.type_work,
             constraint_work,
-        )?);
+        )?;
         let mut started_bodies = Vec::new();
         let (mut implementation_facts, publication, globals) = elaborator.check_module_bodies(
             resolved,
@@ -26794,6 +26956,26 @@ fn check_module_attempt<
             constraint_work,
         )?;
         elaborator.check_deferred_value_restrictions()?;
+        let mut replay_work = TypeWorkBudget::with_limit(elaborator.type_work.limit());
+        let index_restriction_replay = if publish
+            && elaborator
+                .index_restriction_evidence
+                .needs_replay(resolved, &mut replay_work)?
+        {
+            Some(replay_module_index_uses::<F>(
+                resolved,
+                (
+                    &checked_interfaces,
+                    &interface_facts,
+                    &checked_implementations,
+                ),
+                &mut replay_work,
+                replay_syntax_work,
+                elaborator.hole_probe.as_deref(),
+            )?)
+        } else {
+            None
+        };
         let selector = elaborator.selection.as_ref().ok_or_else(invalid_state)?;
         audit_checked_body_evidence(
             resolved.definitions(),
@@ -27023,6 +27205,7 @@ fn check_module_attempt<
             publication,
             globals,
             physical_bindings,
+            index_restriction_replay,
         ))
     })();
     if let (Some(destination), Some(work)) = (syntax_work, elaborator.quote_syntax_work.take()) {
@@ -27045,6 +27228,7 @@ fn check_module_attempt<
         publication,
         globals,
         physical_bindings,
+        index_restriction_replay,
     ) = result?;
     let imported_implementation_count = resolved.imported_facts().implementations().count();
     let local_implementation_count = resolved.implementations().len();
@@ -27083,6 +27267,7 @@ fn check_module_attempt<
         resolved.implementations().len(),
     )?;
     let escape_results = std::mem::take(&mut elaborator.escape_results);
+    type_work.charge(1).map_err(|()| type_resource())?;
     let typed_fragment = F::retain_checked_fragment(CheckedTypedFragment {
         builder: elaborator.builder,
         globals,
@@ -27099,7 +27284,10 @@ fn check_module_attempt<
         generated_type_variables: elaborator.generated_type_variables,
         imported_type_origins: elaborator.imported_type_origins,
         next_generated_type_variable: elaborator.next_generated_type_variable,
-        index_restriction_evidence: elaborator.index_restriction_evidence,
+        index_restrictions: Some(Box::new(IndexRestrictionPublication {
+            recorded: elaborator.index_restriction_evidence,
+            replayed: index_restriction_replay,
+        })),
     });
     let evidence = publication
         .prepare_publication()
@@ -27143,6 +27331,113 @@ fn check_module_attempt<
         *destination = escape_results;
     }
     finish(Some(checked))
+}
+
+fn prepare_module_body_schemes<F: CoreLoweringFamily>(
+    elaborator: &mut CoreElaborator<F>,
+    module: &ResolvedModule,
+    interface_facts: &[crate::resolved::SharedCheckedInterfaceFact],
+    implementations: &[CheckedImplementation],
+    constraints: &mut InterfaceConstraintBudget,
+) -> Result<Vec<CheckedGlobalScheme>, TypeError> {
+    elaborator.install_quote_sites(module.module(), module.quote_sites())?;
+    elaborator.install_advance_sites(module.advance_sites())?;
+    let mut schemes = elaborator.checked_module_schemes(module.definitions())?;
+    expand_global_implications(
+        module,
+        interface_facts,
+        &mut schemes,
+        constraints,
+        &mut elaborator.type_work,
+    )?;
+    elaborator.selection = Some(build_evidence_selector(
+        module,
+        &elaborator.registry,
+        &schemes,
+        interface_facts,
+        implementations,
+        &mut elaborator.type_work,
+        constraints,
+    )?);
+    Ok(schemes)
+}
+
+// The resolved tree already contains the winning candidates. Replay before
+// evidence publication so the fresh checker cannot read primary selections.
+#[inline(never)]
+fn replay_module_index_uses<F: CoreLoweringFamily>(
+    module: &ResolvedModule,
+    (interfaces, facts, implementations): (
+        &[CheckedInterface],
+        &[crate::resolved::SharedCheckedInterfaceFact],
+        &[CheckedImplementation],
+    ),
+    work: &mut TypeWorkBudget,
+    syntax: Option<crate::syntax_resource::SyntaxBudget>,
+    probe: Option<&SynthesisProbe>,
+) -> Result<IndexRestrictionEvidence, TypeError> {
+    let registry = Arc::new(
+        module
+            .registry()
+            .checker_view(module.imported_facts(), work)
+            .map_err(resolved_build_error)?,
+    );
+    let mut elaborator = CoreElaborator::<F>::for_module_boxed(
+        module,
+        registry,
+        work,
+        UsefulnessBudget::default(),
+        None,
+        None,
+    )?;
+    elaborator.replaying_index_uses = true;
+    elaborator.quote_syntax_work = syntax;
+    if let Some(probe) = probe {
+        let mut sites = HashMap::new();
+        elaborator
+            .type_work
+            .charge(probe.sites.len())
+            .map_err(|()| type_resource())?;
+        sites
+            .try_reserve(probe.sites.len())
+            .map_err(|_| type_resource())?;
+        for &span in probe.sites.keys() {
+            sites.insert(
+                span,
+                SynthesisProbeSite {
+                    bindings: Vec::new(),
+                    request: None,
+                    waiting: false,
+                    seen: true,
+                },
+            );
+        }
+        elaborator.hole_probe = Some(Box::new(SynthesisProbe {
+            sites,
+            requested: None,
+            computations: Vec::new(),
+        }));
+    }
+    let mut constraints = InterfaceConstraintBudget::default();
+    let mut schemes = prepare_module_body_schemes(
+        &mut elaborator,
+        module,
+        facts,
+        implementations,
+        &mut constraints,
+    )?;
+    let checked = elaborator.check_module_bodies(
+        module,
+        &mut schemes,
+        interfaces,
+        facts,
+        implementations,
+        &mut Vec::new(),
+        &mut constraints,
+    )?;
+    // Drop the replay's uncommitted choices with its temporary Core.
+    drop(checked);
+    Ok(std::mem::take(&mut elaborator.index_restriction_evidence))
 }
 
 fn implication_interface_fact<'a>(
@@ -28315,7 +28610,7 @@ pub(crate) struct CheckedTypedFragment<F: CoreOperationFamily> {
     generated_type_variables: GeneratedTypeVariableRegistry,
     imported_type_origins: HashMap<TypeVariableId, GeneratedTypeOrigin>,
     next_generated_type_variable: u32,
-    index_restriction_evidence: IndexRestrictionEvidence,
+    index_restrictions: Option<Box<IndexRestrictionPublication>>,
 }
 
 fn checked_binding_dependencies<S: CoreOperationFamily>(
@@ -28470,33 +28765,80 @@ pub(crate) enum CheckedTypedModule {
 }
 
 impl CheckedTypedModule {
+    #[cfg(test)]
+    pub(crate) fn corrupt_index_use_for_test(
+        &mut self,
+        owner: BinderId,
+        callee: Option<BinderId>,
+        replacement: Option<Type>,
+    ) {
+        let evidence = match self {
+            Self::Pure(fragment) => &mut fragment.index_restrictions,
+            Self::Effect(fragment) => &mut fragment.index_restrictions,
+        };
+        let evidence = &mut evidence
+            .as_mut()
+            .expect("checked index restrictions")
+            .recorded;
+        let index = evidence
+            .uses
+            .iter()
+            .position(|record| {
+                record.site.owner == owner
+                    && match callee {
+                        Some(binder) => {
+                            record.site.target == IndexRestrictionTarget::Global(binder)
+                        }
+                        None => record.installation == Some(IndexInstallation::Deferred),
+                    }
+            })
+            .expect("fixture index use");
+        if let Some(replacement) = replacement {
+            evidence.uses[index].argument = crate::types::IterativeArgumentOwner::new(
+                crate::types::KindedArgument::TypeArg(replacement),
+            );
+        } else {
+            evidence.uses.remove(index);
+        }
+    }
+
     pub(crate) fn verify_index_restrictions<'a>(
         &self,
         schemes: &[CheckedGlobalScheme],
         definitions: &[CheckedDefinition],
         implementations: &[CheckedImplementationBody],
-        mut imported: impl FnMut(BinderId) -> Option<&'a [u32]>,
+        mut imported: impl FnMut(BinderId) -> Option<&'a ConstrainedScheme>,
         work: &mut TypeWorkBudget,
     ) -> Result<(), TypeError> {
-        let (evidence, registry, generated) = match self {
+        let (publication, registry, generated) = match self {
             Self::Pure(fragment) => (
-                &fragment.index_restriction_evidence,
+                fragment.index_restrictions.as_deref(),
                 fragment.builder.checked_fragment_registry(),
                 &fragment.generated_type_variables,
             ),
             Self::Effect(fragment) => (
-                &fragment.index_restriction_evidence,
+                fragment.index_restrictions.as_deref(),
                 fragment.builder.checked_fragment_registry(),
                 &fragment.generated_type_variables,
             ),
         };
+        let publication = publication.ok_or_else(invalid_state)?;
+        let evidence = &publication.recorded;
+        let replay = publication.replayed.as_ref();
+        evidence.authenticate_replay(replay, work)?;
         evidence.authenticate_exact_installations(definitions, implementations, work)?;
         let mut restricted = HashSet::new();
-        for (binder, formals) in &evidence.imported_formals {
-            work.charge(1).map_err(|()| type_resource())?;
-            if let Some(positions) = imported(*binder) {
-                retain_imported_index_formals(formals, positions, &mut restricted, work)?;
+        for import in &evidence.imported_schemes {
+            let verified = imported(import.binder).ok_or_else(invalid_state)?;
+            if !import
+                .scheme
+                .same_index_premise_with_budget(verified, work)
+                .map_err(|()| type_resource())?
+                || (!verified.index_free_parameters().is_empty() && replay.is_none())
+            {
+                return Err(invalid_state());
             }
+            retain_imported_index_formals(verified, &mut restricted, work)?;
         }
         let restricted =
             solve_index_restrictions(&evidence.uses, restricted, registry, generated, work)?;
@@ -30473,22 +30815,6 @@ fn schedule_left<'a>(
     });
 }
 
-fn index_equation_error(
-    reason: TypeReason,
-    origin: Span,
-    left: &crate::types::AlgebraicIndex,
-    right: &crate::types::AlgebraicIndex,
-    registry: &ResolvedRegistry,
-) -> TypeError {
-    let mut diagnostic = Diagnostic::new(reason, SourceLabel::new(origin, "index equation"));
-    diagnostic.expected = Some(format!(
-        "{} = {}",
-        registry.display_index(left),
-        registry.display_index(right),
-    ));
-    TypeError::source(diagnostic)
-}
-
 fn invalid_state() -> TypeError {
     TypeError::Internal(ElaborationFailure::InvalidState)
 }
@@ -31997,16 +32323,168 @@ struct IndexRestrictionUse {
     formal: Option<TypeVariableId>,
     argument: crate::types::IterativeArgumentOwner,
     span: Span,
-    installed: Option<(BinderId, crate::types::EffectId, usize)>,
+    site: IndexRestrictionSite,
+    position: usize,
+    installation: Option<IndexInstallation>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum IndexInstallation {
+    Exact,
+    Deferred,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct IndexRestrictionSite {
+    owner: BinderId,
+    target: IndexRestrictionTarget,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum IndexRestrictionTarget {
+    Global(BinderId),
+    Constructor(ConstructorId),
+    Method(MethodId),
+    Interface(InterfaceId),
+    Effect(crate::types::EffectId),
+}
+
+#[derive(Debug)]
+struct IndexRestrictionPublication {
+    recorded: IndexRestrictionEvidence,
+    replayed: Option<IndexRestrictionEvidence>,
 }
 
 #[derive(Debug, Default)]
 struct IndexRestrictionEvidence {
     uses: Vec<IndexRestrictionUse>,
-    imported_formals: Vec<(BinderId, Box<[TypeVariableId]>)>,
+    imported_schemes: Vec<IndexRestrictionImport>,
+}
+
+#[derive(Debug)]
+struct IndexRestrictionImport {
+    binder: BinderId,
+    scheme: ConstrainedScheme,
+}
+
+fn retain_index_key_uses(
+    uses: &mut Vec<IndexRestrictionUse>,
+    arguments: &[crate::types::KindedArgument],
+    span: Span,
+    site: IndexRestrictionSite,
+    work: &mut TypeWorkBudget,
+) -> Result<(), ()> {
+    let arguments = crate::types::clone_kinded_arguments_with_budget(arguments.iter(), work)?;
+    work.charge(arguments.len())?;
+    uses.try_reserve(arguments.len()).map_err(|_| ())?;
+    uses.extend(
+        arguments
+            .into_vec()
+            .into_iter()
+            .enumerate()
+            .map(|(position, argument)| IndexRestrictionUse {
+                formal: None,
+                argument: crate::types::IterativeArgumentOwner::new(argument),
+                span,
+                site,
+                position,
+                installation: None,
+            }),
+    );
+    Ok(())
+}
+
+fn retain_type_index_key_uses(
+    uses: &mut Vec<IndexRestrictionUse>,
+    ty: &Type,
+    span: Span,
+    owner: BinderId,
+    work: &mut TypeWorkBudget,
+) -> Result<(), ()> {
+    crate::types::visit_type_structure_and_instances_with_budget(
+        ty,
+        work,
+        |_, _| Ok(false),
+        |instance, work| {
+            let site = IndexRestrictionSite {
+                owner,
+                target: IndexRestrictionTarget::Effect(instance.effect()),
+            };
+            retain_index_key_uses(uses, instance.arguments(), span, site, work)?;
+            Ok(false)
+        },
+    )?;
+    Ok(())
 }
 
 impl IndexRestrictionEvidence {
+    fn needs_replay(
+        &self,
+        module: &ResolvedModule,
+        work: &mut TypeWorkBudget,
+    ) -> Result<bool, TypeError> {
+        work.charge(1 + self.uses.len() + self.imported_schemes.len())
+            .map_err(|()| type_resource())?;
+        Ok(!module.interfaces().is_empty()
+            || !module.effects().is_empty()
+            || module.imported_facts().interface_imports().next().is_some()
+            || module.imported_facts().effects().next().is_some()
+            || self.uses.iter().any(|record| record.formal.is_none())
+            || self
+                .imported_schemes
+                .iter()
+                .any(|import| !import.scheme.index_free_parameters().is_empty()))
+    }
+
+    fn authenticate_replay(
+        &self,
+        replay: Option<&Self>,
+        work: &mut TypeWorkBudget,
+    ) -> Result<(), TypeError> {
+        let Some(replay) = replay else {
+            work.charge(self.uses.len()).map_err(|()| type_resource())?;
+            if self.uses.iter().any(|record| record.formal.is_none()) {
+                return Err(invalid_state());
+            }
+            return Ok(());
+        };
+        if self.uses.len() != replay.uses.len()
+            || self.imported_schemes.len() != replay.imported_schemes.len()
+        {
+            return Err(invalid_state());
+        }
+        for (claimed, checked) in self.imported_schemes.iter().zip(&replay.imported_schemes) {
+            if claimed.binder != checked.binder
+                || !claimed
+                    .scheme
+                    .same_index_premise_with_budget(&checked.scheme, work)
+                    .map_err(|()| type_resource())?
+            {
+                return Err(invalid_state());
+            }
+        }
+        // The sequence is the occurrence ordinal in deterministic source
+        // checking order, including for repeated or generated source spans.
+        for (claimed, checked) in self.uses.iter().zip(&replay.uses) {
+            work.charge(1).map_err(|()| type_resource())?;
+            if claimed.site != checked.site
+                || claimed.span != checked.span
+                || claimed.position != checked.position
+                || claimed.formal != checked.formal
+                || claimed.installation != checked.installation
+                || !crate::types::same_kinded_argument_with_budget(
+                    &claimed.argument,
+                    &checked.argument,
+                    work,
+                )
+                .map_err(|()| type_resource())?
+            {
+                return Err(invalid_state());
+            }
+        }
+        Ok(())
+    }
+
     fn authenticate_exact_installations(
         &self,
         definitions: &[CheckedDefinition],
@@ -32018,7 +32496,11 @@ impl IndexRestrictionEvidence {
         let mut installed = HashMap::<_, Vec<_>>::new();
         for record in &self.uses {
             work.charge(1).map_err(|()| type_resource())?;
-            if let Some(site) = record.installed {
+            if record.installation == Some(IndexInstallation::Exact) {
+                let IndexRestrictionTarget::Effect(effect) = record.site.target else {
+                    return Err(invalid_state());
+                };
+                let site = (record.site.owner, effect, record.position);
                 installed.try_reserve(1).map_err(|_| type_resource())?;
                 let arguments = installed.entry((site, record.span)).or_default();
                 arguments.try_reserve(1).map_err(|_| type_resource())?;
@@ -32076,17 +32558,21 @@ impl IndexRestrictionEvidence {
 }
 
 fn retain_imported_index_formals(
-    formals: &[TypeVariableId],
-    positions: &[u32],
+    scheme: &ConstrainedScheme,
     restricted: &mut HashSet<TypeVariableId>,
     work: &mut TypeWorkBudget,
 ) -> Result<(), TypeError> {
+    let positions = scheme.index_free_parameters();
     work.charge(positions.len()).map_err(|()| type_resource())?;
     restricted
         .try_reserve(positions.len())
         .map_err(|_| type_resource())?;
     for &position in positions {
-        restricted.insert(*formals.get(position as usize).ok_or_else(invalid_state)?);
+        let (id, _) = scheme
+            .type_parameters
+            .get(position as usize)
+            .ok_or_else(invalid_state)?;
+        restricted.insert(*id);
     }
     Ok(())
 }
@@ -32194,6 +32680,64 @@ struct PendingIndexEquation {
     right: Box<crate::types::AlgebraicIndex>,
     origin: Span,
     owner: Option<BinderId>,
+}
+
+fn relevant_index_equations(
+    expected: &Type,
+    equations: &[(crate::types::AlgebraicIndex, crate::types::AlgebraicIndex)],
+    work: &mut TypeWorkBudget,
+) -> Result<Vec<bool>, TypeError> {
+    use crate::types::{IndexAtom, TypeStructureNode};
+
+    let mut variables = HashSet::new();
+    crate::types::visit_type_structure_with_budget(expected, work, |node, work| {
+        let variable = match node {
+            TypeStructureNode::Type(Type::Variable(id)) => IndexAtom::Rigid(*id),
+            TypeStructureNode::Type(Type::Inference(id)) => IndexAtom::Inference(*id),
+            TypeStructureNode::IndexAtom(
+                atom @ (IndexAtom::Rigid(_) | IndexAtom::Inference(_)),
+            ) => atom,
+            _ => return Ok(false),
+        };
+        work.charge(1)?;
+        variables.try_reserve(1).map_err(|_| ())?;
+        variables.insert(variable);
+        Ok(false)
+    })
+    .map_err(|()| type_resource())?;
+    let mut relevant = Vec::new();
+    work.charge(equations.len()).map_err(|()| type_resource())?;
+    relevant
+        .try_reserve_exact(equations.len())
+        .map_err(|_| type_resource())?;
+    relevant.resize(equations.len(), false);
+    loop {
+        let before = variables.len();
+        for ((left, right), connected) in equations.iter().zip(&mut relevant) {
+            work.charge(1).map_err(|()| type_resource())?;
+            if *connected {
+                continue;
+            }
+            let atoms = || left.atoms().chain(right.atoms());
+            for variable in atoms() {
+                work.charge(1).map_err(|()| type_resource())?;
+                if variables.contains(&variable) {
+                    *connected = true;
+                    break;
+                }
+            }
+            if *connected {
+                for variable in atoms().filter(|atom| !matches!(atom, IndexAtom::Generator(_))) {
+                    work.charge(1).map_err(|()| type_resource())?;
+                    variables.try_reserve(1).map_err(|_| type_resource())?;
+                    variables.insert(variable);
+                }
+            }
+        }
+        if variables.len() == before {
+            return Ok(relevant);
+        }
+    }
 }
 
 /// Owned roots entering the alternating type, argument, and row unification stack.
@@ -34886,6 +35430,42 @@ impl CoreElaborator<EffectOperationFamily> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn source_index_normalization_charges_a_doubling_chain() {
+        use crate::types::{AlgebraicIndex, IndexAtom};
+
+        fn double_trace(work: &mut TypeWorkBudget) -> Result<Type, ZonkFailure<()>> {
+            let parameter = InferenceVariableId::new(0);
+            let doubling = AlgebraicIndex::Trace(vec![IndexAtom::Inference(parameter); 2]);
+            let mut trace = AlgebraicIndex::Trace(vec![IndexAtom::Generator(NominalTypeId::new(
+                crate::module::ModuleId::new(0),
+                0,
+            ))])
+            .into_type();
+            for _ in 0..10 {
+                trace = zonk_index(
+                    &doubling,
+                    &HashMap::from([(parameter, trace)]),
+                    &mut |charge| match charge {
+                        ZonkWork::TypeCells(cells) => work.charge(cells),
+                        ZonkWork::Inference(_) => work.charge(1),
+                        _ => unreachable!("a trace only contains index variables"),
+                    },
+                )?;
+            }
+            Ok(trace)
+        }
+
+        assert_eq!(
+            double_trace(&mut TypeWorkBudget::with_limit(511)),
+            Err(ZonkFailure::Work(())),
+        );
+        let Type::Index(trace) = double_trace(&mut TypeWorkBudget::unbounded()).unwrap() else {
+            panic!("expected a trace");
+        };
+        assert_eq!(trace.atoms().count(), 1024);
+    }
+
+    #[test]
     fn unification_retains_kind_cause() {
         let source = SourceFile::new("unification.ash", "binder").unwrap();
         let span = source.span(ByteRange::new(0, 6).unwrap()).unwrap();
@@ -36366,6 +36946,11 @@ mod tests {
         let source = lexical_resource_source(&resolved).clone();
         let module = resolved.module();
         let checked = check_module(resolved).expect("capture fixture checks");
+        let owner = checked
+            .schemes()
+            .last()
+            .expect("the fixture entry scheme")
+            .binder;
         let linked = link_modules(
             {
                 dependencies.push(checked);
@@ -36380,6 +36965,7 @@ mod tests {
             let mut elaborator =
                 Elaborator::for_module_program(&program).expect("final elaborator");
             elaborator.purpose = ElaborationPurpose::ModuleCheck;
+            elaborator.checked_body_owner = Some((MethodEvidenceOwner::Global(owner), owner));
             let progress = elaborator
                 .prepare_lexical_evidence(&source)
                 .expect("method header");
@@ -39493,7 +40079,7 @@ mod tests {
             .charge(crate::types::TYPE_WORK_LIMIT - 16)
             .expect("the fixture leaves exactly the retained metadata cost");
         assert_eq!(
-            short.instantiate(&fact, false, span),
+            short.instantiate(&fact, false, span, None),
             Err(TypeError::Internal(
                 ElaborationFailure::TypeResourceExhausted
             ))
@@ -39507,7 +40093,7 @@ mod tests {
             .charge(crate::types::TYPE_WORK_LIMIT - 17)
             .expect("the fixture leaves metadata plus the substituted result");
         let (instantiated, arguments, row_arguments) = exact
-            .instantiate(&fact, false, span)
+            .instantiate(&fact, false, span, None)
             .expect("the exact retained allocation cost should fit");
         assert_eq!(instantiated, Type::Unit);
         assert_eq!(arguments.len(), 3);
@@ -39544,7 +40130,7 @@ mod tests {
         let mut short = Elaborator::new();
         short.type_work = TypeWorkBudget::with_limit(EXACT_WORK - 1);
         assert_eq!(
-            short.instantiate(&fact, false, span),
+            short.instantiate(&fact, false, span, None),
             Err(TypeError::Internal(
                 ElaborationFailure::TypeResourceExhausted
             ))
@@ -39555,7 +40141,7 @@ mod tests {
         let mut exact = Elaborator::new();
         exact.type_work = TypeWorkBudget::with_limit(EXACT_WORK);
         let (_, arguments, row_arguments) = exact
-            .instantiate(&fact, false, span)
+            .instantiate(&fact, false, span, None)
             .expect("the exact kinded instantiation budget should fit");
         assert!(row_arguments.is_empty());
         let [

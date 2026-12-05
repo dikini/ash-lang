@@ -427,9 +427,10 @@ where
     let mut external_def_records: HashMap<BinderId, ExternalVerifiedDefinition> = HashMap::new();
     for &summary in imported_summaries {
         work.charge(1).map_err(|()| resource())?;
-        for ext in summary.exported_external_definitions() {
-            work.charge(1 + ext.index_free_parameters.len())
-                .map_err(|()| resource())?;
+        for ext in summary
+            .exported_external_definitions_with_budget(work)
+            .map_err(|()| resource())?
+        {
             let Some(owner_mod) = ext.binder.module() else {
                 return Err(invalid());
             };
@@ -439,6 +440,16 @@ where
                     || prev.runtime_safe != ext.runtime_safe
                     || external_def_records[&ext.binder].index_free_parameters
                         != ext.index_free_parameters
+                    || match (
+                        external_def_records[&ext.binder].source_scheme.as_deref(),
+                        ext.source_scheme.as_deref(),
+                    ) {
+                        (Some(left), Some(right)) => !left
+                            .same_index_premise_with_budget(right, work)
+                            .map_err(|()| resource())?,
+                        (None, None) => false,
+                        _ => true,
+                    }
                 {
                     return Err(invalid());
                 }
@@ -504,7 +515,10 @@ where
                 runtime_safe: ext.runtime_safe,
             },
         );
-        external_def_records.insert(ext.binder, ext.clone());
+        external_def_records.insert(
+            ext.binder,
+            ext.clone_with_budget(work).map_err(|()| resource())?,
+        );
     }
 
     let imported_local_aliases: HashSet<TypeVariableId> = prepared
@@ -570,7 +584,11 @@ where
                 checked.schemes(),
                 checked.definitions(),
                 checked.implementations(),
-                |binder| external_index_restrictions.get(&binder).map(Box::as_ref),
+                |binder| {
+                    external_def_records
+                        .get(&binder)
+                        .and_then(|def| def.source_scheme.as_deref())
+                },
                 work,
             )
             .map_err(|error| {
@@ -1742,7 +1760,7 @@ fn build_verified_module_summary(
             reexported_definitions
                 .try_reserve(1)
                 .map_err(|_| resource())?;
-            reexported_definitions.push(ext.clone());
+            reexported_definitions.push(ext.clone_with_budget(work).map_err(|()| resource())?);
         }
     }
     for auth_impl in exports.implementations() {
@@ -1757,7 +1775,8 @@ fn build_verified_module_summary(
                     reexported_definitions
                         .try_reserve(1)
                         .map_err(|_| resource())?;
-                    reexported_definitions.push(ext.clone());
+                    reexported_definitions
+                        .push(ext.clone_with_budget(work).map_err(|()| resource())?);
                 }
             }
         }

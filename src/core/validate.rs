@@ -2832,6 +2832,30 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         type_binders: &CoreTypeBinders<'_>,
     ) -> Result<(), ValidationError> {
         for anchor in &self.program.method_evidence_anchors {
+            if matches!(anchor.role, MethodEvidenceAnchorRole::Instantiation { .. }) {
+                let PureExprKind::Computation(PureComputation::TypeApplication(application)) =
+                    self.pure_kind(anchor.node)?
+                else {
+                    return Err(ValidationError::with_cause(
+                        ValidationCause::ExpectedTypeApplication,
+                        Some(anchor.node),
+                    ));
+                };
+                let variables = MonotypeVariableKinds::Core(type_binders);
+                for ty in application.arguments() {
+                    let argument = crate::types::IterativeArgumentOwner::new(
+                        crate::types::KindedArgument::TypeArg(self.clone_type_charged(ty)?),
+                    );
+                    self.validate_index_free_argument(&argument, variables, Some(anchor.node))?;
+                }
+                for row in application.row_arguments() {
+                    let argument = crate::types::IterativeArgumentOwner::new(
+                        crate::types::KindedArgument::RowArg(self.clone_effect_row_charged(row)?),
+                    );
+                    self.validate_index_free_argument(&argument, variables, Some(anchor.node))?;
+                }
+                continue;
+            }
             if !matches!(anchor.role, MethodEvidenceAnchorRole::Adapter { .. }) {
                 continue;
             }
@@ -9199,16 +9223,22 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         let Some(linked) = self.linked else {
             return Ok(());
         };
-        self.ensure_index_restriction_inventory()?;
-        let inventory = self.index_restrictions.borrow();
-        let inventory = inventory
-            .as_ref()
-            .expect("completed index restriction inventory");
         let mut work =
             TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
+        let resource = || ValidationError::new(ValidationReason::Resource, None);
+        let mut schemes = HashMap::new();
+        for group in linked.groups() {
+            for scheme in group.schemes() {
+                work.charge(1).map_err(|()| resource())?;
+                if !scheme.scheme.type_parameters.is_empty() {
+                    schemes.try_reserve(1).map_err(|_| resource())?;
+                    schemes.insert(scheme.binder, &scheme.scheme);
+                }
+            }
+        }
         for group in linked.groups() {
             group
-                .verify_index_restrictions(|binder| inventory.get(&binder).copied(), &mut work)
+                .verify_index_restrictions(|binder| schemes.get(&binder).copied(), &mut work)
                 .map_err(|error| {
                     if matches!(
                         error,
@@ -10713,7 +10743,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 let mut coverage_budget = UsefulnessBudget::default();
                 for (index, arm) in match_node.arms().iter().enumerate() {
                     self.validate_origin(arm.origin(), id)?;
-                    self.validate_pattern(arm.pattern(), &scrutinee.ty, id)?;
+                    self.validate_pattern(arm.pattern(), &scrutinee.ty, type_binders, id)?;
                     if !self.value_fits_charged(&self.node(arm.body())?.ty, &node.ty)? {
                         return Err(ValidationError::new(ValidationReason::NodeType, Some(id)));
                     }
@@ -11349,10 +11379,30 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         Ok(result)
     }
 
+    fn validate_effect_type_rows(
+        &self,
+        root: &Type,
+        type_binders: &CoreTypeBinders<'_>,
+        node: NodeId,
+    ) -> Result<(), ValidationError> {
+        match self.validate_owner_kind_engine(
+            OwnerValidationRoot::TypeRows(root),
+            MonotypeVariableKinds::Core(type_binders),
+            OwnerValidationRole::FinalRows(node),
+        )? {
+            OwnerValidationOutput::Validated => Ok(()),
+            OwnerValidationOutput::Kind(_) => Err(ValidationError::with_cause(
+                ValidationCause::CoreEffectInvalidArgument,
+                Some(node),
+            )),
+        }
+    }
+
     fn validate_pattern(
         &self,
         pattern: &CorePattern,
         expected: &Type,
+        type_binders: &CoreTypeBinders<'_>,
         node: NodeId,
     ) -> Result<(), ValidationError> {
         enum Expected<'a> {
@@ -11604,11 +11654,16 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     };
                     match (payload_type, payload.as_deref()) {
                         (None, None) => {}
-                        (Some(payload_type), Some(payload_pattern)) => work.push(Task::Visit(
-                            payload_pattern,
-                            Expected::Owned(payload_type),
-                            depth.saturating_add(1),
-                        )),
+                        (Some(payload_type), Some(payload_pattern)) => {
+                            if F::ALLOWS_EFFECTFUL_TYPES {
+                                self.validate_effect_type_rows(&payload_type, type_binders, node)?;
+                            }
+                            work.push(Task::Visit(
+                                payload_pattern,
+                                Expected::Owned(payload_type),
+                                depth.saturating_add(1),
+                            ));
+                        }
                         (Some(_), None) => {
                             return Err(ValidationError::with_cause(
                                 ValidationCause::PatternMissingPayload,
@@ -13083,25 +13138,6 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
         }
     }
 
-    fn validate_effect_type_rows(
-        &self,
-        root: &Type,
-        type_binders: &CoreTypeBinders<'_>,
-        node: NodeId,
-    ) -> Result<(), ValidationError> {
-        match self.validate_owner_kind_engine(
-            OwnerValidationRoot::TypeRows(root),
-            MonotypeVariableKinds::Core(type_binders),
-            OwnerValidationRole::FinalRows(node),
-        )? {
-            OwnerValidationOutput::Validated => Ok(()),
-            OwnerValidationOutput::Kind(_) => Err(ValidationError::with_cause(
-                ValidationCause::CoreEffectInvalidArgument,
-                Some(node),
-            )),
-        }
-    }
-
     // Reconstruct the initializer spine from the authenticated linked groups,
     // not from a marker, binder spelling, or an arbitrary Bind-shaped prefix.
     // This is only a structural precursor: it does not admit entry bodies,
@@ -14129,7 +14165,7 @@ mod tests {
         ] {
             let pattern = CorePattern::new(ty, origin(&file), kind);
             let error = validator
-                .validate_pattern(&pattern, &expected, root)
+                .validate_pattern(&pattern, &expected, &HashMap::new(), root)
                 .unwrap_err();
             assert_eq!(error, ValidationError::with_cause(cause, Some(root)));
         }
@@ -14147,7 +14183,9 @@ mod tests {
                 CorePattern::new(Type::Unit, origin(&file), CorePatternKind::Binder(binder)),
             ])),
         );
-        let error = validator.validate_pattern(&pattern, &ty, root).unwrap_err();
+        let error = validator
+            .validate_pattern(&pattern, &ty, &HashMap::new(), root)
+            .unwrap_err();
         assert_eq!(error.cause, Some(ValidationCause::PatternDuplicateBinder));
     }
 
@@ -16341,6 +16379,61 @@ mod tests {
                 .expect_err("unauthenticated trace argument");
             assert_eq!(error.reason(), ValidationReason::TypeOperation);
         }
+    }
+
+    #[test]
+    fn validating_a_core_type_application_pays_before_doubling_its_trace() {
+        const WIDTH: usize = 256;
+        let events = format!("{}Read", "Read, ".repeat(WIDTH - 1));
+        let dependency = format!(
+            "pub index event Read
+pub type Plan<T : Trace> = Plan(Unit)
+pub double<T : Trace> : Plan<T> -> Plan<T ++ T>
+double (Plan(())) = Plan(())
+pub input : Unit -> Plan<[{events}]>
+input () = Plan(())
+pub consume<T : Trace> : Plan<T> -> Int
+consume _ = 42
+",
+        );
+        let fixture = LinkedCoreValidationFixture::compile(
+            &dependency,
+            "import dependency as D\nmain : Unit -> Int\nmain () = D.consume (D.double (D.input ()))\n",
+            &["double"],
+        );
+        let (binder, _) = fixture.global("double");
+        let application = linked_global_type_application(&fixture.program, binder);
+        let node = &fixture.program.nodes[application.index().unwrap()];
+        let EffectExprKind::Pure(PureExprKind::Computation(computation)) = &node.kind else {
+            panic!("expected a Core computation");
+        };
+        let sources = fixture
+            .graph
+            .modules()
+            .iter()
+            .map(|module| module.source())
+            .collect::<Vec<_>>();
+        let validate = |validator: &Validator<'_, '_, _>| {
+            validator.validate_computation(
+                application,
+                node,
+                computation,
+                &HashMap::new(),
+                &HashMap::new(),
+                false,
+            )
+        };
+        validate(&Validator::new(&fixture.program, &sources)).unwrap();
+        let mut short = Validator::new(&fixture.program, &sources);
+        short.type_work_limit = 3 * WIDTH;
+        assert_eq!(
+            validate(&short).unwrap_err().reason(),
+            ValidationReason::Resource
+        );
+        assert!(
+            short.type_work.get() >= 2 * WIDTH,
+            "the input trace was checked"
+        );
     }
 
     #[test]
@@ -25965,7 +26058,7 @@ machine_one () = match M.i32_from_int 1 {
             .charge_type_work(CORE_VALIDATION_TYPE_WORK_LIMIT - EXACT_WORK)
             .expect("test setup leaves the exact complete allowance");
         exact
-            .validate_pattern(&pattern, &expected, node)
+            .validate_pattern(&pattern, &expected, &HashMap::new(), node)
             .expect("the exact pattern and substitution allowance fits");
         assert_eq!(
             exact
@@ -25984,7 +26077,7 @@ machine_one () = match M.i32_from_int 1 {
             )
             .expect("test setup leaves one cell fewer than replacement preflight");
         let error = preflight_short
-            .validate_pattern(&pattern, &expected, node)
+            .validate_pattern(&pattern, &expected, &HashMap::new(), node)
             .expect_err("replacement clones must be rejected before allocation");
         assert_eq!(error.reason(), ValidationReason::Resource);
     }
@@ -27482,7 +27575,7 @@ machine_one () = match M.i32_from_int 1 {
                 };
                 let validator = Validator::new(&program, &[&file]);
                 let error = validator
-                    .validate_pattern(&pattern, &expected, program.root)
+                    .validate_pattern(&pattern, &expected, &HashMap::new(), program.root)
                     .expect_err("the payload pattern has the wrong type");
                 assert_eq!(error.reason(), ValidationReason::Pattern);
                 drop(validator);
@@ -27577,7 +27670,7 @@ machine_one () = match M.i32_from_int 1 {
                 };
                 let validator = Validator::new(&program, &[&file]);
                 let error = validator
-                    .validate_pattern(&pattern, &expected, program.root)
+                    .validate_pattern(&pattern, &expected, &HashMap::new(), program.root)
                     .expect_err("the required payload pattern is missing");
                 assert_eq!(error.reason(), ValidationReason::Pattern);
                 drop(validator);
@@ -28375,6 +28468,62 @@ machine_one () = match M.i32_from_int 1 {
         let refs = sources.iter().collect::<Vec<_>>();
         let donor = super::super::validate_effect_modules(copy, &refs, &relation).unwrap();
         (donor, sources, relation)
+    }
+
+    #[test]
+    fn authenticated_method_type_applications_recheck_index_free_actuals() {
+        let (donor, sources, _) = generic_cell_source_fixture(
+            "type Plan<T : Trace> = Plan(Unit)
+interface Score<A> {
+    score<X> : (A, X) -> Int
+}
+impl Score<Int> {
+    score (value, _) = value
+}
+forward<A> : A -> Int where Score<A>
+forward value = score((value, true))
+main : Unit -> Int
+main () = forward(42)
+",
+            None,
+        );
+        let refs = sources.iter().collect::<Vec<_>>();
+        let mut copied = crate::core::transform::identity_effect_traversal(&donor).unwrap();
+        let plan = copied
+            .registry
+            .nominals()
+            .iter()
+            .find(|nominal| nominal.spelling == "Plan")
+            .unwrap()
+            .id;
+        let anchor = copied
+            .method_evidence_anchors
+            .iter()
+            .find(|anchor| matches!(anchor.role, MethodEvidenceAnchorRole::Instantiation { .. }))
+            .unwrap()
+            .node;
+        let node = &mut copied.nodes[anchor.index().unwrap()];
+        let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+            application,
+        ))) = &mut node.kind
+        else {
+            panic!("expected an anchored method application");
+        };
+        *application = TypeApplicationNode::new(
+            application.function(),
+            vec![Type::apply_arguments(
+                Type::Nominal(plan),
+                vec![crate::types::AlgebraicIndex::Trace(Vec::new()).into_type()],
+            )],
+        );
+        let validator = Validator::new(&copied, &refs);
+        assert_eq!(
+            validator
+                .validate_method_evidence_type_owners(&HashMap::new())
+                .unwrap_err()
+                .node(),
+            Some(anchor),
+        );
     }
 
     fn effect_method_scheme_extra_bind_is_rejected(adapter: bool) {

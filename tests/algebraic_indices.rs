@@ -137,6 +137,115 @@ fn generalized_local_relay_propagates_the_private_effect_restriction() {
 }
 
 #[test]
+fn unused_local_effect_annotations_restrict_the_export_in_cold_and_warm_builds() {
+    let tree = TestTree::new();
+    let indexed = INDEXED_PASS_ENTRY.replace("Api.forward", "Api.wrap");
+    for declaration in [
+        "let latent : Unit -> Int ! {Pass<E>} = fn(()) {\n        42\n    }",
+        "let rec latent : Unit -> Int ! {Pass<E>} = fn(()) {\n        42\n    }",
+        "newtype Latent = Latent(Unit -> Int ! {Pass<E>})",
+    ] {
+        fs::write(tree.0.join("api.ash"), format!(
+            "{PRIVATE_PASS}\npub wrap<E> : E -> Int\nwrap _ = {{\n    {declaration}\n    42\n}}\n"
+        )).unwrap();
+        let warm = ["--cache-dir", "cache"];
+        assert_int(
+            tree.run_with(
+                "import api as Api\nmain : Unit -> Int\nmain () = Api.wrap ()\n",
+                &warm,
+            ),
+            42,
+        );
+        for output in [tree.run(&indexed), tree.run_with(&indexed, &warm)] {
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{diagnostic}");
+            assert!(diagnostic.contains("type.indexed-key"), "{diagnostic}");
+        }
+    }
+}
+
+#[test]
+fn exposing_a_constructor_payload_restricts_its_latent_effect_key() {
+    let tree = TestTree::new();
+    let source = r#"index event Read
+type Plan<T : Trace> = Plan(Unit)
+interface IPass<H, A> {
+    pass : (H, Unit) -> A
+}
+effect Pass<E> handler<H, A> uses IPass<H, A>
+type Wrapper<T> = Wrapper(Unit -> Int ! {Pass<T>})
+    | Empty
+inspect<E> : Wrapper<E> -> Int
+inspect (Wrapper(_)) = 41
+inspect Empty = 42
+item : Unit -> Wrapper<Plan<[Read]>>
+item () = Empty
+main : Unit -> Int
+main () = inspect (item ())
+"#;
+    for options in [&["--no-cache"][..], &["--cache-dir", "cache"][..]] {
+        let output = tree.run_with(source, options);
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{diagnostic}");
+        assert!(diagnostic.contains("type.indexed-key"), "{diagnostic}");
+    }
+    let opaque = source.replace("inspect (Wrapper(_)) = 41\ninspect Empty", "inspect _");
+    assert_int(tree.run(&opaque), 42);
+}
+
+#[test]
+fn an_inferred_indexed_interface_key_reports_a_source_error() {
+    let tree = TestTree::new();
+    let output = tree.run(
+        "index event Read
+type Plan<T : Trace> = Plan(Unit)
+interface Explain<K> {
+    explain : K -> Int
+}
+impl Explain<Unit> {
+    explain _ = 42
+}
+item : Unit -> Plan<[Read]>
+item () = Plan(())
+main : Unit -> Int
+main () = explain (item ())
+",
+    );
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{diagnostic}");
+    assert!(diagnostic.contains("type.indexed-key"), "{diagnostic}");
+}
+
+#[test]
+fn an_indexed_interface_key_at_a_fixed_call_reports_a_source_error() {
+    let output = TestTree::new().run(
+        r#"index event Read
+type Plan<T : Trace> = Plan(Unit)
+interface IPass<H, A> {
+    pass : (H, Unit) -> A
+}
+effect Pass<E> handler<H, A> uses IPass<H, A>
+item : Unit -> Plan<[Read]>
+item () = Plan(())
+identity<X> : X -> X
+identity x = x
+run : ((Plan<[Read]>, Int -> Int) -> Int) -> Int
+run body = body (item (), identity)
+action : Unit -> Int ! {Pass<Unit>}
+using (Pass<Unit> : Plan<[Read]>) answering Int
+action () = 42
+main : Unit -> Int
+main () = handle (Pass<Unit>) using (run) {
+    action ()
+}
+"#,
+    );
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{diagnostic}");
+    assert!(diagnostic.contains("type.indexed-key"), "{diagnostic}");
+}
+
+#[test]
 fn determined_interfaces_check_index_free_dependent_arguments() {
     let output = TestTree::new().run(concat!(
         "index event Read\n",
@@ -431,6 +540,71 @@ fn discarded_split_requires_its_unsolved_equation() {
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("type.index-unresolved"), "{error}");
     assert!(error.contains("[Read, Close]"), "{error}");
+}
+
+#[test]
+fn open_hole_reports_only_equations_connected_to_the_expected_index() {
+    let tree = TestTree::new();
+    fs::write(tree.0.join("plan.ash"), PLAN).unwrap();
+    let output = tree.run_with(
+        "import plan as P
+accept<T : Trace> : P.Plan<T> -> (Unit -> P.Plan<T>) -> Int
+accept _ _ = 42
+main : Unit -> Int
+main () = {
+    let (a, b) = P.split (P.stripRead (P.example ()))
+    let (prefix, suffix) = P.split (P.example ())
+    accept suffix (fn(()) {
+        ?body
+    })
+}
+",
+        &["--no-cache", "--review-synthesis"],
+    );
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.contains("type.synthesis-open-index"), "{output}");
+    assert!(output.contains("[Read, Close]"), "{output}");
+    assert!(!output.contains("[Close] ="), "{output}");
+}
+
+#[test]
+fn a_rejected_candidate_reports_all_its_remaining_index_equations() {
+    let tree = TestTree::new();
+    fs::write(tree.0.join("plan.ash"), PLAN).unwrap();
+    fs::write(
+        tree.0.join("candidates.json"),
+        r#"{"holes":[{"file":"entry.ash","label":"body","candidates":["P.stripRead(full)","{\n    let (a, b) = P.split(full)\n    let (c, d) = P.split(P.stripRead(full))\n    P.stripRead(full)\n}"]}]}"#,
+    ).unwrap();
+    let output = tree.run_with(
+        "import plan as P
+pick : Unit -> P.Plan<[P.Close]>
+pick () = {
+    let full = P.example ()
+    ?body
+}
+main : Unit -> Int
+main () = P.value (pick ())
+",
+        &[
+            "--no-cache",
+            "--review-synthesis",
+            "--synthesis-input",
+            "candidates.json",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(report.contains("type.index-unresolved"), "{report}");
+    assert!(report.contains("[Read, Close] ="), "{report}");
+    assert!(report.contains("[Close] ="), "{report}");
 }
 
 #[test]

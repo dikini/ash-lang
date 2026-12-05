@@ -1854,6 +1854,7 @@ fn compile_path_incremental_once(
                 &slots,
                 &slot_by_module,
                 &syntax_terms_vec,
+                &mut producer_core_work,
             )
             .map_err(PrebuiltCompileError::Compile)?;
 
@@ -2608,6 +2609,7 @@ fn collect_hygienic_validation_premises<'a>(
     slots: &'a [ModuleSlot],
     slot_by_module: &HashMap<ModuleId, usize>,
     syntax_terms_vec: &[SyntaxOwnerBindings],
+    work: &mut TypeWorkBudget,
 ) -> Result<
     (
         Vec<&'a VerifiedModuleSummary>,
@@ -2615,6 +2617,11 @@ fn collect_hygienic_validation_premises<'a>(
     ),
     FileFailure,
 > {
+    let resource = || {
+        FileFailure::from(PipelineFailure::Validation(
+            crate::core::ValidationError::new(crate::core::ValidationReason::Resource, None),
+        ))
+    };
     let mut dep_summaries: Vec<&'a VerifiedModuleSummary> = Vec::new();
     let mut seen_sum = HashSet::new();
     for dep in direct_dependencies {
@@ -2673,19 +2680,24 @@ fn collect_hygienic_validation_premises<'a>(
                 .map(|exported| exported.binder)
                 .collect();
             for def in owner_slot.summary.definitions() {
+                work.charge(1).map_err(|()| resource())?;
                 if !def.is_public
                     && def.binder.module() == Some(owner_slot.module_id)
                     && (def.is_implementation_method || bound_terms.contains(&def.binder))
                     && hygienic_binder_seen.insert(def.binder)
                 {
-                    hygienic_external_defs.push(crate::core::ExternalVerifiedDefinition {
-                        binder: def.binder,
-                        defining_module: owner_slot.canonical_id.clone(),
-                        core_type: def.core_type.clone(),
-                        index_free_parameters: def.scheme.index_free_parameters.clone(),
-                        runtime_safe: def.runtime_safe,
-                        direct_intrinsic: direct_map.get(&def.binder).copied(),
-                    });
+                    hygienic_external_defs
+                        .try_reserve(1)
+                        .map_err(|_| resource())?;
+                    hygienic_external_defs.push(
+                        crate::core::ExternalVerifiedDefinition::from_fact_with_budget(
+                            def,
+                            &owner_slot.canonical_id,
+                            direct_map.get(&def.binder).copied(),
+                            work,
+                        )
+                        .map_err(|()| resource())?,
+                    );
                 }
             }
             for nested in &owner_slot.syntax_imports {
@@ -2995,12 +3007,15 @@ fn evaluate_incremental_generator_transformer(
         .map(|scheme| scheme.binder)
         .ok_or_else(internal_file_failure)?;
 
+    let mut producer_work =
+        TypeWorkBudget::with_limit(diagnostic_ceiling.unwrap_or(crate::types::TYPE_WORK_LIMIT));
     let (mut dep_summaries, hygienic_external_defs) = collect_hygienic_validation_premises(
         checked_module.direct_dependencies(),
         selected,
         slots,
         slot_by_module,
         checked_terms,
+        &mut producer_work,
     )?;
     if !dep_summaries
         .iter()
@@ -3008,8 +3023,6 @@ fn evaluate_incremental_generator_transformer(
     {
         dep_summaries.push(slots[builtin_index].summary.as_ref());
     }
-    let mut producer_work =
-        TypeWorkBudget::with_limit(diagnostic_ceiling.unwrap_or(crate::types::TYPE_WORK_LIMIT));
     let verified_adapter = validate_effect_module_with_work(
         &checked_module,
         caller_canonical.clone(),

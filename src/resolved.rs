@@ -1514,6 +1514,15 @@ impl CheckedModule {
         &mut self.schemes
     }
 
+    #[cfg(test)]
+    pub(crate) fn typed_fragment_mut_for_test(
+        &mut self,
+    ) -> &mut crate::elaborate::CheckedTypedModule {
+        self.typed_fragment
+            .as_mut()
+            .expect("checked typed fragment")
+    }
+
     pub(crate) fn typed_fragment(&self) -> Option<&crate::elaborate::CheckedTypedModule> {
         self.typed_fragment.as_ref()
     }
@@ -1775,7 +1784,7 @@ impl ResolvedModuleGroup {
 
     pub(crate) fn verify_index_restrictions<'a>(
         &self,
-        imported: impl FnMut(BinderId) -> Option<&'a [u32]>,
+        imported: impl FnMut(BinderId) -> Option<&'a ConstrainedScheme>,
         work: &mut TypeWorkBudget,
     ) -> Result<(), crate::elaborate::TypeError> {
         if let Some(fragment) = self.typed_fragment() {

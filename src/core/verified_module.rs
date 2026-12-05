@@ -48,7 +48,7 @@ use crate::{
 };
 
 /// Current format version recorded on [`CheckingBasis`].
-pub const VERIFIED_MODULE_FORMAT_VERSION: u32 = 5;
+pub const VERIFIED_MODULE_FORMAT_VERSION: u32 = 6;
 
 /// Core dialect under which a verified module was checked.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -165,10 +165,80 @@ pub struct ExternalVerifiedDefinition {
     pub core_type: Type,
     /// Ordered scheme parameter positions whose instantiations must be index-free.
     pub index_free_parameters: Box<[u32]>,
+    /// Checked polymorphic source scheme for verification of inferred actuals.
+    pub source_scheme: Option<Arc<ConstrainedScheme>>,
     /// Whether calling this definition is runtime-safe (reaches no compiler-host op).
     pub runtime_safe: bool,
     /// Optional verified direct-intrinsic operation for body-free lowering.
     pub direct_intrinsic: Option<DirectIntrinsicOp>,
+}
+
+impl ExternalVerifiedDefinition {
+    pub(crate) fn from_fact_with_budget(
+        def: &VerifiedDefinitionFact,
+        defining_module: &CanonicalModuleId,
+        direct_intrinsic: Option<DirectIntrinsicOp>,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, ()> {
+        let source_scheme = if def.scheme.type_parameters.is_empty() {
+            None
+        } else {
+            work.charge(1)?;
+            Some(Arc::new(def.scheme.clone_with_budget(work)?))
+        };
+        Self::retain_with_budget(
+            def.binder,
+            defining_module,
+            &def.core_type,
+            def.scheme.index_free_parameters(),
+            source_scheme,
+            def.runtime_safe,
+            direct_intrinsic,
+            work,
+        )
+    }
+
+    pub(crate) fn clone_with_budget(&self, work: &mut TypeWorkBudget) -> Result<Self, ()> {
+        Self::retain_with_budget(
+            self.binder,
+            &self.defining_module,
+            &self.core_type,
+            &self.index_free_parameters,
+            self.source_scheme.as_ref().map(Arc::clone),
+            self.runtime_safe,
+            self.direct_intrinsic,
+            work,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn retain_with_budget(
+        binder: BinderId,
+        defining_module: &CanonicalModuleId,
+        core_type: &Type,
+        index_free_parameters: &[u32],
+        source_scheme: Option<Arc<ConstrainedScheme>>,
+        runtime_safe: bool,
+        direct_intrinsic: Option<DirectIntrinsicOp>,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, ()> {
+        let name_len = match defining_module {
+            CanonicalModuleId::Builtin(name) => name.len(),
+            CanonicalModuleId::Prelude => 0,
+            CanonicalModuleId::CanonicalPath(path) => path.as_os_str().len(),
+        };
+        work.charge(1 + name_len + index_free_parameters.len())?;
+        let core_type = crate::types::clone_type_with_budget(core_type, work)?;
+        Ok(Self {
+            binder,
+            defining_module: defining_module.clone(),
+            core_type,
+            index_free_parameters: index_free_parameters.into(),
+            source_scheme,
+            runtime_safe,
+            direct_intrinsic,
+        })
+    }
 }
 
 /// Verified nominal or newtype fact (public or hidden).
@@ -609,6 +679,10 @@ impl VerifiedModuleSummary {
             hasher.canonical_module_id(&def.defining_module);
             hasher.ty(&def.core_type);
             hasher.index_free_positions(&def.index_free_parameters);
+            hasher.bool(def.source_scheme.is_some());
+            if let Some(scheme) = &def.source_scheme {
+                hasher.constrained_scheme(scheme);
+            }
             hasher.bool(def.runtime_safe);
             hasher.opt_direct_intrinsic_op(def.direct_intrinsic);
         }
@@ -964,31 +1038,57 @@ impl VerifiedModuleSummary {
     /// re-exported definitions).
     #[must_use]
     pub fn exported_external_definitions(&self) -> Vec<ExternalVerifiedDefinition> {
+        self.exported_external_definitions_with_budget(&mut TypeWorkBudget::unbounded())
+            .expect("unbounded external definition collection")
+    }
+
+    pub(crate) fn exported_external_definitions_with_budget(
+        &self,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Vec<ExternalVerifiedDefinition>, ()> {
+        let count = self
+            .definitions
+            .len()
+            .checked_add(self.reexported_definitions.len())
+            .ok_or(())?;
+        work.charge(
+            count
+                .checked_add(self.direct_intrinsic_aliases.len())
+                .ok_or(())?,
+        )?;
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        let direct_map: HashMap<BinderId, DirectIntrinsicOp> = self
-            .direct_intrinsic_aliases
-            .iter()
-            .map(|alias| (alias.binder, alias.operation))
-            .collect();
+        let mut direct_map = HashMap::new();
+        direct_map
+            .try_reserve(self.direct_intrinsic_aliases.len())
+            .map_err(|_| ())?;
+        direct_map.extend(
+            self.direct_intrinsic_aliases
+                .iter()
+                .map(|alias| (alias.binder, alias.operation)),
+        );
         for def in &self.definitions {
-            if def.is_public && seen.insert(def.binder) {
-                out.push(ExternalVerifiedDefinition {
-                    binder: def.binder,
-                    defining_module: self.canonical_id.clone(),
-                    core_type: def.core_type.clone(),
-                    index_free_parameters: def.scheme.index_free_parameters.clone(),
-                    runtime_safe: def.runtime_safe,
-                    direct_intrinsic: direct_map.get(&def.binder).copied(),
-                });
+            if def.is_public {
+                seen.try_reserve(1).map_err(|_| ())?;
+                if seen.insert(def.binder) {
+                    out.try_reserve(1).map_err(|_| ())?;
+                    out.push(ExternalVerifiedDefinition::from_fact_with_budget(
+                        def,
+                        &self.canonical_id,
+                        direct_map.get(&def.binder).copied(),
+                        work,
+                    )?);
+                }
             }
         }
         for def in &self.reexported_definitions {
+            seen.try_reserve(1).map_err(|_| ())?;
             if seen.insert(def.binder) {
-                out.push(def.clone());
+                out.try_reserve(1).map_err(|_| ())?;
+                out.push(def.clone_with_budget(work)?);
             }
         }
-        out
+        Ok(out)
     }
 
     /// Test-only helper for forging/mutating summary fields in negative tests.
@@ -1726,12 +1826,21 @@ pub(crate) fn validate_verified_link_with_budgets(
                 .map_err(|()| resource())?;
             let defining = defining_defs
                 .get(&reexport.binder)
-                .map(|(_, fact)| fact.scheme.index_free_parameters());
-            if defining.unwrap_or_default() != reexport.index_free_parameters.as_ref() {
+                .map(|(_, fact)| &fact.scheme);
+            let positions = defining.map_or(&[][..], ConstrainedScheme::index_free_parameters);
+            let require_scheme = defining.filter(|scheme| !scheme.type_parameters.is_empty());
+            let same_scheme = match (require_scheme, reexport.source_scheme.as_deref()) {
+                (Some(defining), Some(reexported)) => defining
+                    .same_index_premise_with_budget(reexported, type_work)
+                    .map_err(|()| resource())?,
+                (None, None) => true,
+                _ => false,
+            };
+            if positions != reexport.index_free_parameters.as_ref() || !same_scheme {
                 return Err(LinkValidationError::new(
                     LinkValidationReason::PremiseMismatch,
                     Some(module),
-                    "re-exported index restrictions disagree with the defining scheme",
+                    "re-exported index premise disagrees with the defining scheme",
                 ));
             }
         }

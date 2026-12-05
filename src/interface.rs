@@ -4537,6 +4537,39 @@ impl CheckedImplementation {
 }
 
 impl ConstrainedScheme {
+    pub(crate) fn same_index_premise_with_budget(
+        &self,
+        other: &Self,
+        work: &mut TypeWorkBudget,
+    ) -> Result<bool, ()> {
+        work.charge(1 + self.index_free_parameters.len())?;
+        if self.index_free_parameters != other.index_free_parameters
+            || self.requirements.len() != other.requirements.len()
+            || !crate::types::same_kinded_type_parameters_with_budget(
+                &self.type_parameters,
+                &other.type_parameters,
+                work,
+            )?
+            || !crate::types::same_type_with_budget(&self.value_type, &other.value_type, work)?
+        {
+            return Ok(false);
+        }
+        for (left, right) in self.requirements.iter().zip(&other.requirements) {
+            work.charge(1)?;
+            if left.interface() != right.interface()
+                || left.arguments().len() != right.arguments().len()
+            {
+                return Ok(false);
+            }
+            for (left, right) in left.arguments().iter().zip(right.arguments()) {
+                if !crate::types::same_kinded_argument_with_budget(left, right, work)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Returns the declaration-order positions whose actuals must be index-free.
     #[must_use]
     pub const fn index_free_parameters(&self) -> &[u32] {

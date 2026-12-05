@@ -43,16 +43,16 @@ inference through the ordinary source driver. Focused fixtures cover opaque
 types, hidden generator identity, local and imported restrictions, re-exports,
 and source-hole review and replay.
 
-The producer recomputes restrictions from retained typed uses and checks exact
-handler keys against the expanded, filled source. The remaining producer
-evidence includes independently authenticating inferred actual arguments and
-deferred key selections. The final workspace gate and acceptance review are
-open.
+The producer rechecks pre-erasure uses against expanded source and the actual
+filled candidates. It compares each use's owner, identity, and ordered actuals
+with the retained records, authenticates generic imports against verified
+source schemes, and recomputes the least restriction set.
 
-The default-feature run passed 1,901 library tests and 17 integration tests.
-The targeted tests verify a producer cache hit with a rechecked caller,
-independent rejection of forged index atoms and missing scheme restrictions,
-and bounded Effect runtime instantiation.
+Focused tests cover altered or omitted inferred actuals, an omitted deferred
+key from a filled candidate, and the semantic hash change from a body-only
+restriction. Separate tests exercise work exhaustion during source inference,
+Core type application, and runtime instantiation. The final workspace gate
+and acceptance remain open.
 
 ## Verification
 

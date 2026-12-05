@@ -108,6 +108,10 @@ pub(super) fn encode_summary_section(
         enc.write_canonical_module(&def.defining_module)?;
         enc.write_type(&def.core_type)?;
         enc.write_index_free_positions(&def.index_free_parameters)?;
+        enc.body.write_bool(def.source_scheme.is_some());
+        if let Some(scheme) = &def.source_scheme {
+            enc.write_constrained_scheme(scheme)?;
+        }
         enc.body.write_bool(def.runtime_safe);
         match def.direct_intrinsic {
             None => enc.body.write_u8(0),
@@ -426,6 +430,19 @@ pub(super) fn decode_summary_section(
         let defining_module = dec.read_canonical_module()?;
         let core_type = dec.read_type(work)?;
         let index_free_parameters = dec.read_index_free_positions(usize::MAX, work)?;
+        let source_scheme = if dec.reader.read_bool()? {
+            work.charge(1)
+                .map_err(|()| ContainerError::ResourceExhausted)?;
+            let scheme = dec.read_constrained_scheme(work)?;
+            if scheme.type_parameters.is_empty()
+                || scheme.index_free_parameters() != index_free_parameters.as_ref()
+            {
+                return Err(ContainerError::InvalidRecord);
+            }
+            Some(std::sync::Arc::new(scheme))
+        } else {
+            None
+        };
         let runtime_safe = dec.reader.read_bool()?;
         let direct_intrinsic = match dec.reader.read_u8()? {
             0 => None,
@@ -437,6 +454,7 @@ pub(super) fn decode_summary_section(
             defining_module,
             core_type,
             index_free_parameters,
+            source_scheme,
             runtime_safe,
             direct_intrinsic,
         });

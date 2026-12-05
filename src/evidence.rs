@@ -54,6 +54,9 @@ pub(crate) enum SelectionFailure {
     ValueUsage {
         span: Option<Span>,
     },
+    IndexedKey {
+        span: Option<Span>,
+    },
     Kind {
         context: crate::kind::KindFailureContext,
         span: Option<Span>,
@@ -2299,7 +2302,7 @@ impl EvidenceSelector {
             if !complete {
                 return Ok(false);
             }
-            type_is_inference_free(ty, constraint_work)
+            type_is_inference_free(ty, obligation.span, constraint_work)
         })?;
         if !key_is_complete {
             return Ok((false, None));
@@ -4642,6 +4645,7 @@ fn same_type_slices(
 
 fn type_is_inference_free(
     root: &KindedArgument,
+    span: Span,
     constraint_work: &mut InterfaceConstraintBudget,
 ) -> Result<bool, SelectionFailure> {
     constraint_work
@@ -4675,7 +4679,7 @@ fn type_is_inference_free(
             .map_err(|()| SelectionFailure::ConstraintResource)?;
         match ty {
             Type::Qualified(shape, _, _) => pending.push(shape),
-            Type::Index(_) => return Err(SelectionFailure::InvalidState),
+            Type::Index(_) => return Err(SelectionFailure::IndexedKey { span: Some(span) }),
             Type::Inference(_) => return Ok(false),
 
             Type::Tuple(elements) => {
@@ -5173,7 +5177,8 @@ fn goal_key(
                 Type::Inference(_) => {
                     return Err(SelectionFailure::Reason(InterfaceReason::Ambiguous));
                 }
-                Type::Index(_) | Type::Forall(_, _) => return Err(SelectionFailure::InvalidState),
+                Type::Index(_) => return Err(SelectionFailure::IndexedKey { span: None }),
+                Type::Forall(_, _) => return Err(SelectionFailure::InvalidState),
                 Type::Tuple(elements) => {
                     cells.push(GoalCell::Tuple(elements.len()));
                     constraint_work

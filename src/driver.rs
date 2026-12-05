@@ -1151,7 +1151,7 @@ pub(crate) struct CheckedModuleSnapshot {
 pub(crate) fn check_path_modules_for_test(
     configuration: RunConfiguration,
 ) -> Result<(Vec<CheckedModuleSnapshot>, ModuleId), FileFailure> {
-    check_path_modules_with_dialect_for_test(configuration, true)
+    check_path_modules_with_synthesis_for_test(configuration, true, None)
 }
 
 /// Loads and checks every module in a source graph in Pure Core mode in
@@ -1160,14 +1160,18 @@ pub(crate) fn check_path_modules_for_test(
 pub(crate) fn check_path_pure_modules_for_test(
     configuration: RunConfiguration,
 ) -> Result<(Vec<CheckedModuleSnapshot>, ModuleId), FileFailure> {
-    check_path_modules_with_dialect_for_test(configuration, false)
+    check_path_modules_with_synthesis_for_test(configuration, false, None)
 }
 
 #[cfg(test)]
-fn check_path_modules_with_dialect_for_test(
+pub(crate) fn check_path_modules_with_synthesis_for_test(
     configuration: RunConfiguration,
     select_effect_core: bool,
+    synthesis: Option<&synthesis::SynthesisSession>,
 ) -> Result<(Vec<CheckedModuleSnapshot>, ModuleId), FileFailure> {
+    if let Some(synthesis) = synthesis {
+        synthesis.start_compilation();
+    }
     let mut graph =
         discover_headers(&configuration.entry, &configuration.roots).map_err(FileFailure::Graph)?;
     let mut compilation_work = crate::compiler_work::CompilationWork::default();
@@ -1183,7 +1187,7 @@ fn check_path_modules_with_dialect_for_test(
         ProvenanceRetention::Retain,
         ModularCoreLinkMode::CaptureChecked(&mut snapshots, &mut entry_id),
         &mut compilation_work,
-        None,
+        synthesis,
     );
     if let Some(entry) = entry_id {
         return Ok((snapshots, entry));
