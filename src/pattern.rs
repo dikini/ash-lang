@@ -154,7 +154,6 @@ impl Default for UsefulnessBudget {
 }
 
 impl UsefulnessBudget {
-    #[cfg(test)]
     pub(crate) const fn with_limit(limit: usize) -> Self {
         Self { remaining: limit }
     }

@@ -1,5 +1,7 @@
 //! Check the resolved contract and the actual ordinarily checked body.
 
+mod law_references;
+
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
@@ -7,14 +9,16 @@ use std::{
 
 use crate::{
     elaborate::TypeReason,
-    evidence::{PendingEvidencePublication, SelectionFailure},
+    evidence::{PendingEvidencePublication, PendingOccurrence, SelectionFailure},
     integer::Integer,
-    interface::{CheckedImplementation, EvidenceNode, ImplMethodId},
+    interface::{
+        EvidenceNode, ImplMethodId, InterfaceApplication, MethodId, RequirementId, RequirementOwner,
+    },
     resolved::{
-        BinderId, CheckedGlobalScheme, ResolvedBlock, ResolvedDefinitionKind, ResolvedExpr,
-        ResolvedExprKind, ResolvedLocalDeclaration, ResolvedMatchExpr, ResolvedModule,
-        ResolvedNominalDeclarationKind, ResolvedOccurrence, ResolvedPattern, ResolvedPatternKind,
-        ResolvedRegistry, ResolvedTermName,
+        BinderId, CheckedGlobalScheme, CheckedImplementationFact, ResolvedBlock,
+        ResolvedDefinitionKind, ResolvedExpr, ResolvedExprKind, ResolvedLocalDeclaration,
+        ResolvedMatchExpr, ResolvedModule, ResolvedNominalDeclarationKind, ResolvedOccurrence,
+        ResolvedPattern, ResolvedPatternKind, ResolvedRegistry, ResolvedTermName,
     },
     source::Span,
     types::{
@@ -24,8 +28,9 @@ use crate::{
 
 use super::{
     BlockAssumptionContexts, BlockAssumptionFact, CallProof, CallProofKind, CheckedLaw, Clauses,
-    Error, EstablishedProof, Formula, LawProofFact, ModuleProofs, NamedLaws, Proposition, Relation,
-    ResolvedProposition,
+    Error, EstablishedProof, Formula, InterfaceLawWitness, LawProofFact, ModuleProofs, NamedLaws,
+    Proposition, Relation, ResolvedImplementationLawAssumption, ResolvedInterfaceLaw, ResolvedLaw,
+    ResolvedProposition, ScopedAssumptionProbe,
     finiteness::{Argument as DescentArgument, CallTotality, TotalityFailure, check_totality},
     logic::{
         self, Assumptions, Bindings, CheckedFormula, DataSort, Facts, Linear, LogicalDefinition,
@@ -41,6 +46,24 @@ pub(crate) struct ContractSignature {
     pub(super) result: BinderId,
     pub(super) clauses: Clauses<CheckedFormula>,
     pub(super) assumptions: Assumptions,
+    pub(super) law_conditions: Vec<GroundLawCondition>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct GroundLawCondition {
+    pub(super) requirement: RequirementId,
+    pub(super) method: MethodId,
+    pub(super) ordinal: u32,
+    pub(super) law: BinderId,
+    pub(super) head_sorts: Vec<Sort>,
+    pub(super) sorts: Vec<Sort>,
+    pub(super) arguments: Vec<(BinderId, Value)>,
+}
+
+struct GroundLawInstance {
+    sorts: Vec<Sort>,
+    arguments: Vec<(BinderId, Value)>,
+    output: Value,
 }
 
 pub(crate) type Contracts = HashMap<BinderId, Arc<ContractSignature>>;
@@ -102,18 +125,30 @@ struct Checker<'a> {
     signatures: Contracts,
     established: HashMap<BinderId, Assumptions>,
     owner: Option<BinderId>,
+    scoped_assumption_probe: Option<&'a mut ScopedAssumptionProbe>,
     owner_assumptions: Assumptions,
+    active_law_conditions: Vec<GroundLawCondition>,
+    established_law_conditions: HashMap<BinderId, Vec<GroundLawCondition>>,
+    interface_law_witnesses: Vec<Arc<InterfaceLawWitness>>,
     call_proofs: Vec<CallProof>,
     block_assumptions: HashMap<BinderId, BlockAssumptionFact>,
     calls: HashMap<BinderId, Vec<BinderId>>,
     law_types: HashMap<TypeVariableId, Sort>,
     law_operations: HashMap<BinderId, LawOperation>,
     total_operations: HashMap<BinderId, TotalOperation>,
+    checking_total_operations: HashSet<BinderId>,
     logical_call_admission: LogicalCallAdmission,
     capture_template_operations: bool,
     captured_primitives: HashMap<BinderId, Intrinsic>,
     captured_helpers: HashMap<BinderId, Arc<LogicalDefinition>>,
-    inherited_law: Option<&'a CheckedLaw>,
+    inherited_law: Option<Arc<CheckedLaw>>,
+    law_templates: HashMap<BinderId, Arc<CheckedLaw>>,
+    checking_law_templates: Vec<BinderId>,
+    law_values: HashMap<BinderId, Term>,
+    expanding_laws: Vec<BinderId>,
+    observing_nested_operations: Option<HashMap<BinderId, (Sort, Sort)>>,
+    formula_depth: usize,
+    next_expanded_binder: u32,
     method_definitions: MethodDefinitions,
 }
 
@@ -130,6 +165,7 @@ struct TotalOperation {
     definition: Option<Arc<LogicalDefinition>>,
 }
 
+#[derive(Clone)]
 struct LawOperation {
     argument: Sort,
     result: Sort,
@@ -139,6 +175,11 @@ struct LawOperation {
 }
 
 impl ContractSignature {
+    /// Defining source span of the checked input proposition, when one exists.
+    pub(crate) fn precondition_span(&self) -> Option<Span> {
+        self.clauses.requires.as_ref().map(|clause| clause.span)
+    }
+
     pub(crate) fn check_entry(&self, span: Span) -> Result<(), Error> {
         let Some(requires) = &self.clauses.requires else {
             return Ok(());
@@ -167,14 +208,19 @@ impl ContractSignature {
     clippy::type_complexity,
     reason = "module checking returns the four separately owned publication products"
 )]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the optional inspection receipt stays private to this attempt"
+)]
 pub(crate) fn check_module(
     module: &ResolvedModule,
     registry: &ResolvedRegistry,
     schemes: &[CheckedGlobalScheme],
     selections: &PendingEvidencePublication,
     evidence_work: &mut TypeWorkBudget,
-    implementations: &[CheckedImplementation],
+    implementations: &[CheckedImplementationFact],
     block_contexts: &BlockAssumptionContexts,
+    scoped_assumption_probe: Option<&mut ScopedAssumptionProbe>,
 ) -> Result<
     (
         Contracts,
@@ -189,6 +235,7 @@ pub(crate) fn check_module(
         && block_contexts.is_empty()
         && module.laws.declarations.is_empty()
         && module.laws.proofs.is_empty()
+        && module.laws.implementation_assumptions.is_empty()
         && module.laws.requirements.is_empty()
         && module.laws.method_definitions.is_empty()
         && !module.definitions().iter().any(|definition| {
@@ -208,29 +255,47 @@ pub(crate) fn check_module(
         schemes,
         selections,
         evidence_work,
-        meter: Meter::new(),
+        meter: if scoped_assumption_probe.is_some() {
+            Meter::with_limit(4_096)
+        } else {
+            Meter::new()
+        },
         signatures: imported.clone(),
         established: imported
             .iter()
             .map(|(&binder, signature)| (binder, signature.assumptions.clone()))
             .collect(),
         owner: None,
+        scoped_assumption_probe,
         owner_assumptions: Assumptions::default(),
+        active_law_conditions: Vec::new(),
+        established_law_conditions: HashMap::new(),
+        interface_law_witnesses: Vec::new(),
         call_proofs: Vec::new(),
         block_assumptions: HashMap::new(),
         calls: HashMap::new(),
         law_types: HashMap::new(),
         law_operations: HashMap::new(),
         total_operations: HashMap::new(),
+        checking_total_operations: HashSet::new(),
         logical_call_admission: LogicalCallAdmission::OnDemand,
         capture_template_operations: false,
         captured_primitives: HashMap::new(),
         captured_helpers: HashMap::new(),
         inherited_law: None,
+        law_templates: HashMap::new(),
+        checking_law_templates: Vec::new(),
+        law_values: HashMap::new(),
+        expanding_laws: Vec::new(),
+        observing_nested_operations: None,
+        formula_depth: 0,
+        next_expanded_binder: 0,
         method_definitions: module.laws.method_definitions.clone(),
     };
     let (mut law_proofs, law_exports) = checker.check_laws()?;
-    checker.check_interface_laws(implementations, &mut law_proofs)?;
+    let interface_laws = checker.check_interface_law_schemas()?;
+    checker.interface_law_witnesses =
+        checker.check_interface_laws(implementations, &mut law_proofs)?;
     let block_owners = checker.prepare_block_assumptions(block_contexts)?;
     let mut local = Contracts::new();
     for (definition, scheme) in module.definitions().iter().zip(schemes) {
@@ -276,6 +341,7 @@ pub(crate) fn check_module(
                 assumed: contract.clauses.assumed,
             },
             assumptions: Assumptions::default(),
+            law_conditions: Vec::new(),
         });
         checker
             .signatures
@@ -288,6 +354,7 @@ pub(crate) fn check_module(
     for (definition, scheme) in module.definitions().iter().zip(schemes) {
         checker.owner = Some(scheme.binder);
         checker.owner_assumptions = Assumptions::default();
+        checker.active_law_conditions.clear();
         let signature = local.get(&scheme.binder).map(Arc::as_ref);
         if scheme.spelling == "specCase"
             && let Some(guard) = &module.test_guard
@@ -362,13 +429,31 @@ pub(crate) fn check_module(
             )?;
         }
         if let Some(signature) = signature {
-            let assumptions = if signature.clauses.assumed {
+            let mut assumptions = if signature.clauses.assumed {
                 Assumptions::named(scheme.binder, &mut checker.meter, definition.span)?
             } else if signature.clauses.ensures.is_some() {
                 std::mem::take(&mut checker.owner_assumptions)
             } else {
                 Assumptions::default()
             };
+            let used = assumptions.take_conditions();
+            if !used.is_empty() {
+                checker.meter.charge(
+                    checker
+                        .active_law_conditions
+                        .len()
+                        .saturating_add(used.len()),
+                    definition.span,
+                )?;
+                let retained = std::mem::take(&mut checker.active_law_conditions)
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(index, condition)| used.contains(&index).then_some(condition))
+                    .collect();
+                checker
+                    .established_law_conditions
+                    .insert(scheme.binder, retained);
+            }
             checker.established.insert(scheme.binder, assumptions);
         }
     }
@@ -392,15 +477,21 @@ pub(crate) fn check_module(
             .established
             .remove(binder)
             .expect("a published local contract has checked its body");
-        Arc::get_mut(signature)
-            .expect("a local contract has no consumers before publication")
-            .assumptions = assumptions;
+        let signature =
+            Arc::get_mut(signature).expect("a local contract has no consumers before publication");
+        signature.assumptions = assumptions;
+        signature.law_conditions = checker
+            .established_law_conditions
+            .remove(binder)
+            .unwrap_or_default();
     }
     let mut block_assumptions = checker.block_assumptions.into_values().collect::<Vec<_>>();
     block_assumptions.sort_unstable_by_key(|site| site.binder);
     let proofs = ModuleProofs {
         block_assumptions,
         laws: law_proofs,
+        interface_laws,
+        interface_law_witnesses: checker.interface_law_witnesses,
         calls: checker.call_proofs,
     };
     Ok((local, proofs, checker.method_definitions, law_exports))
@@ -641,61 +732,12 @@ impl Checker<'_> {
         let mut facts = Vec::new();
         let mut exports = None;
         for law in &self.module.laws.declarations {
-            self.law_types.clear();
-            self.law_operations.clear();
-            for parameter in &law.types {
-                if parameter.kind != Kind::Type {
-                    return Err(Error::invalid(
-                        parameter.origin.primary_span(),
-                        "a law parameter requires kind Type",
-                    ));
-                }
-                self.law_types
-                    .insert(parameter.id, Sort::Parameter(parameter.id));
-            }
-            let mut scope = HashMap::new();
-            for (id, ty) in &law.parameters {
-                if let Some(view) = ty.ty.function_view() {
-                    let operation = self.law_operation_type(view, ty.span)?;
-                    self.law_operations.insert(*id, operation);
-                } else {
-                    scope.insert(*id, self.sort(&ty.ty, ty.span, &mut Vec::new())?);
-                }
-            }
-            self.capture_template_operations = law.public;
-            let proposition = self.formula(&law.proposition, &scope)?;
-            self.capture_template_operations = false;
+            let checked = self.check_law_template(Arc::clone(law), law.proposition.span)?;
             if law.public {
-                self.meter
-                    .charge(1 + law.parameters.len(), proposition.span)?;
-                let parameters = law
-                    .parameters
-                    .iter()
-                    .map(|(id, _)| {
-                        if let Some(operation) = self.law_operations.get(id) {
-                            (
-                                *id,
-                                operation.argument.clone(),
-                                Some(operation.result.clone()),
-                            )
-                        } else {
-                            (*id, scope[id].clone(), None)
-                        }
-                    })
-                    .collect();
                 exports
                     .get_or_insert_with(Box::<NamedLaws>::default)
                     .declarations
-                    .insert(
-                        law.name.clone(),
-                        Arc::new(CheckedLaw {
-                            source: Arc::clone(law),
-                            parameters,
-                            proposition,
-                            primitives: std::mem::take(&mut self.captured_primitives),
-                            helpers: std::mem::take(&mut self.captured_helpers),
-                        }),
-                    );
+                    .insert(law.name.clone(), checked);
             }
         }
         self.law_types.clear();
@@ -753,13 +795,22 @@ impl Checker<'_> {
                             "a law operation argument requires a declaration identity",
                         ));
                     };
-                    let binder = occurrence.global_binder().ok_or_else(|| {
-                        Error::invalid(
-                            actual.span,
-                            "a law operation requires exact checked evidence",
-                        )
-                    })?;
-                    self.establish_total_operation(binder, &mut operation, actual.span)?;
+                    let binder = if let Some(binder) = occurrence.global_binder() {
+                        self.establish_total_operation(binder, &mut operation, actual.span)?;
+                        binder
+                    } else {
+                        if observation.is_some() {
+                            return Err(Error::invalid(
+                                actual.span,
+                                "an executable law method requires a checked call route",
+                            ));
+                        }
+                        let definition =
+                            self.checked_law_argument_method(occurrence, &operation, actual.span)?;
+                        let binder = definition.binder;
+                        operation.definition = Some(definition);
+                        binder
+                    };
                     if observation.is_some() {
                         observed_operations.insert(
                             binder,
@@ -791,10 +842,19 @@ impl Checker<'_> {
                 }
             }
             if let Some(observation) = observation {
+                self.observing_nested_operations = Some(HashMap::new());
+                let proposition = self.specialized_law_formula(law, &scope);
+                let nested = self
+                    .observing_nested_operations
+                    .take()
+                    .expect("law observation scope");
+                let concrete_nested_operations = nested.keys().copied().collect();
+                observed_operations.extend(nested);
                 observation.record(super::test_oracle::LawObservation {
-                    proposition: self.specialized_law_formula(law, &scope)?,
+                    proposition: proposition?,
                     values: observed_values,
                     operations: observed_operations,
+                    concrete_nested_operations,
                 });
                 self.law_types.clear();
                 self.law_operations.clear();
@@ -866,19 +926,96 @@ impl Checker<'_> {
         Ok((facts, exports))
     }
 
+    fn checked_law_argument_method(
+        &mut self,
+        occurrence: &ResolvedOccurrence,
+        operation: &LawOperation,
+        at: Span,
+    ) -> Result<Arc<LogicalDefinition>, Error> {
+        let unavailable =
+            || Error::invalid(at, "a law operation requires exact checked method evidence");
+        let (checked, method) = Self::checked_implementation_method(
+            self.selections,
+            self.evidence_work,
+            occurrence,
+            at,
+        )?
+        .ok_or_else(unavailable)?;
+        let Some(EvidenceNode::Implementation {
+            substitution,
+            prerequisites,
+            ..
+        }) = checked.selection.node(checked.selection.root())
+        else {
+            return Err(unavailable());
+        };
+        if method.implementation().module() == self.module.module()
+            || !substitution.is_empty()
+            || !prerequisites.is_empty()
+            || !checked.method_arguments.is_empty()
+        {
+            return Err(unavailable());
+        }
+        let view = checked
+            .checked_value_type
+            .and_then(Type::function_view)
+            .ok_or_else(unavailable)?;
+        let actual = self.law_operation_type(view, at)?;
+        if actual.argument != operation.argument || actual.result != operation.result {
+            return Err(unavailable());
+        }
+        let definition = self
+            .method_definitions
+            .get(&method)
+            .ok_or_else(unavailable)?;
+        if definition.binder.module() != Some(method.implementation().module())
+            || definition.argument_sort != operation.argument
+            || definition.result_sort != operation.result
+        {
+            return Err(unavailable());
+        }
+        Ok(Arc::clone(definition))
+    }
+
+    fn checked_law_template(&self, law: &super::ResolvedLaw) -> Option<&Arc<CheckedLaw>> {
+        self.law_templates
+            .get(&law.binder)
+            .or_else(|| self.module.laws.imported_declarations.get(&law.binder))
+            .filter(|published| std::ptr::eq(published.source.as_ref(), law))
+    }
+
+    fn check_interface_law_schemas(&mut self) -> Result<Vec<super::CheckedInterfaceLaw>, Error> {
+        let requirements = &self.module.laws.requirements;
+        self.meter.charge(requirements.len(), self.module.span())?;
+        let mut schemas = Vec::new();
+        schemas
+            .try_reserve_exact(requirements.len())
+            .map_err(|_| Error::exhausted(self.module.span()))?;
+        for source in requirements {
+            let template = self
+                .checked_law_template(&source.law)
+                .cloned()
+                .ok_or_else(|| {
+                    Error::invalid(
+                        source.span,
+                        "the interface law has no checked defining template",
+                    )
+                })?;
+            schemas.push(super::CheckedInterfaceLaw {
+                source: Arc::clone(source),
+                template,
+            });
+        }
+        Ok(schemas)
+    }
+
     fn specialized_law_formula(
         &mut self,
         law: &super::ResolvedLaw,
         scope: &HashMap<BinderId, Sort>,
     ) -> Result<CheckedFormula, Error> {
-        let previous = self.inherited_law;
-        self.inherited_law = self
-            .module
-            .laws
-            .imported_declarations
-            .get(&law.binder)
-            .map(Arc::as_ref)
-            .filter(|published| std::ptr::eq(published.source.as_ref(), law));
+        let template = self.checked_law_template(law).cloned();
+        let previous = std::mem::replace(&mut self.inherited_law, template);
         let result = self.formula(&law.proposition, scope);
         self.inherited_law = previous;
         result
@@ -1018,12 +1155,29 @@ impl Checker<'_> {
         {
             return Ok(());
         }
+        self.meter.charge(1, at)?;
+        if !self
+            .checking_total_operations
+            .insert(self.schemes[root].binder)
+        {
+            return Err(Error::invalid(
+                at,
+                "logical totality dependencies cannot form a cycle",
+            ));
+        }
         let capture_template_operations =
             std::mem::replace(&mut self.capture_template_operations, false);
         let inherited_law = self.inherited_law.take();
-        let checked = self.check_totality_worklist(root, root_sorts, at);
+        let observing_nested_operations = self.observing_nested_operations.take();
+        let mut pending = vec![(root, at)];
+        let checked = self.check_totality_worklist(root, root_sorts, at, &mut pending);
+        for (index, _) in pending {
+            self.checking_total_operations
+                .remove(&self.schemes[index].binder);
+        }
         self.capture_template_operations = capture_template_operations;
         self.inherited_law = inherited_law;
+        self.observing_nested_operations = observing_nested_operations;
         checked
     }
 
@@ -1032,6 +1186,7 @@ impl Checker<'_> {
         root: usize,
         root_sorts: &(Sort, Sort),
         at: Span,
+        pending: &mut Vec<(usize, Span)>,
     ) -> Result<(), Error> {
         self.meter.charge(self.schemes.len(), at)?;
         let local: HashMap<_, _> = self
@@ -1040,8 +1195,6 @@ impl Checker<'_> {
             .enumerate()
             .map(|(index, scheme)| (scheme.binder, index))
             .collect();
-        let mut pending = vec![(root, at)];
-        let mut active = HashSet::from([self.schemes[root].binder]);
         loop {
             let (index, span) = *pending.last().expect("pending total operation");
             let binder = self.schemes[index].binder;
@@ -1074,7 +1227,7 @@ impl Checker<'_> {
                             definition,
                         },
                     );
-                    active.remove(&binder);
+                    self.checking_total_operations.remove(&binder);
                     pending.pop();
                     if pending.is_empty() {
                         return Ok(());
@@ -1083,7 +1236,7 @@ impl Checker<'_> {
                 Err(TotalityFailure::Check(error)) => return Err(error),
                 Err(TotalityFailure::LocalDependency(target, call)) => {
                     self.meter.charge(1, call)?;
-                    if !active.insert(target) {
+                    if !self.checking_total_operations.insert(target) {
                         return Err(Error::invalid(
                             call,
                             "logical totality dependencies cannot form a cycle",
@@ -1107,6 +1260,7 @@ impl Checker<'_> {
         let Some(requires) = &contract.clauses.requires else {
             return Ok(());
         };
+        self.check_referenced_templates(requires)?;
         let scope = HashMap::from([(contract.arg, argument.clone())]);
         let previous = std::mem::replace(
             &mut self.logical_call_admission,
@@ -1259,11 +1413,43 @@ impl Checker<'_> {
 
     fn check_interface_laws(
         &mut self,
-        implementations: &[CheckedImplementation],
+        implementations: &[CheckedImplementationFact],
         proofs: &mut Vec<LawProofFact>,
-    ) -> Result<(), Error> {
-        for checked in implementations {
-            let source = &self.module.implementations()[checked.source_index];
+    ) -> Result<Vec<Arc<InterfaceLawWitness>>, Error> {
+        let mut witnesses = Vec::new();
+        // Reusable interpretations are optional. Bound their admission work
+        // separately so their representation cannot exhaust a source proof.
+        let mut interpretation_work = Meter::new();
+        for (source, checked) in self.module.implementations().iter().zip(implementations) {
+            // This witness may quantify over rigid head parameters.
+            // Prerequisite-dependent and structured heads need their own handoff.
+            let retain = checked.prerequisites.is_empty()
+                && checked
+                    .head_parameters
+                    .iter()
+                    .all(|parameter| matches!(parameter.kind, Kind::Type))
+                && checked.arguments().iter().all(|argument| {
+                    matches!(
+                        argument,
+                        KindedArgument::TypeArg(
+                            Type::Unit | Type::Bool | Type::Int | Type::Variable(_)
+                        )
+                    )
+                });
+            let assumptions = self
+                .module
+                .laws
+                .implementation_assumptions
+                .get(&checked.id)
+                .map_or(&[][..], Vec::as_slice);
+            if let Some(site) = assumptions.first().filter(|_| !retain) {
+                return Err(Error::invalid(
+                    site.span,
+                    "an implementation law assumption requires a scalar or rigid type parameter head without prerequisites",
+                ));
+            }
+            let mut used_assumptions = HashSet::new();
+            let mut open = false;
             let mut established = MethodDefinitions::new();
             for requirement in self
                 .module
@@ -1278,6 +1464,14 @@ impl Checker<'_> {
                         source.span,
                         "this law requires the complete implementation arguments",
                     ));
+                }
+                if retain {
+                    self.meter
+                        .charge(checked.head_parameters.len(), source.span)?;
+                    for parameter in &checked.head_parameters {
+                        self.law_types
+                            .insert(parameter.id, Sort::Parameter(parameter.id));
+                    }
                 }
                 for (parameter, argument) in requirement.parameters.iter().zip(checked.arguments())
                 {
@@ -1322,8 +1516,50 @@ impl Checker<'_> {
                                 "an interface law operation requires its declared method",
                             ));
                         };
-                        let selected = checked.methods.iter().find(|candidate| candidate.method == method).ok_or_else(|| Error::invalid(source.span, "the checked implementation does not supply the required method"))?;
-                        let group = &source.method_groups[selected.source_group];
+                        self.meter.charge(checked.methods.len(), source.span)?;
+                        let selected = checked
+                            .methods
+                            .iter()
+                            .find(|candidate| candidate.method == method)
+                            .ok_or_else(|| Error::invalid(source.span, "the checked implementation does not supply the required method"))?;
+                        let wrong_signature = || {
+                            Error::invalid(
+                                actual.span,
+                                "the checked method signature does not match the law operation",
+                            )
+                        };
+                        if selected.scheme.type_parameters.len()
+                            != selected.head_type_parameter_count()
+                        {
+                            return Err(wrong_signature());
+                        }
+                        let checked_operation = self.law_operation_type(
+                            selected
+                                .scheme
+                                .value_type
+                                .function_view()
+                                .ok_or_else(wrong_signature)?,
+                            actual.span,
+                        )?;
+                        if checked_operation.argument != operation.argument
+                            || checked_operation.result != operation.result
+                        {
+                            return Err(wrong_signature());
+                        }
+                        self.meter.charge(source.method_groups.len(), source.span)?;
+                        let group = source
+                            .method_groups
+                            .iter()
+                            .find(|group| {
+                                group.identity == Some(selected.id)
+                                    && group.binder.id == selected.binder
+                            })
+                            .ok_or_else(|| {
+                                Error::invalid(
+                                    source.span,
+                                    "the required method body is unavailable",
+                                )
+                            })?;
                         let [equation] = group.equations.as_ref() else {
                             return Err(Error::invalid(
                                 group.span,
@@ -1378,33 +1614,207 @@ impl Checker<'_> {
                         bindings.insert(*id, value);
                     }
                 }
-                let proposition = self.formula(&law.proposition, &scope)?;
-                if logic::prove(&proposition, &bindings, &Facts::default(), &mut self.meter)?
-                    .is_none()
-                {
-                    return Err(Error::new(
-                        TypeReason::LawOpen,
-                        source.span,
-                        "the actual implementation does not establish its required law",
-                    ));
+                let proposition = self.specialized_law_formula(law, &scope)?;
+                let mut assumed = None;
+                for site in assumptions {
+                    self.meter.charge(1, site.span)?;
+                    if site.law != law.binder
+                        || !self.implementation_assumption_matches(
+                            site,
+                            law,
+                            &definitions,
+                            &bindings,
+                        )?
+                    {
+                        continue;
+                    }
+                    if assumed.is_some() || !used_assumptions.insert(site.binder) {
+                        return Err(Error::invalid(
+                            site.span,
+                            "this assumption must match one distinct required law instance",
+                        ));
+                    }
+                    assumed = Some(site);
                 }
-                for (id, definition) in definitions {
+                let retain_witness = retain
+                    && bindings.values().all(|value| match value {
+                        Value::Unit | Value::Bool(_) => true,
+                        Value::Int(value) => value.constant_value().is_some(),
+                        _ => false,
+                    });
+                let (trust, origin) = if let Some(site) = assumed {
+                    if !retain_witness {
+                        return Err(Error::invalid(
+                            site.span,
+                            "an implementation law assumption requires scalar value arguments",
+                        ));
+                    }
+                    let trust = Assumptions::named(site.binder, &mut self.meter, site.span)?;
+                    self.meter.charge(1, site.span)?;
+                    proofs
+                        .try_reserve(1)
+                        .map_err(|_| Error::exhausted(site.span))?;
                     proofs.push(LawProofFact {
-                        binder: definition.binder,
-                        span: source.span,
-                        assumed: false,
-                        trust: BTreeSet::new(),
+                        binder: site.binder,
+                        span: site.span,
+                        assumed: true,
+                        trust: trust.iter().collect(),
                         premise: None,
                     });
-                    established.insert(id, definition);
+                    (trust, site.span)
+                } else if let Some(trust) =
+                    logic::prove(&proposition, &bindings, &Facts::default(), &mut self.meter)?
+                {
+                    (trust, source.span)
+                } else {
+                    open = true;
+                    if assumptions.is_empty() {
+                        break;
+                    }
+                    self.law_types.clear();
+                    self.law_operations.clear();
+                    continue;
+                };
+                if retain_witness {
+                    self.meter.charge(
+                        1 + checked.head_parameters.len()
+                            + law.types.len()
+                            + definitions.len()
+                            + law.parameters.len(),
+                        source.span,
+                    )?;
+                    let application = checked
+                        .application()
+                        .clone_with_budget(self.evidence_work)
+                        .map_err(|()| Error::exhausted(source.span))?;
+                    let sorts = law
+                        .types
+                        .iter()
+                        .map(|parameter| {
+                            self.law_types
+                                .remove(&parameter.id)
+                                .expect("checked interface law type argument")
+                        })
+                        .collect();
+                    let arguments = law
+                        .parameters
+                        .iter()
+                        .filter_map(|(id, _)| Some((*id, bindings.remove(id)?)))
+                        .collect();
+                    witnesses
+                        .try_reserve(1)
+                        .map_err(|_| Error::exhausted(source.span))?;
+                    witnesses.push(Arc::new(InterfaceLawWitness {
+                        implementation: checked.id,
+                        head_parameters: checked
+                            .head_parameters
+                            .iter()
+                            .map(|parameter| parameter.id)
+                            .collect(),
+                        application,
+                        requirement_ordinal: requirement.ordinal,
+                        law: law.binder,
+                        methods: definitions.iter().map(|(id, _)| *id).collect(),
+                        generic_definition: match definitions.as_slice() {
+                            [(_, definition)] if !checked.head_parameters.is_empty() => {
+                                logic::check_interpretation_depth(
+                                    &definition.result,
+                                    &definition.parameter,
+                                    &mut interpretation_work,
+                                    source.span,
+                                )
+                                .is_ok()
+                                .then(|| Arc::clone(definition))
+                            }
+                            _ => None,
+                        },
+                        sorts,
+                        arguments,
+                        proposition,
+                        trust: trust.clone(),
+                        span: origin,
+                    }));
+                }
+                for (id, definition) in definitions {
+                    if assumed.is_none() {
+                        proofs.push(LawProofFact {
+                            binder: definition.binder,
+                            span: source.span,
+                            assumed: false,
+                            trust: trust.iter().collect(),
+                            premise: None,
+                        });
+                    }
+                    // The current method lookup accepts only concrete definitions.
+                    // A generic interpretation needs the selected substitution first.
+                    if checked.head_parameters.is_empty() {
+                        established.insert(id, definition);
+                    }
                 }
                 self.law_types.clear();
                 self.law_operations.clear();
             }
+            if let Some(site) = assumptions
+                .iter()
+                .find(|site| !used_assumptions.contains(&site.binder))
+            {
+                return Err(Error::invalid(
+                    site.span,
+                    "this assumption does not match a required implementation law instance",
+                ));
+            }
+            if open {
+                return Err(Error::new(
+                    TypeReason::LawOpen,
+                    source.span,
+                    "the actual implementation does not establish its required law",
+                ));
+            }
             // Pending guarantees from this implementation could not justify the obligations above.
             self.method_definitions.extend(established);
         }
-        Ok(())
+        Ok(witnesses)
+    }
+
+    fn implementation_assumption_matches(
+        &mut self,
+        site: &ResolvedImplementationLawAssumption,
+        law: &ResolvedLaw,
+        methods: &[(ImplMethodId, Arc<LogicalDefinition>)],
+        values: &Bindings,
+    ) -> Result<bool, Error> {
+        if site.types.len() != law.types.len() || site.arguments.len() != law.parameters.len() {
+            return Ok(false);
+        }
+        for (written, parameter) in site.types.iter().zip(&law.types) {
+            let sort = self.sort(&written.ty, written.span, &mut Vec::new())?;
+            if self.law_types[&parameter.id] != sort {
+                return Ok(false);
+            }
+        }
+        let mut methods = methods.iter();
+        for (written, (binder, annotation)) in site.arguments.iter().zip(&law.parameters) {
+            self.meter.charge(1, written.span)?;
+            if annotation.ty.function_view().is_some() {
+                let (method, _) = methods.next().expect("checked required operation");
+                let ResolvedExprKind::Occurrence(occurrence) = &written.kind else {
+                    return Ok(false);
+                };
+                if occurrence.term != ResolvedTermName::Method(method.method()) {
+                    return Ok(false);
+                }
+            } else {
+                let sort = self.sort(&annotation.ty, annotation.span, &mut Vec::new())?;
+                let (term, actual_sort) = self.term(written, &HashMap::new())?;
+                if actual_sort != sort
+                    || values[binder]
+                        != logic::evaluate(&term, &Bindings::new(), &mut self.meter, written.span)?
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     fn law_operation_type(
@@ -1527,6 +1937,23 @@ impl Checker<'_> {
             if permitted.is_some_and(|permitted| std::ptr::eq(expression, permitted)) {
                 continue;
             }
+            // The generated guard scan still permits only its exact subject
+            // occurrence. An ordinary scan can skip a direct scalar call's
+            // function leaf when there is no precondition to establish.
+            if permitted.is_none()
+                && let ResolvedExprKind::Apply(call) = &expression.kind
+                && call.effect.is_none()
+                && let ResolvedExprKind::Occurrence(callee) = &call.function.kind
+                && let Some(signature) = callee
+                    .global_binder()
+                    .and_then(|id| self.signatures.get(&id))
+                && signature.clauses.requires.is_none()
+                && matches!(signature.argument_sort, Sort::Unit | Sort::Bool | Sort::Int)
+            {
+                self.meter.charge(1, at)?;
+                pending.push(&call.argument);
+                continue;
+            }
             if let ResolvedExprKind::Occurrence(occurrence) = &expression.kind
                 && occurrence
                     .global_binder()
@@ -1583,6 +2010,21 @@ impl Checker<'_> {
         occurrence: &ResolvedOccurrence,
         at: Span,
     ) -> Result<Option<Arc<LogicalDefinition>>, Error> {
+        // The ordinary selection authenticated all prerequisites. A definition
+        // enters this map only when its logical body could be checked without
+        // interpreting an abstract prerequisite as a concrete method.
+        Ok(
+            Self::checked_implementation_method(selections, evidence_work, occurrence, at)?
+                .and_then(|(_, method)| method_definitions.get(&method).cloned()),
+        )
+    }
+
+    fn checked_implementation_method<'s>(
+        selections: &'s PendingEvidencePublication,
+        evidence_work: &mut TypeWorkBudget,
+        occurrence: &ResolvedOccurrence,
+        at: Span,
+    ) -> Result<Option<(PendingOccurrence<'s>, ImplMethodId)>, Error> {
         let ResolvedTermName::Method(method) = occurrence.term else {
             return Ok(None);
         };
@@ -1606,9 +2048,6 @@ impl Checker<'_> {
         else {
             return Ok(None);
         };
-        // The ordinary selection authenticated all prerequisites. A definition
-        // enters this map only when its logical body could be checked without
-        // interpreting an abstract prerequisite as a concrete method.
         let mut selected = methods
             .iter()
             .filter(|selected| selected.method() == method);
@@ -1621,7 +2060,165 @@ impl Checker<'_> {
                 "selected evidence does not supply one method identity for its implementation",
             ));
         }
-        Ok(method_definitions.get(identity).cloned())
+        Ok(Some((checked, *identity)))
+    }
+
+    fn evaluate_selected_method(
+        &mut self,
+        occurrence: &ResolvedOccurrence,
+        argument: &Value,
+        at: Span,
+    ) -> Result<Option<Value>, Error> {
+        let Some((checked, identity)) = Self::checked_implementation_method(
+            self.selections,
+            self.evidence_work,
+            occurrence,
+            at,
+        )?
+        else {
+            return Ok(None);
+        };
+        if let Some(definition) = self.method_definitions.get(&identity) {
+            return logic::evaluate_definition(definition, argument, &mut self.meter, at).map(Some);
+        }
+        let Some(EvidenceNode::Implementation {
+            substitution,
+            prerequisites,
+            ..
+        }) = checked.selection.node(checked.selection.root())
+        else {
+            return Ok(None);
+        };
+        if substitution.is_empty()
+            || !prerequisites.is_empty()
+            || !checked.method_arguments.is_empty()
+        {
+            return Ok(None);
+        }
+        let witnesses = self
+            .interface_law_witnesses
+            .iter()
+            .chain(&self.module.laws.imported_interface_law_witnesses);
+        for witness in witnesses {
+            self.meter.charge(1, at)?;
+            let Some(definition) = &witness.generic_definition else {
+                continue;
+            };
+            if witness.implementation != identity.implementation() || witness.methods != [identity]
+            {
+                continue;
+            }
+
+            let mismatch = || {
+                Error::invalid(
+                    at,
+                    "the selected method does not match its checked generic interpretation",
+                )
+            };
+            self.meter.charge(
+                substitution.len() + checked.application.arguments().len(),
+                at,
+            )?;
+            if witness.head_parameters.len() != substitution.len()
+                || witness.application.interface() != checked.application.interface()
+                || witness.application.arguments().len() != checked.application.arguments().len()
+            {
+                return Err(mismatch());
+            }
+            let mut sorts = HashMap::new();
+            sorts
+                .try_reserve(substitution.len())
+                .map_err(|_| Error::exhausted(at))?;
+            for (&parameter, replacement) in witness.head_parameters.iter().zip(substitution) {
+                if parameter != replacement.parameter() {
+                    return Err(mismatch());
+                }
+                let Some(sort) = Self::ground_scalar(replacement.argument()) else {
+                    return Ok(None);
+                };
+                sorts.insert(parameter, sort);
+            }
+            for (formal, actual) in witness
+                .application
+                .arguments()
+                .iter()
+                .zip(checked.application.arguments())
+            {
+                let (KindedArgument::TypeArg(formal), KindedArgument::TypeArg(actual)) =
+                    (formal, actual)
+                else {
+                    return Err(mismatch());
+                };
+                let expected = match formal {
+                    Type::Variable(parameter) => sorts.get(parameter).cloned(),
+                    _ => Self::ground_scalar(formal),
+                };
+                if expected.is_none() || expected != Self::ground_scalar(actual) {
+                    return Err(mismatch());
+                }
+            }
+            let Some(view) = checked
+                .checked_value_type
+                .and_then(Type::function_view)
+                .filter(|view| view.effects().is_none() && view.authority().is_none())
+            else {
+                return Err(mismatch());
+            };
+            if !Self::matches_selected_method_sort(
+                &definition.argument_sort,
+                view.domain(),
+                &sorts,
+                &mut self.meter,
+                at,
+            )? || !Self::matches_selected_method_sort(
+                &definition.result_sort,
+                view.value(),
+                &sorts,
+                &mut self.meter,
+                at,
+            )? {
+                return Ok(None);
+            }
+            return logic::evaluate_definition_with_copy_charges(
+                definition,
+                argument,
+                &mut self.meter,
+                at,
+            )
+            .map(Some);
+        }
+        Ok(None)
+    }
+
+    fn matches_selected_method_sort(
+        template: &Sort,
+        actual: &Type,
+        substitution: &HashMap<TypeVariableId, Sort>,
+        meter: &mut Meter,
+        at: Span,
+    ) -> Result<bool, Error> {
+        meter.charge(1, at)?;
+        if let Sort::Tuple(items) = template {
+            let Type::Tuple(actual) = actual else {
+                return Ok(false);
+            };
+            if items.len() != actual.len() {
+                return Ok(false);
+            }
+            for (item, actual) in items.iter().zip(actual) {
+                if !Self::matches_selected_method_sort(item, actual, substitution, meter, at)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        let Some(actual) = Self::ground_scalar(actual) else {
+            return Ok(false);
+        };
+        Ok(match template {
+            Sort::Parameter(parameter) => substitution.get(parameter) == Some(&actual),
+            _ => template == &actual,
+        })
     }
 
     fn selected_integer_method(
@@ -1988,14 +2585,24 @@ impl Checker<'_> {
             ResolvedExprKind::Boolean(value) => (Term::Bool(*value), Sort::Bool),
             ResolvedExprKind::Integer(value) => (Term::Int(value.clone()), Sort::Int),
             ResolvedExprKind::Occurrence(occurrence) => {
-                let variable = occurrence.global_binder().and_then(|id| {
-                    variables
-                        .get(&id)
-                        .map(|sort| (Term::Variable(id), sort.clone()))
-                });
-                variable.ok_or_else(|| {
-                    Error::invalid(span, "a logical name must denote a bound value")
-                })?
+                let id = occurrence
+                    .global_binder()
+                    .filter(|id| variables.contains_key(id))
+                    .ok_or_else(|| {
+                        Error::invalid(span, "a logical name must denote a bound value")
+                    })?;
+                let term = if let Some(value) = self.law_values.get(&id) {
+                    logic::check_interpretation_depth(
+                        value,
+                        &Pattern::Wildcard,
+                        &mut self.meter,
+                        span,
+                    )?;
+                    value.clone()
+                } else {
+                    Term::Variable(id)
+                };
+                (term, variables[&id].clone())
             }
             ResolvedExprKind::Tuple(items) => {
                 let (terms, sorts) = items
@@ -2006,6 +2613,7 @@ impl Checker<'_> {
                     .unzip();
                 (Term::Tuple(terms), Sort::Tuple(sorts))
             }
+            ResolvedExprKind::Block(block) => return self.term_block(block, variables),
             ResolvedExprKind::Constructor(constructor) => {
                 return self.constructor_term(constructor.constructor, None, span);
             }
@@ -2060,8 +2668,10 @@ impl Checker<'_> {
                     && let Some(id) = operation_id
                     && operation.checked_evidence().is_empty()
                 {
-                    if let Some(definition) =
-                        self.inherited_law.and_then(|law| law.helpers.get(&id))
+                    if let Some(definition) = self
+                        .inherited_law
+                        .as_ref()
+                        .and_then(|law| law.helpers.get(&id))
                     {
                         if definition.argument_sort != sort {
                             return Err(Error::invalid(
@@ -2098,7 +2708,7 @@ impl Checker<'_> {
                 }
                 let direct_intrinsic = operation_id.and_then(|id| {
                     self.intrinsic(id)
-                        .or_else(|| self.inherited_law?.primitives.get(&id).copied())
+                        .or_else(|| self.inherited_law.as_ref()?.primitives.get(&id).copied())
                 });
                 if self.capture_template_operations
                     && let Some((id, primitive)) = operation_id.zip(direct_intrinsic)
@@ -2181,7 +2791,68 @@ impl Checker<'_> {
         })
     }
 
+    fn term_block(
+        &mut self,
+        block: &ResolvedBlock,
+        variables: &HashMap<BinderId, Sort>,
+    ) -> Result<(Term, Sort), Error> {
+        if !block.assumptions.is_empty() {
+            return Err(Error::invalid(
+                block.span,
+                "a total operation term cannot use block assumptions",
+            ));
+        }
+        if block.declarations.is_empty() {
+            return self.term(&block.result, variables);
+        }
+        self.meter.charge(
+            variables.len().saturating_add(block.declarations.len()),
+            block.span,
+        )?;
+        for sort in variables.values() {
+            sort.charge_copy(|work| self.meter.charge(work, block.span))?;
+        }
+        let mut scope = variables.clone();
+        let mut bindings = Vec::new();
+        bindings
+            .try_reserve_exact(block.declarations.len())
+            .map_err(|_| Error::exhausted(block.span))?;
+        for declaration in &block.declarations {
+            let ResolvedLocalDeclaration::Binding(binding) = declaration else {
+                return Err(Error::invalid(
+                    block.span,
+                    "a logical block requires ordinary immutable bindings",
+                ));
+            };
+            let (initializer, sort) = self.term(&binding.initializer, &scope)?;
+            let pattern = Self::pattern(&binding.pattern)?;
+            if !pattern.irrefutable() || !Self::pattern_sorts(&pattern, &sort, &mut scope) {
+                return Err(Error::invalid(
+                    binding.span,
+                    "a logical binding requires an irrefutable pattern of the initializer sort",
+                ));
+            }
+            bindings.push((pattern, Arc::new(sort), initializer));
+        }
+        let (result, sort) = self.term(&block.result, &scope)?;
+        Ok((Term::Block(bindings, Box::new(result)), sort))
+    }
+
     fn formula(
+        &mut self,
+        proposition: &ResolvedProposition,
+        variables: &HashMap<BinderId, Sort>,
+    ) -> Result<CheckedFormula, Error> {
+        if self.formula_depth >= super::audit::MAX_DEPTH {
+            return Err(Error::exhausted(proposition.span));
+        }
+        self.formula_depth += 1;
+        let result = self.formula_inner(proposition, variables);
+        self.formula_depth -= 1;
+        result
+    }
+
+    fn formula_inner(
         &mut self,
         proposition: &ResolvedProposition,
         variables: &HashMap<BinderId, Sort>,
@@ -2189,6 +2860,7 @@ impl Checker<'_> {
         let span = proposition.span;
         self.meter.charge(1, span)?;
         let kind = match &proposition.kind {
+            Formula::Law(instance) => return self.expand_law_reference(instance, variables),
             Formula::Boolean(term) => {
                 let (term, sort) = self.term(term, variables)?;
                 if sort != Sort::Bool {
@@ -2234,7 +2906,8 @@ impl Checker<'_> {
                     variables.insert(*id, sort.clone());
                     bound.push((*id, sort));
                 }
-                Formula::Forall(bound, Box::new(self.formula(body, &variables)?))
+                let checked = self.law_quantified_body(&mut bound, body, &variables)?;
+                Formula::Forall(bound, Box::new(checked))
             }
             Formula::Match(term, source_arms) => {
                 let (term, sort) = self.term(term, variables)?;
@@ -2245,7 +2918,7 @@ impl Checker<'_> {
                 };
                 let mut arms = Vec::new();
                 for (pattern, body) in source_arms {
-                    let pattern = Self::pattern(pattern)?;
+                    let mut pattern = Self::pattern(pattern)?;
                     let mut extended = variables.clone();
                     if !Self::pattern_sorts(&pattern, &sort, &mut extended) {
                         return Err(Error::invalid(
@@ -2253,7 +2926,8 @@ impl Checker<'_> {
                             "logical pattern does not match the subject sort",
                         ));
                     }
-                    arms.push((pattern, self.formula(body, &extended)?));
+                    let checked = self.law_match_body(&mut pattern, body, &extended)?;
+                    arms.push((pattern, checked));
                 }
                 let covered = arms.iter().any(|(pattern, _)| pattern.irrefutable()) || match &sort {
                     Sort::Data(_, family) => family.iter().all(|(constructor, _)| arms.iter().any(|(pattern, _)| {
@@ -2501,6 +3175,20 @@ impl Checker<'_> {
         if path.facts.impossible.is_some() {
             return Ok(Vec::new());
         }
+        if let Some(probe) = self.scoped_assumption_probe.as_deref_mut()
+            && self.owner == Some(probe.owner)
+            && at == probe.span
+            && position == BodyPosition::Result
+            && matches!(expression.kind, ResolvedExprKind::Unit)
+        {
+            if probe.active.is_some() {
+                return Err(Error::invalid(
+                    at,
+                    "the scoped inspection cut reached multiple paths",
+                ));
+            }
+            probe.active = Some(path.facts.active_scoped_assumptions(&mut self.meter, at)?);
+        }
         let value = match &expression.kind {
             ResolvedExprKind::Unit => Value::Unit,
             ResolvedExprKind::Boolean(value) => Value::Bool(*value),
@@ -2570,19 +3258,33 @@ impl Checker<'_> {
                         )),
                         ResolvedExprKind::Occurrence(occurrence) => {
                             if let Some(binder) = occurrence.global_binder() {
-                                results.extend(self.call(binder, argument, path, at)?);
-                            } else if let Some(definition) =
-                                self.selected_law_method(occurrence, at)?
+                                results.extend(self.call(occurrence, binder, argument, path, at)?);
+                            } else if let Some(value) =
+                                self.evaluate_selected_method(occurrence, &argument, at)?
                             {
-                                results.push((
-                                    path,
-                                    logic::evaluate_definition(
-                                        &definition,
-                                        &argument,
-                                        &mut self.meter,
-                                        at,
-                                    )?,
-                                ));
+                                results.push((path, value));
+                            } else if let Some((condition, sort, expected)) =
+                                self.abstract_law_method(occurrence, &argument, at)?
+                            {
+                                self.meter.charge(1, at)?;
+                                let index = self.active_law_conditions.len();
+                                self.active_law_conditions
+                                    .try_reserve(1)
+                                    .map_err(|_| Error::exhausted(at))?;
+                                self.active_law_conditions.push(condition);
+                                let proof = Assumptions::condition(index, &mut self.meter, at)?;
+                                let result = self.meter.arbitrary(&sort, at)?;
+                                let mut returned = path;
+                                logic::add_comparison(
+                                    Relation::Equal,
+                                    result.clone(),
+                                    expected,
+                                    &mut returned.facts,
+                                    &proof,
+                                    &mut self.meter,
+                                    at,
+                                )?;
+                                results.push((returned, result));
                             } else if let Some(intrinsic) =
                                 self.selected_integer_method(occurrence, at)?
                             {
@@ -2647,8 +3349,363 @@ impl Checker<'_> {
         ))
     }
 
+    fn ground_scalar(ty: &Type) -> Option<Sort> {
+        match ty {
+            Type::Unit => Some(Sort::Unit),
+            Type::Bool => Some(Sort::Bool),
+            Type::Int => Some(Sort::Int),
+            _ => None,
+        }
+    }
+
+    fn scalar_application(application: &InterfaceApplication) -> Option<Vec<Sort>> {
+        application
+            .arguments()
+            .iter()
+            .map(|argument| match argument {
+                KindedArgument::TypeArg(ty) => Self::ground_scalar(ty),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn ground_value(value: &Value) -> bool {
+        match value {
+            Value::Unit | Value::Bool(_) => true,
+            Value::Int(value) => value.constant_value().is_some(),
+            _ => false,
+        }
+    }
+
+    fn abstract_law_method(
+        &mut self,
+        occurrence: &ResolvedOccurrence,
+        argument: &Value,
+        at: Span,
+    ) -> Result<Option<(GroundLawCondition, Sort, Value)>, Error> {
+        let ResolvedTermName::Method(method) = occurrence.term else {
+            return Ok(None);
+        };
+        let module = self.module;
+        if module.laws.requirements.is_empty()
+            || !matches!(argument, Value::Unit | Value::Bool(_) | Value::Int(_))
+        {
+            return Ok(None);
+        }
+        let [slot] = occurrence.checked_evidence() else {
+            return Ok(None);
+        };
+        let checked = self
+            .selections
+            .occurrence(slot.storage_id(), Some(method), self.evidence_work)
+            .map_err(|error| Self::ground_evidence_error(error, at))?;
+        let Some(EvidenceNode::Abstract {
+            requirement,
+            methods,
+        }) = checked.selection.node(checked.selection.root())
+        else {
+            return Ok(None);
+        };
+        let RequirementOwner::Global(owner) = requirement.owner() else {
+            return Ok(None);
+        };
+        if self.owner != Some(owner)
+            || !methods.contains(&method)
+            || !checked.method_arguments.is_empty()
+        {
+            return Ok(None);
+        }
+        self.meter.charge(self.schemes.len(), at)?;
+        let scheme = self
+            .schemes
+            .iter()
+            .find(|scheme| scheme.binder == owner)
+            .ok_or_else(|| Error::invalid(at, "abstract law evidence lacks its checked owner"))?;
+        let source = scheme
+            .scheme
+            .requirements
+            .get(requirement.declaration() as usize)
+            .filter(|source| source.id == requirement && source.interface() == method.interface())
+            .ok_or_else(|| {
+                Error::invalid(at, "abstract law evidence lacks its checked requirement")
+            })?;
+        self.meter
+            .charge(checked.application.arguments().len(), at)?;
+        let Some(head_sorts) = Self::scalar_application(checked.application) else {
+            return Ok(None);
+        };
+        if source.application() != checked.application {
+            return Err(Error::invalid(
+                at,
+                "abstract law evidence has a different application",
+            ));
+        }
+        let Some(view) = checked
+            .checked_value_type
+            .and_then(Type::function_view)
+            .filter(|view| view.effects().is_none() && view.authority().is_none())
+        else {
+            return Ok(None);
+        };
+        let Some(domain) = Self::ground_scalar(view.domain()) else {
+            return Ok(None);
+        };
+        let Some(result) = Self::ground_scalar(view.value()) else {
+            return Ok(None);
+        };
+        for law in &module.laws.requirements {
+            self.meter.charge(1, at)?;
+            if law.owner != method.interface() {
+                continue;
+            }
+            let candidate =
+                self.abstract_law_instance(law, method, &head_sorts, &domain, &result, argument);
+            self.law_types.clear();
+            self.law_operations.clear();
+            if let Some(instance) = candidate? {
+                return Ok(Some((
+                    GroundLawCondition {
+                        requirement,
+                        method,
+                        ordinal: law.ordinal,
+                        law: law.law.binder,
+                        head_sorts,
+                        sorts: instance.sorts,
+                        arguments: instance.arguments,
+                    },
+                    result,
+                    instance.output,
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    fn abstract_law_instance(
+        &mut self,
+        required: &ResolvedInterfaceLaw,
+        method: MethodId,
+        head: &[Sort],
+        domain: &Sort,
+        result: &Sort,
+        argument: &Value,
+    ) -> Result<Option<GroundLawInstance>, Error> {
+        let law = &required.law;
+        let at = required.span;
+        let applicable = match &law.proposition.kind {
+            Formula::Compare(Relation::Equal, _, _) => Self::ground_value(argument),
+            Formula::Forall(binders, body) => {
+                binders.len() == 1
+                    && law.parameters.len() == 1
+                    && matches!(body.kind, Formula::Compare(Relation::Equal, _, _))
+                    && *domain == Sort::Int
+                    && *result == Sort::Int
+                    && matches!(argument, Value::Int(_))
+            }
+            _ => false,
+        };
+        if head.len() != required.parameters.len()
+            || law.types.len() != required.types.len()
+            || law.parameters.len() != required.arguments.len()
+            || !applicable
+        {
+            return Ok(None);
+        }
+        self.meter
+            .charge(head.len() + law.types.len() + law.parameters.len(), at)?;
+        for (parameter, sort) in required.parameters.iter().zip(head) {
+            self.law_types.insert(*parameter, sort.clone());
+        }
+        let mut sorts = Vec::new();
+        for (parameter, actual) in law.types.iter().zip(&required.types) {
+            let sort = self.sort(&actual.ty, actual.span, &mut Vec::new())?;
+            if !matches!(sort, Sort::Unit | Sort::Bool | Sort::Int) {
+                return Ok(None);
+            }
+            self.law_types.insert(parameter.id, sort.clone());
+            sorts.push(sort);
+        }
+        let mut operation = None;
+        let mut scope = HashMap::new();
+        let mut bindings = Bindings::new();
+        let mut arguments = Vec::new();
+        for ((binder, annotation), actual) in law.parameters.iter().zip(&required.arguments) {
+            if let Some(view) = annotation.ty.function_view() {
+                let ResolvedExprKind::Occurrence(occurrence) = &actual.kind else {
+                    return Ok(None);
+                };
+                if occurrence.term != ResolvedTermName::Method(method)
+                    || operation.replace(*binder).is_some()
+                {
+                    return Ok(None);
+                }
+                let op = self.law_operation_type(view, annotation.span)?;
+                if &op.argument != domain || &op.result != result {
+                    return Ok(None);
+                }
+                self.law_operations.insert(*binder, op);
+            } else {
+                let sort = self.sort(&annotation.ty, annotation.span, &mut Vec::new())?;
+                let (term, actual_sort) = self.term(actual, &HashMap::new())?;
+                if sort != actual_sort || !matches!(sort, Sort::Unit | Sort::Bool | Sort::Int) {
+                    return Ok(None);
+                }
+                let value = logic::evaluate(&term, &Bindings::new(), &mut self.meter, actual.span)?;
+                if !Self::ground_value(&value) {
+                    return Ok(None);
+                }
+                arguments.push((*binder, value.clone()));
+                bindings.insert(*binder, value);
+                scope.insert(*binder, sort);
+            }
+        }
+        let Some(operation) = operation else {
+            return Ok(None);
+        };
+        let proposition = self.specialized_law_formula(law, &scope)?;
+        let output = match proposition.kind {
+            Formula::Compare(Relation::Equal, Term::AbstractOperation(op, input), output)
+                if op == operation =>
+            {
+                if &logic::evaluate(&input, &bindings, &mut self.meter, at)? != argument {
+                    return Ok(None);
+                }
+                let output = logic::evaluate(&output, &bindings, &mut self.meter, at)?;
+                if !Self::ground_value(&output) {
+                    return Ok(None);
+                }
+                output
+            }
+            Formula::Forall(binders, body) => {
+                let [(binder, Sort::Int)] = binders.as_slice() else {
+                    return Ok(None);
+                };
+                let Formula::Compare(
+                    Relation::Equal,
+                    Term::AbstractOperation(op, input),
+                    Term::Variable(output),
+                ) = body.kind
+                else {
+                    return Ok(None);
+                };
+                if op != operation || *input != Term::Variable(*binder) || output != *binder {
+                    return Ok(None);
+                }
+                let Value::Int(argument) = argument else {
+                    return Ok(None);
+                };
+                // Account for this copy and the solver's copy in add_comparison.
+                self.meter.charge(argument.cost().saturating_mul(2), at)?;
+                Value::Int(argument.clone())
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(GroundLawInstance {
+            sorts,
+            arguments,
+            output,
+        }))
+    }
+
+    fn ground_evidence_error(error: SelectionFailure, at: Span) -> Error {
+        match error {
+            SelectionFailure::TypeResource => Error::exhausted(at),
+            _ => Error::invalid(at, "ordinary checking did not establish the law evidence"),
+        }
+    }
+
+    fn ground_concrete_witness<'w>(
+        selections: &PendingEvidencePublication,
+        evidence_work: &mut TypeWorkBudget,
+        meter: &mut Meter,
+        witnesses: impl Iterator<Item = &'w Arc<InterfaceLawWitness>>,
+        occurrence: &ResolvedOccurrence,
+        condition: &GroundLawCondition,
+        at: Span,
+    ) -> Result<Option<&'w Assumptions>, Error> {
+        let malformed =
+            || Error::invalid(at, "the callable contract has invalid checked law evidence");
+        let RequirementOwner::Global(owner) = condition.requirement.owner() else {
+            return Err(malformed());
+        };
+        if occurrence.global_binder() != Some(owner) {
+            return Err(malformed());
+        }
+        let slot = occurrence
+            .checked_evidence()
+            .get(condition.requirement.declaration() as usize)
+            .ok_or_else(malformed)?;
+        let checked = selections
+            .occurrence(slot.storage_id(), None, evidence_work)
+            .map_err(|error| Self::ground_evidence_error(error, at))?;
+        meter.charge(checked.application.arguments().len(), at)?;
+        if checked.application.interface() != condition.method.interface()
+            || Self::scalar_application(checked.application).as_ref() != Some(&condition.head_sorts)
+        {
+            return Err(malformed());
+        }
+        let (implementation, substitution, prerequisites, methods) = match checked
+            .selection
+            .node(checked.selection.root())
+            .ok_or_else(malformed)?
+        {
+            EvidenceNode::Abstract { methods, .. } | EvidenceNode::Lexical { methods, .. } => {
+                meter.charge(methods.len(), at)?;
+                if methods
+                    .iter()
+                    .filter(|&&method| method == condition.method)
+                    .count()
+                    != 1
+                {
+                    return Err(malformed());
+                }
+                return Ok(None);
+            }
+            EvidenceNode::Implementation {
+                implementation,
+                substitution,
+                prerequisites,
+                methods,
+            } => (implementation, substitution, prerequisites, methods),
+        };
+        meter.charge(methods.len(), at)?;
+        let mut methods = methods
+            .iter()
+            .copied()
+            .filter(|method| method.method() == condition.method);
+        let method = methods.next().ok_or_else(malformed)?;
+        if method.implementation() != implementation || methods.next().is_some() {
+            return Err(malformed());
+        }
+        if !substitution.is_empty() || !prerequisites.is_empty() {
+            return Ok(None);
+        }
+        for witness in witnesses {
+            meter.charge(1, at)?;
+            if witness.implementation != implementation
+                || witness.requirement_ordinal != condition.ordinal
+                || witness.law != condition.law
+                || witness.methods != [method]
+            {
+                continue;
+            }
+            meter.charge(
+                condition.head_sorts.len() + condition.sorts.len() + condition.arguments.len(),
+                at,
+            )?;
+            if &witness.application == checked.application
+                && witness.sorts == condition.sorts
+                && witness.arguments == condition.arguments
+            {
+                return Ok(Some(&witness.trust));
+            }
+        }
+        Ok(None)
+    }
+
     fn call(
         &mut self,
+        occurrence: &ResolvedOccurrence,
         binder: BinderId,
         argument: Value,
         path: Path,
@@ -2682,7 +3739,7 @@ impl Checker<'_> {
             }
             None => Assumptions::default(),
         };
-        let postcondition = if self.has_normal_return_premise(binder, span)? {
+        let mut postcondition = if self.has_normal_return_premise(binder, span)? {
             signature.clauses.ensures.as_ref()
         } else {
             None
@@ -2693,6 +3750,28 @@ impl Checker<'_> {
                 .get(&binder)
                 .expect("the available return premise was established");
             assumptions.include(retained, &mut self.meter, span)?;
+            let conditions = self
+                .established_law_conditions
+                .get(&binder)
+                .unwrap_or(&signature.law_conditions);
+            for condition in conditions {
+                let trust = Self::ground_concrete_witness(
+                    self.selections,
+                    &mut *self.evidence_work,
+                    &mut self.meter,
+                    self.interface_law_witnesses
+                        .iter()
+                        .chain(&self.module.laws.imported_interface_law_witnesses),
+                    occurrence,
+                    condition,
+                    span,
+                )?;
+                if let Some(trust) = trust {
+                    assumptions.include(trust, &mut self.meter, span)?;
+                } else {
+                    postcondition = None;
+                }
+            }
         }
         let mut results = Vec::new();
         for value in self.meter.outcomes(&signature.result_sort, span)? {
@@ -2733,6 +3812,12 @@ impl Checker<'_> {
         span: Span,
         assumptions: &Assumptions,
     ) -> Result<(), Error> {
+        if assumptions.has_conditions() {
+            return Err(Error::invalid(
+                span,
+                "abstract law evidence is currently limited to callable postconditions",
+            ));
+        }
         let caller = self
             .owner
             .ok_or_else(|| Error::invalid(span, "the checked call has no enclosing declaration"))?;
@@ -2903,6 +3988,457 @@ mod tests {
     }
 
     #[test]
+    fn concrete_interface_law_witnesses_keep_the_exact_checked_instance() {
+        use crate::types::{KindedArgument, Type};
+
+        const PROVIDER: &str = r#"no prelude
+law At<A>(op : A -> A, input : A, output : A) = op(input) = output
+pub interface Probe<A> {
+    zeroAt : A -> A
+    oneAt : A -> A
+    law At<A>(zeroAt, 0, 0)
+    law At<A>(oneAt, 0, 1)
+}
+pub impl Probe<Int> {
+    zeroAt input = 0
+    oneAt input = 1
+}
+"#;
+        let fixture = Fixture::new();
+        let provider = fixture.0.join("provider.ash");
+        let entry = fixture.0.join("entry.ash");
+        fs::write(
+            &entry,
+            "no prelude\nimport provider as P\nmain : Unit -> Int\nmain () = 0\n",
+        )
+        .unwrap();
+        let check = || {
+            let mut graph = discover_headers(&entry, &ModuleRoots::empty()).unwrap();
+            let loaded = graph.next_module().unwrap().unwrap();
+            let checked = check_module(resolve_module(loaded, &[]).unwrap())?;
+            let exports = checked.exports();
+            let [first, second] = exports.interface_law_witnesses.as_slice() else {
+                panic!("expected exactly two checked interface-law requirements");
+            };
+            assert_eq!(first.implementation, second.implementation);
+            assert_eq!(first.law, second.law);
+            assert_eq!(first.application, second.application);
+            assert_eq!(
+                (first.requirement_ordinal, second.requirement_ordinal),
+                (0, 1)
+            );
+            assert_ne!(first.methods, second.methods);
+            assert!(first.trust.is_empty() && second.trust.is_empty());
+            assert!(matches!(
+                first.application.arguments(),
+                [KindedArgument::TypeArg(Type::Int)]
+            ));
+            let identities = HashMap::from([(
+                checked.module(),
+                CanonicalModuleId::CanonicalPath(provider.clone()),
+            )]);
+            let digest = audit::public_premise_digest(
+                &exports.contracts,
+                exports.named_laws.as_deref(),
+                &exports.interface_law_witnesses,
+                &exports.interface_laws,
+                &identities,
+            )
+            .unwrap()
+            .unwrap();
+            let loaded = graph.next_module().unwrap().unwrap();
+            let [edge] = loaded.dependencies() else {
+                panic!("expected exactly one source dependency");
+            };
+            let dependency = DependencyExports::new(edge, exports).unwrap();
+            let resolved = resolve_module(loaded, &[dependency]).unwrap();
+            let [imported_first, imported_second] =
+                resolved.laws.imported_interface_law_witnesses.as_slice()
+            else {
+                panic!("expected the original producer witnesses");
+            };
+            assert!(Arc::ptr_eq(first, imported_first));
+            assert!(Arc::ptr_eq(second, imported_second));
+            Ok::<_, TypeError>(digest)
+        };
+
+        fs::write(&provider, PROVIDER).unwrap();
+        let original = check().unwrap();
+        fs::write(
+            &provider,
+            PROVIDER.replace("(zeroAt, 0, 0)", "(zeroAt, 1, 0)"),
+        )
+        .unwrap();
+        let changed = check().unwrap();
+        assert_ne!(original, changed);
+        fs::write(
+            &provider,
+            PROVIDER.replace("zeroAt input = 0", "zeroAt input = 1"),
+        )
+        .unwrap();
+        assert!(matches!(
+            check(),
+            Err(TypeError::Source(error)) if error.reason == TypeReason::LawOpen
+        ));
+    }
+
+    #[test]
+    fn implementation_law_assumption_trust_stays_on_its_witness() {
+        use crate::contract::{
+            local_assumptions,
+            logic::{Meter, Value, evaluate_definition},
+        };
+
+        const SITE: &str = "unsafe assume At<Int>(apply, 0, 0)";
+        let text = format!(
+            "no prelude\n\
+             law At<A>(op : A -> A, input : A, output : A) = op(input) = output\n\
+             pub interface Probe<A> {{\n    apply : A -> A\n    law At<A>(apply, 0, 0)\n}}\n\
+             pub impl Probe<Int> {{\n    apply input = 1\n    {SITE}\n}}\n"
+        );
+        let fixture = Fixture::new();
+        let source = fixture.0.join("provider.ash");
+        fs::write(&source, &text).unwrap();
+        let mut graph = discover_headers(&source, &ModuleRoots::empty()).unwrap();
+        let loaded = graph.next_module().unwrap().unwrap();
+        let checked = check_module(resolve_module(loaded, &[]).unwrap()).unwrap();
+        let inventory = local_assumptions(&checked);
+        let [(identity, span)] = inventory.as_slice() else {
+            panic!("expected exactly the implementation assumption site");
+        };
+        let [witness] = checked.exports().interface_law_witnesses.as_slice() else {
+            panic!("expected exactly the required implementation-law witness");
+        };
+        assert_eq!(witness.span, *span);
+        let range = span.range();
+        assert_eq!(&text[range.start() as usize..range.end() as usize], SITE);
+        assert!(witness.trust.iter().eq([*identity]));
+
+        let body = &checked.exports().law_methods[&witness.methods[0]];
+        let actual = evaluate_definition(body, &Value::integer(0), &mut Meter::new(), *span)
+            .map_err(|error| error.into_type())
+            .expect("the real method interpretation remains available");
+        assert_eq!(actual, Value::integer(1));
+    }
+
+    #[test]
+    fn abstract_law_contract_consumes_only_the_selected_witness_trust() {
+        let fixture = Fixture::new();
+        fs::write(
+            fixture.0.join("provider.ash"),
+            r#"no prelude
+law At<A>(op : A -> A, input : A, output : A) = op(input) = output
+pub interface Probe<A> {
+    zeroAt : A -> A
+    oneAt : A -> A
+    law At<A>(zeroAt, 0, 0)
+    law At<A>(oneAt, 0, 1)
+}
+pub impl Probe<Int> {
+    zeroAt input = 3
+    oneAt input = 4
+    unsafe assume At<Int>(zeroAt, 0, 0)
+    unsafe assume At<Int>(oneAt, 0, 1)
+}
+"#,
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("worker.ash"),
+            "no prelude\nimport provider as P\npub checked : Unit -> Int where P.Probe<Int> ensures result = 0\nchecked () = P.zeroAt(0)\n",
+        )
+        .unwrap();
+        let entry = fixture.0.join("entry.ash");
+        fs::write(
+            &entry,
+            "no prelude\nimport provider (impl Probe)\nimport worker as W\nmain : Unit -> Int ensures result = 0\nmain () = W.checked(())\n",
+        )
+        .unwrap();
+
+        let mut graph = discover_headers(&entry, &ModuleRoots::empty()).unwrap();
+        let mut modules = Vec::<CheckedModule>::new();
+        while let Some(loaded) = graph.next_module().unwrap() {
+            let dependencies = loaded
+                .dependencies()
+                .iter()
+                .map(|edge| {
+                    let module = modules
+                        .iter()
+                        .find(|module| module.module() == edge.target())
+                        .unwrap();
+                    DependencyExports::new(edge, module.exports()).unwrap()
+                })
+                .collect::<Vec<_>>();
+            let resolved = resolve_module(loaded, &dependencies).unwrap();
+            modules.push(check_module(resolved).unwrap());
+        }
+        let [provider, worker, entry] = modules.as_slice() else {
+            panic!("expected provider, worker, entry");
+        };
+        let witnesses = &provider.exports().interface_law_witnesses;
+        let [selected, other] = witnesses.as_slice() else {
+            panic!("expected both implementation laws");
+        };
+        assert_eq!(selected.requirement_ordinal, 0);
+        assert_ne!(selected.trust, other.trust);
+        let worker_binder = worker.exports().term("checked").unwrap().binder;
+        let signature = &worker.exports().contracts[&worker_binder];
+        assert!(signature.assumptions.is_empty());
+        let [condition] = signature.law_conditions.as_slice() else {
+            panic!("expected one conditional law");
+        };
+        assert_eq!(
+            condition.requirement.owner(),
+            crate::interface::RequirementOwner::Global(worker_binder)
+        );
+        assert_eq!(condition.requirement.declaration(), 0);
+        assert_eq!(condition.method, selected.methods[0].method());
+        assert_eq!(entry.contracts.len(), 1);
+        let signature = entry.contracts.values().next().unwrap();
+        assert_eq!(signature.assumptions, selected.trust);
+        assert!(signature.law_conditions.is_empty());
+    }
+
+    #[test]
+    fn imported_interface_law_keeps_private_checked_template_on_cold_impl() {
+        use sha2::{Digest, Sha256};
+
+        const PROVIDER: &str = r#"no prelude
+private_ok : Unit -> Bool
+private_ok () = true
+law Inner<A>(operation : A -> A, enabled : Bool) = forall (value : A). operation(value) = value and enabled and private_ok(())
+law Rule<A>(operation : A -> A, enabled : Bool) = law Inner<A>(operation, enabled)
+law Fallback<A>(operation : A -> A, extra : (Bool, Unit)) = law Rule<A>(operation, true)
+pub interface Step<A> {
+    step : A -> A
+    law Rule<A>(step, true)
+}
+"#;
+        const ENTRY: &str = r#"no prelude
+import left (Step, step)
+import right as Right
+type Choice = First
+| Second
+impl Step<Choice> {
+    step value = value
+}
+main : Unit -> Choice
+main () = Right.step(Second)
+"#;
+        let fixture = Fixture::new();
+        let provider = fixture.0.join("provider.ash");
+        let entry = fixture.0.join("entry.ash");
+        for name in ["left.ash", "right.ash"] {
+            fs::write(
+                fixture.0.join(name),
+                "no prelude\npub import provider (Step, step)\n",
+            )
+            .unwrap();
+        }
+        fs::write(&entry, ENTRY).unwrap();
+        let check = || {
+            let mut graph = discover_headers(&entry, &ModuleRoots::empty()).unwrap();
+            let loaded = graph.next_module().unwrap().unwrap();
+            let source = loaded.retained_source();
+            let checked = check_module(resolve_module(loaded, &[]).unwrap()).unwrap();
+            let exports = checked.exports();
+            assert!(exports.named_laws.is_none());
+            assert!(exports.term("private_ok").is_none());
+            let [schema] = exports.interface_laws.as_slice() else {
+                panic!("expected the checked requirement of the public interface");
+            };
+            assert!(Arc::ptr_eq(&schema.source.law, &schema.template.source));
+            let canonical = CanonicalModuleId::CanonicalPath(provider.clone());
+            let identities = HashMap::from([(checked.module(), canonical.clone())]);
+            let source_identities = HashMap::from([(
+                source.id(),
+                (
+                    canonical.clone(),
+                    u32::try_from(source.text().len()).unwrap(),
+                ),
+            )]);
+            let audit = audit::checked(
+                &checked,
+                &canonical,
+                &identities,
+                source,
+                Sha256::digest(source.text()).into(),
+                &source_identities,
+            )
+            .unwrap();
+            let facades = ["left.ash", "right.ash"].map(|_| {
+                let loaded = graph.next_module().unwrap().unwrap();
+                let [edge] = loaded.dependencies() else {
+                    panic!("expected the facade's provider edge");
+                };
+                let dependency = DependencyExports::new(edge, exports).unwrap();
+                let facade = check_module(resolve_module(loaded, &[dependency]).unwrap()).unwrap();
+                let exports = facade.exports();
+                assert!(exports.named_laws.is_none());
+                assert!(exports.term("private_ok").is_none());
+                let [forwarded] = exports.interface_laws.as_slice() else {
+                    panic!("expected one re-exported interface law schema");
+                };
+                assert!(Arc::ptr_eq(&forwarded.source, &schema.source));
+                assert!(Arc::ptr_eq(&forwarded.template, &schema.template));
+                facade
+            });
+            let loaded = graph.next_module().unwrap().unwrap();
+            let dependencies: Vec<_> = loaded
+                .dependencies()
+                .iter()
+                .map(|edge| {
+                    let facade = facades
+                        .iter()
+                        .find(|facade| facade.module() == edge.target())
+                        .unwrap();
+                    DependencyExports::new(edge, facade.exports()).unwrap()
+                })
+                .collect();
+            assert_eq!(dependencies.len(), 2);
+            let importer = resolve_module(loaded, &dependencies).unwrap();
+            let [requirement] = importer.laws.requirements.as_slice() else {
+                panic!("the diamond should retain one requirement identity");
+            };
+            assert!(Arc::ptr_eq(requirement, &schema.source));
+            let retained = &importer.laws.imported_declarations[&schema.source.law.binder];
+            assert!(Arc::ptr_eq(retained, &schema.template));
+            (
+                audit.public_semantics,
+                audit.incomplete_interface_law_premises,
+                check_module(importer),
+            )
+        };
+
+        fs::write(&provider, PROVIDER).unwrap();
+        let (original, incomplete, admitted) = check();
+        assert!(!incomplete);
+        assert!(original.is_some());
+        admitted.unwrap();
+
+        fs::write(
+            &entry,
+            ENTRY.replace("step value = value", "step value = First"),
+        )
+        .unwrap();
+        let (_, _, wrong_method) = check();
+        assert!(matches!(
+            wrong_method,
+            Err(TypeError::Source(error)) if error.reason == TypeReason::LawOpen
+        ));
+        fs::write(&entry, ENTRY).unwrap();
+
+        fs::write(
+            &provider,
+            PROVIDER.replace("Rule<A>(step, true)", "Rule<A>(step, false)"),
+        )
+        .unwrap();
+        let (changed, incomplete, wrong_actual) = check();
+        assert!(!incomplete);
+        assert!(changed.is_some());
+        assert_ne!(original, changed);
+        assert!(matches!(
+            wrong_actual,
+            Err(TypeError::Source(error)) if error.reason == TypeReason::LawOpen
+        ));
+
+        fs::write(
+            &provider,
+            PROVIDER.replace("Rule<A>(step, true)", "Fallback<A>(step, (true, ()))"),
+        )
+        .unwrap();
+        let (unsupported, incomplete, rechecked) = check();
+        assert!(incomplete);
+        assert!(unsupported.is_none());
+        rechecked.unwrap();
+    }
+
+    #[test]
+    fn warm_unsupported_interface_schema_rechecks_changed_tuple_actual() {
+        use crate::driver::incremental_cache::PrebuiltCompileError;
+
+        const PROVIDER: &str = r#"no prelude
+law Enabled<A>(op : A -> A, flags : (Bool, Unit)) = forall (value : A). op(value) = value and flags = (true, ())
+pub interface Step<A> {
+    step : A -> A
+    law Enabled<A>(step, (true, ()))
+}
+"#;
+        let fixture = Fixture::new();
+        let provider = fixture.0.join("provider.ash");
+        let facade = fixture.0.join("facade.ash");
+        let entry = fixture.0.join("entry.ash");
+        fs::write(&provider, PROVIDER).unwrap();
+        fs::write(&facade, "no prelude\npub import provider (Step, step)\n").unwrap();
+        fs::write(
+            &entry,
+            r#"no prelude
+import facade (Step, step)
+type Choice = First
+| Second
+impl Step<Choice> {
+    step value = value
+}
+main : Unit -> Choice
+main () = step(Second)
+"#,
+        )
+        .unwrap();
+
+        let facade = CanonicalModuleId::CanonicalPath(facade);
+        let consumer = CanonicalModuleId::CanonicalPath(entry.clone());
+        let compile = |cached| {
+            let mut stats = IncrementalCacheStats::default();
+            let configuration = RunConfiguration::new(entry.clone(), ModuleRoots::empty());
+            let configuration = if cached {
+                configuration.with_cache_dir(fixture.0.join("cache"))
+            } else {
+                configuration
+            };
+            let result = compile_path_incremental_with_stats(
+                configuration,
+                ProvenanceRetention::Retain,
+                None,
+                Some(&mut stats),
+                None,
+            );
+            (result, stats)
+        };
+        compile(true).0.unwrap();
+
+        let (warm, stats) = compile(true);
+        warm.unwrap();
+        for module in [&facade, &consumer] {
+            assert!(
+                stats.source_reauthenticated_modules.contains(module),
+                "{stats:#?}"
+            );
+            assert!(stats.checked_modules.contains(module), "{stats:#?}");
+            assert!(!stats.hit_modules.contains(module), "{stats:#?}");
+        }
+
+        fs::write(
+            &provider,
+            PROVIDER.replace(
+                "Enabled<A>(step, (true, ()))",
+                "Enabled<A>(step, (false, ()))",
+            ),
+        )
+        .unwrap();
+        for cached in [true, false] {
+            let (changed, stats) = compile(cached);
+            let Err(PrebuiltCompileError::Compile(failure)) = changed else {
+                panic!("the changed interface law should fail checking with cached={cached}");
+            };
+            assert_eq!(failure.reason_code(), "contract.law-open", "{failure}");
+            for module in [&facade, &consumer] {
+                assert!(stats.checked_modules.contains(module), "{stats:#?}");
+                assert!(!stats.hit_modules.contains(module), "{stats:#?}");
+            }
+        }
+    }
+
+    #[test]
     fn importing_a_public_law_uses_its_verified_private_helper() {
         const PROVIDER: &str = r#"no prelude
 private_step : Int -> Int
@@ -2938,6 +4474,8 @@ main () = actual(42)
             let digest = audit::public_premise_digest(
                 &exports.contracts,
                 exports.named_laws.as_deref(),
+                &exports.interface_law_witnesses,
+                &exports.interface_laws,
                 &identities,
             )
             .unwrap()
@@ -3026,6 +4564,8 @@ main () = actual(42)
             audit::public_premise_digest(
                 &consumer.exports().contracts,
                 consumer.exports().named_laws.as_deref(),
+                &consumer.exports().interface_law_witnesses,
+                &consumer.exports().interface_laws,
                 &identities,
             )
             .unwrap()
@@ -3158,6 +4698,8 @@ main () = 42
                 audit::public_premise_digest(
                     &Contracts::from([(exports(entry.clone())["outer"].0, fact)]),
                     None,
+                    &[],
+                    &[],
                     &identities,
                 )
                 .unwrap()

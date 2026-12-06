@@ -1391,18 +1391,21 @@ fn validate_shallow_shape(
             }
             shape.token(&TokenKind::LeftBrace)?;
             shape.token(&TokenKind::LineEnd)?;
-            if shape.peek_node_is(NodeKind::Equation) {
-                shape.node(NodeKind::Equation)?;
-                while shape.peek_token_is(&TokenKind::LineEnd) {
-                    shape.token(&TokenKind::LineEnd)?;
-                    if shape.peek_node_is(NodeKind::Equation) {
-                        shape.node(NodeKind::Equation)?;
-                    } else {
-                        break;
-                    }
+            while shape.peek_node_is(NodeKind::Equation)
+                || shape.peek_node_is(NodeKind::ImplementationLawAssumption)
+            {
+                shape.any_node()?;
+                if !shape.peek_token_is(&TokenKind::LineEnd) {
+                    break;
                 }
+                shape.token(&TokenKind::LineEnd)?;
             }
             shape.token(&TokenKind::RightBrace)?;
+        }
+        NodeKind::ImplementationLawAssumption => {
+            shape.word("unsafe")?;
+            shape.word("assume")?;
+            shape.node(NodeKind::LawInstance)?;
         }
         NodeKind::EquationalGlobal => {
             shape.optional_token(&TokenKind::Pub)?;
@@ -1582,6 +1585,10 @@ fn validate_shallow_shape(
                 shape.optional_token(&TokenKind::Equal)?;
                 shape.expression()?;
             }
+        }
+        NodeKind::PropositionLaw => {
+            shape.word("law")?;
+            shape.node(NodeKind::LawInstance)?;
         }
         NodeKind::PropositionAnd | NodeKind::PropositionOr | NodeKind::PropositionImplies => {
             shape.proposition()?;
@@ -2356,6 +2363,7 @@ impl<'a> ShapeCursor<'a> {
         if !matches!(
             node.kind,
             NodeKind::PropositionAtom
+                | NodeKind::PropositionLaw
                 | NodeKind::PropositionAnd
                 | NodeKind::PropositionOr
                 | NodeKind::PropositionImplies
@@ -7297,6 +7305,18 @@ fn project_implementation(
         head,
         prerequisites: project_requirements(source, node, tokens)?,
         equations,
+        law_assumptions: child_nodes(node)
+            .filter(|child| child.kind == NodeKind::ImplementationLawAssumption)
+            .map(|child| {
+                let mut instance = project_law_instance(
+                    source,
+                    only_child_of_kind(child, NodeKind::LawInstance)?,
+                    tokens,
+                )?;
+                instance.span = node_span(source, child, tokens)?;
+                Ok(instance)
+            })
+            .collect::<Result<_, ProjectionError>>()?,
         span: node_span(source, node, tokens)?,
     })
 }
@@ -8168,6 +8188,11 @@ fn project_proposition(
                 Formula::Boolean(left)
             }
         }
+        NodeKind::PropositionLaw => Formula::Law(Box::new(project_law_instance(
+            source,
+            only_child_of_kind(node, NodeKind::LawInstance)?,
+            tokens,
+        )?)),
         NodeKind::PropositionAnd => Formula::And(children.map(prop).collect::<Result<_, _>>()?),
         NodeKind::PropositionOr => Formula::Or(children.map(prop).collect::<Result<_, _>>()?),
         NodeKind::PropositionImplies => Formula::Implies(
@@ -25772,6 +25797,69 @@ mod tests {
                 InternalReason::DuplicateToken
             ))
         );
+    }
+
+    #[test]
+    fn implementation_law_assumption_projects_the_complete_statement() {
+        const SITE: &str = "unsafe assume Origin.Associative<A, Int>(combine, 17)";
+        let source = SourceFile::new(
+            "implementation-law.ash",
+            format!(
+                "impl Combine<Int> {{\n    combine pair = pair\n    {SITE}\n    unsafe assume Ticket(value) = value\n}}\n"
+            ),
+        )
+        .unwrap();
+        let tree = parse(lex(&source).unwrap());
+        assert!(
+            tree.parse_diagnostics().is_empty(),
+            "{:?}",
+            tree.parse_diagnostics()
+        );
+        let module = project_module(&source, &tree).unwrap();
+        let [implementation] = module.implementations.as_slice() else {
+            panic!("expected one implementation");
+        };
+        assert_eq!(implementation.equations.len(), 2);
+        assert_eq!(implementation.equations[1].name.text, "unsafe");
+        let [instance] = implementation.law_assumptions.as_slice() else {
+            panic!("expected one assumption");
+        };
+        let range = instance.span.range();
+        assert_eq!(instance.span.source(), source.id());
+        assert_eq!(
+            &source.text()[range.start() as usize..range.end() as usize],
+            SITE
+        );
+        assert_eq!(instance.law.qualifier().unwrap().text, "Origin");
+        assert_eq!(instance.law.member().text, "Associative");
+        let [parameter, integer] = instance.types.as_slice() else {
+            panic!("expected the two written types");
+        };
+        assert!(
+            matches!(&parameter.kind, SurfaceTypeKind::Named(name) if name.member().text == "A")
+        );
+        assert!(matches!(integer.kind, SurfaceTypeKind::Int));
+        let [method, value] = instance.arguments.as_slice() else {
+            panic!("expected the two written arguments");
+        };
+        assert!(
+            matches!(&method.kind, SurfaceExprKind::Name(name) if name.member().text == "combine")
+        );
+        assert!(
+            matches!(&value.kind, SurfaceExprKind::Integer(value) if value.to_string() == "17")
+        );
+    }
+
+    #[test]
+    fn implementation_law_assumption_rejects_a_trailing_premise_clause() {
+        let source = SourceFile::new(
+            "implementation-law.ash",
+            "impl Combine<Int> {\n    combine pair = pair\n    unsafe assume Associative<Int>(combine) using named\n}\n",
+        )
+        .unwrap();
+        let tree = parse(lex(&source).unwrap());
+        assert!(!tree.parse_diagnostics().is_empty());
+        assert!(project_module(&source, &tree).is_err());
     }
 
     #[test]

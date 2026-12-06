@@ -664,6 +664,175 @@ fn property_generated_routes_preserve_the_wider_pinned_owner() {
 }
 
 #[test]
+fn inspect_direct_argument_hole_projects_checked_imported_precondition() {
+    const PROVIDER: &str = "pub guarded : Bool -> Int requires arg\n\
+        guarded ready = 42\n\
+        pub plain : Bool -> Int\nplain ready = 42\n";
+    let dir = workspace();
+    let provider = dir.join("provider.ash");
+    let entry = dir.join("main.ash");
+    fs::write(&provider, PROVIDER).unwrap();
+    let mut service = CompilerServices::new(dir.clone(), Vec::new(), None).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    for callee in ["guarded", "plain"] {
+        let argument = "{\n    ?choice\n}";
+        let call = format!("P.{callee}({argument})");
+        let source = format!("import provider as P\nmain : Unit -> Int\nmain () = {call}\n");
+        fs::write(&entry, &source).unwrap();
+        let skeleton = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+        assert_eq!(skeleton.status, Status::Incomplete, "{skeleton:#?}");
+        let offset = source.find("?choice").unwrap() as u32;
+        let revision = skeleton.revision.unwrap();
+        let hole = HoleSelector::new(entry.clone(), "choice".into(), offset);
+        let inspected =
+            service.inspect_hole(InspectRequest::new(revision.clone(), hole.clone()), &cancel);
+        assert_eq!(inspected.status, Status::Checked, "{inspected:#?}");
+        let view = inspected.holes[0].request.as_ref().unwrap();
+        assert_eq!(view.expected_type, "Bool");
+        assert!(view.obligations.active_premises.is_empty());
+        assert!(view.obligations.contract_goals.is_empty());
+
+        let goal = view.obligations.pending_call_precondition.as_ref();
+        if callee == "guarded" {
+            let goal = goal.unwrap();
+            assert_eq!(
+                std::path::Path::new(&goal.file),
+                provider.canonicalize().unwrap()
+            );
+            let callee_start = PROVIDER.find("guarded").unwrap() as u32;
+            assert_eq!(goal.callee_range, [callee_start, callee_start + 7]);
+            let precondition_start = PROVIDER.find("arg").unwrap() as u32;
+            assert_eq!(
+                goal.precondition_range,
+                [precondition_start, precondition_start + 3]
+            );
+            assert_eq!(goal.precondition, "arg");
+            let call_start = source.find(&call).unwrap() as u32;
+            assert_eq!(
+                goal.call_range,
+                [call_start, call_start + call.len() as u32]
+            );
+            let argument_start = source.find(argument).unwrap() as u32;
+            assert_eq!(
+                goal.argument_range,
+                [argument_start, argument_start + argument.len() as u32]
+            );
+        } else {
+            assert!(goal.is_none());
+        }
+
+        let trials = service.check_candidates(
+            CandidateRequest::new(revision, hole, vec!["false".into(), "true".into()]),
+            &cancel,
+        );
+        assert_eq!(trials.status, Status::Checked, "{trials:#?}");
+        assert_eq!(trials.trials[1].status, Status::Checked);
+        let replay = serde_json::to_value(trials.selection.unwrap()).unwrap();
+        if callee == "guarded" {
+            assert_eq!(trials.trials[0].status, Status::Rejected);
+            assert_eq!(
+                trials.trials[0].diagnostics[0]["reason"],
+                "contract.precondition"
+            );
+            assert_eq!(replay["candidate"]["expression"], "true");
+        } else {
+            assert_eq!(trials.trials[0].status, Status::Checked);
+            assert_eq!(replay["candidate"]["expression"], "false");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn inspect_terminal_unit_hole_projects_only_active_checked_assumed_premises() {
+    const PROPOSITION: &str = "0 <= selected";
+    const ACTIVE: &str = "    unsafe assume 0 <= selected\n";
+    const EXPIRED: &str =
+        "    let finished = {\n        unsafe assume 0 <= selected\n        ()\n    }\n";
+    const INVALID: &str = "    unsafe assume 0 <= ()\n";
+    const IMPLEMENTATIONS: &str = r#"type Box<A> = Box(A)
+interface Size<A> {
+    size : A -> Int
+}
+interface Measure<A> implies Size<A> {
+    measure : A -> Int
+}
+impl Size<Int> {
+    size value = value
+}
+impl Measure<Int> {
+    measure value = value
+}
+impl Size<Box<A>> where Measure<A> {
+    size boxed = match boxed {
+        Box(value) => size value
+    }
+}
+"#;
+    let dir = workspace();
+    let entry = dir.join("main.ash");
+    let mut service = CompilerServices::new(dir.clone(), Vec::new(), None).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    for (declarations, prefix, scoped_count) in [
+        ("", ACTIVE, Some(1)),
+        ("", EXPIRED, Some(0)),
+        ("", INVALID, None),
+        (IMPLEMENTATIONS, ACTIVE, None),
+    ] {
+        let source = format!(
+            "no prelude\n{declarations}probe : Int -> Unit\nprobe input = {{\n    let selected = input\n{prefix}    ?tail\n}}\nmain : Unit -> Unit\nmain () = ()\n"
+        );
+        fs::write(&entry, &source).unwrap();
+        let skeleton = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+        assert_eq!(skeleton.status, Status::Incomplete, "{skeleton:#?}");
+        assert!(skeleton.coverage.checked_modules.is_empty());
+        assert!(skeleton.notices.is_empty());
+        let reached = &skeleton.holes[0];
+        assert!(reached.selected.is_none());
+        let hole = HoleSelector::new(entry.clone(), reached.label.clone(), reached.offset);
+        let revision = skeleton.revision.unwrap();
+        let inspected =
+            service.inspect_hole(InspectRequest::new(revision.clone(), hole.clone()), &cancel);
+        assert_eq!(inspected.status, Status::Checked, "{inspected:#?}");
+        let view = inspected.holes[0].request.as_ref().unwrap();
+        assert_eq!(view.expected_type, "Unit");
+        assert!(view.obligations.active_premises.is_empty());
+        let local = view.obligations.active_scoped_assumptions.as_ref();
+        assert_eq!(local.map(Vec::len), scoped_count, "{inspected:#?}");
+
+        let checked = service.check_candidates(
+            CandidateRequest::new(revision, hole, vec!["()".into()]),
+            &cancel,
+        );
+        let trial = &checked.trials[0];
+        if prefix != INVALID {
+            assert_eq!(trial.status, Status::Checked, "{checked:#?}");
+            let [notice] = trial.notices.as_slice() else {
+                panic!("expected the completed check to report the assumption: {checked:#?}");
+            };
+            assert_eq!(notice.code, "contract.assumed");
+            let start = source.find(PROPOSITION).unwrap() as u32;
+            assert_eq!(notice.offset, Some(start));
+            if let Some(assumption) = local.and_then(|assumptions| assumptions.first()) {
+                assert_eq!(assumption.identity, notice.identity);
+                assert_eq!(assumption.proposition, PROPOSITION);
+                assert_eq!(
+                    assumption.proposition_range,
+                    [start, start + PROPOSITION.len() as u32]
+                );
+            }
+        } else {
+            assert_eq!(trial.status, Status::Rejected, "{checked:#?}");
+            assert_eq!(trial.diagnostics[0]["reason"], "contract.fragment");
+            assert!(trial.notices.is_empty());
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn compact_inspection_prioritizes_checked_facts_and_expands_in_pages() {
     use std::fmt::Write as _;
 
@@ -1330,6 +1499,190 @@ fn law_properties_use_the_instance_operations_and_leading_case_binders() {
 }
 
 #[test]
+fn imported_law_references_expand_before_property_admission() {
+    use ash::driver::services::SpecTestRequest;
+    use serde_json::json;
+
+    let dir = workspace();
+    fs::write(
+        dir.join("upstream.ash"),
+        r#"no prelude
+private_identity : Int -> Int
+private_identity value = value
+law Point<A>(operation : A -> A, value : A) = operation(value) = value
+pub law Inner(operation : Int -> Int) = forall (value : Int). law Point<Int>(operation, value) and private_identity(value) = value
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("wrapper.ash"),
+        r#"no prelude
+import upstream as Origin
+pub law Leading(operation : Int -> Int) = law Origin.Inner(operation)
+pub law Residual(operation : Int -> Int) = true or law Origin.Inner(operation)
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.ash"),
+        r#"no prelude
+import wrapper as Laws
+pub good : Int -> Int
+good value = value
+pub bad : Int -> Int
+bad value = 0
+main : Unit -> Unit
+main () = ()
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("cyclic.ash"),
+        r#"no prelude
+law First() = law Second()
+law Second() = law First()
+main : Unit -> Unit
+main () = ()
+"#,
+    )
+    .unwrap();
+
+    let mut service =
+        CompilerServices::new(dir.clone(), Vec::new(), Some(dir.join("results"))).unwrap();
+    let cancel = AtomicBool::new(false);
+    let admitted = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+    assert_eq!(admitted.status, Status::Checked, "{admitted:#?}");
+    let revision = admitted.revision.unwrap();
+    let mut run = |instance| {
+        let request: SpecTestRequest = serde_json::from_value(json!({
+            "revision": revision,
+            "spec": {
+                "kind": "property",
+                "property": {"kind": "law", "instance": instance},
+                "generator": {"kind": "integer_range", "minimum": "1", "maximum": "10"},
+                "shrinker": "none",
+                "cases": 1,
+                "seed": "912a000000000001"
+            }
+        }))
+        .unwrap();
+        service.run_spec_test(request, &cancel)
+    };
+    let leading = run("Laws.Leading(good)");
+    assert_eq!(leading.status, Status::Checked, "{leading:#?}");
+    assert_eq!(leading.test.unwrap()["admitted"], 1);
+    let wrong = run("Laws.Leading(bad)");
+    assert_eq!(wrong.status, Status::Rejected, "{wrong:#?}");
+    assert_eq!(wrong.test.unwrap()["status"], "counterexample");
+
+    let residual = run("Laws.Residual(good)");
+    assert_eq!(residual.status, Status::Failed, "{residual:#?}");
+    assert!(residual.test.is_none());
+    assert!(
+        residual.diagnostics[0]
+            .to_string()
+            .contains("residual universal")
+    );
+
+    let cycle = service.check_skeleton(SkeletonRequest::new("cyclic.ash".into()), &cancel);
+    assert_eq!(cycle.status, Status::Rejected, "{cycle:#?}");
+    assert_eq!(cycle.diagnostics[0]["reason"], "contract.fragment");
+    let cyclic_source = fs::read_to_string(dir.join("cyclic.ash")).unwrap();
+    let back_edge = cyclic_source.rfind("First()").unwrap();
+    let label = &cycle.diagnostics[0]["labels"][0];
+    assert_eq!(label["byte_start"].as_u64(), Some(back_edge as u64));
+    assert_eq!(label["byte_end"].as_u64(), Some((back_edge + 7) as u64));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn expanding_a_law_statement_does_not_import_named_assumptions() {
+    let dir = workspace();
+    fs::write(
+        dir.join("main.ash"),
+        "no prelude\nlaw Falsehood() = false\nunsafe assume unchecked = Falsehood()\n\
+         law Wrapped() = law Falsehood()\nprove open = Wrapped()\n\
+         main : Unit -> Unit\nmain () = ()\n",
+    )
+    .unwrap();
+    let mut service = CompilerServices::new(dir.clone(), Vec::new(), None).unwrap();
+    let cancel = AtomicBool::new(false);
+    let report = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+    assert_eq!(report.status, Status::Rejected, "{report:#?}");
+    assert_eq!(report.diagnostics[0]["reason"], "contract.law-open");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nested_law_proves_with_the_private_operation_and_refuses_executable_observation() {
+    use ash::driver::services::SpecTestRequest;
+    use serde_json::json;
+
+    const PROVIDER: &str = r#"no prelude
+law At<A>(operation : A -> A, input : A, output : A) = operation(input) = output
+pub interface Gate<A> {
+    gate : A -> A
+    law At<A>(gate, 0, 0)
+}
+pub impl Gate<Int> {
+    gate value = $body
+}
+"#;
+    let dir = workspace();
+    fs::write(
+        dir.join("wrapper.ash"),
+        r#"no prelude
+import provider as P
+import provider (impl Gate)
+private_gate : Int -> Int
+private_gate input = P.gate(input)
+law Identity(operation : Int -> Int) = forall (value : Int). operation(value) = value
+pub law SelectedIdentity() = law Identity(private_gate)
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.ash"),
+        "no prelude\nimport wrapper as W\nprove imported = W.SelectedIdentity()\nmain : Unit -> Unit\nmain () = ()\n",
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    let provider = dir.join("provider.ash");
+    fs::write(&provider, PROVIDER.replace("$body", "value")).unwrap();
+    let mut service =
+        CompilerServices::new(dir.clone(), Vec::new(), Some(dir.join("results"))).unwrap();
+    let opened = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+    assert_eq!(opened.status, Status::Checked, "{opened:#?}");
+    let request: SpecTestRequest = serde_json::from_value(json!({
+        "revision": opened.revision.unwrap(),
+        "spec": {
+            "kind": "property",
+            "property": {"kind": "law", "instance": "W.SelectedIdentity()"},
+            "generator": {"kind": "integer_range", "minimum": "1", "maximum": "10"},
+            "shrinker": "none",
+            "cases": 1,
+            "seed": "912a000000000001"
+        }
+    }))
+    .unwrap();
+    let tested = service.run_spec_test(request, &cancel);
+    assert_eq!(tested.status, Status::Failed, "{tested:#?}");
+    assert!(tested.test.is_none());
+    assert!(
+        tested.diagnostics[0]
+            .to_string()
+            .contains("a concrete nested law operation requires an exact executable route")
+    );
+
+    fs::write(&provider, PROVIDER.replace("$body", "0")).unwrap();
+    let mut cold = CompilerServices::new(dir.clone(), Vec::new(), None).unwrap();
+    let rejected = cold.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+    assert_eq!(rejected.status, Status::Rejected, "{rejected:#?}");
+    assert_eq!(rejected.diagnostics[0]["reason"], "contract.law-open");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn imported_law_keeps_its_defining_builtin_without_a_consumer_import() {
     use ash::driver::services::SpecTestRequest;
     use serde_json::json;
@@ -1338,7 +1691,9 @@ fn imported_law_keeps_its_defining_builtin_without_a_consumer_import() {
     fs::write(
         dir.join("provider.ash"),
         "no prelude\nimport @builtin.integer as I\n\
-         pub law AddZero() = forall (number : Int). I.add((number, 0)) = number\n",
+         pub type Flag = Ready\n\
+         private_step : Int -> Int\nprivate_step number = {\n    let marker = Ready\n    let saved = I.add((number, 0))\n    saved\n}\n\
+         pub law AddZero() = forall (number : Int). I.add((number, 0)) = number and private_step(number) = number\n",
     )
     .unwrap();
     fs::write(

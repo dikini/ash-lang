@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the split workflow and Scope inspection through MCP Inspector."""
+"""Exercise the split workflow and checked hole contexts through MCP Inspector."""
 import argparse
 import hashlib
 import json
@@ -79,6 +79,24 @@ main : Unit -> Int
 main () = pick(Ticket(17))
 """,
 }
+
+CONTEXT_SOURCES = {
+    "guarded_provider.ash": "pub guarded : Bool -> Int requires arg\nguarded ready = 42\n",
+    "call-goal.ash": """import guarded_provider as P
+main : Unit -> Int
+main () = P.guarded({
+    ?choice
+})
+""",
+}
+for context, prefix in (
+    ("premise-active", "    unsafe assume 0 <= selected\n"),
+    ("premise-expired", "    let finished = {\n        unsafe assume 0 <= selected\n        ()\n    }\n"),
+):
+    CONTEXT_SOURCES[f"{context}.ash"] = (
+        "no prelude\nprobe : Int -> Unit\nprobe input = {\n    let selected = input\n"
+        f"{prefix}    ?tail\n}}\nmain : Unit -> Unit\nmain () = ()\n"
+    )
 
 REPLAY_CASES = {
     "plan": ("""import plan as PlanApi
@@ -237,6 +255,55 @@ def check_scope_inspections(workspace, call, test):
     return inspected
 
 
+def check_contract_inspections(workspace, call, test):
+    def inspect(case, label):
+        entry = workspace / f"{case}.ash"
+        opened = call(f"{case}-skeleton", "check_skeleton", {"entry": entry.name})
+        assert opened["status"] == "incomplete" and opened["revision"], opened
+        [hole] = opened["holes"]
+        selector = {"file": str(entry), "offset": entry.read_bytes().index(f"?{label}".encode()),
+                    "label": label}
+        assert {key: hole[key] for key in selector} == selector, hole
+        target = {"revision": opened["revision"], "hole": selector}
+        inspected = call(f"{case}-inspect", "inspect_hole", target)
+        assert inspected["status"] == "checked" and inspected["revision"] == opened["revision"], inspected
+        return target, inspected["holes"][0]["request"]["obligations"]
+
+    results = {}
+    for case in ("premise-active", "premise-expired"):
+        target, obligations = inspect(case, "tail")
+        premises = obligations["active_scoped_assumptions"]
+        checked = call(f"{case}-candidates", "check_candidates", {**target, "candidates": ["()"]})
+        [trial] = checked["trials"]
+        assert trial["status"] == "checked", checked
+        [notice] = trial["notices"]
+        assert notice["code"] == "contract.assumed", notice
+        if case == "premise-active":
+            [premise] = premises
+            assert premise["proposition"] == "0 <= selected", premise
+            assert premise["identity"] == notice["identity"], (premise, notice)
+            assert premise["proposition_range"][0] == notice["offset"], (premise, notice)
+        else:
+            assert premises == [], premises
+        results[case] = {"premises": premises, "completed_notice": notice}
+
+    target, obligations = inspect("call-goal", "choice")
+    goal = obligations["pending_call_precondition"]
+    assert Path(goal["file"]) == workspace / "guarded_provider.ash", goal
+    assert goal["precondition"] == "arg", goal
+    trials = call("call-goal-candidates", "check_candidates", {**target, "candidates": ["false", "true"]})
+    assert [trial["status"] for trial in trials["trials"]] == ["rejected", "checked"], trials
+    assert trials["trials"][0]["diagnostics"][0]["reason"] == "contract.precondition", trials
+    replay = call("call-goal-replay", "check_skeleton", {"entry": "call-goal.ash", "replay": trials["selection"]})
+    assert replay["status"] == "checked", replay
+    observed = test("call-goal-fixture", replay["revision"], {
+        "kind": "fixture", "expected": {"kind": "result", "value": "42", "value_type": "Int"},
+    })
+    assert observed["test"]["status"] == "passed", observed
+    results["call-goal"] = {"goal": goal, "selection": trials["selection"], "test": observed["test"]}
+    return results
+
+
 def check_connected_cases(workspace, call, test):
     results = {}
     for name, (source, candidates, expected) in REPLAY_CASES.items():
@@ -322,6 +389,8 @@ def main():
     ))
     for name, (source, _, _) in REPLAY_CASES.items():
         (workspace / f"case-{name}.ash").write_text(source)
+    for name, source in CONTEXT_SOURCES.items():
+        (workspace / name).write_text(source)
     plan = fixtures.parent / "polymorphism" / "indexed-plan.ash"
     (workspace / "plan.ash").write_bytes(plan.read_bytes())
     for mode, body in (("good", "I.add((left, right))"),
@@ -390,6 +459,8 @@ def main():
                                               "check_candidates", "run_spec_test"))
         skeleton = open_entry("split-skeleton")
         assert skeleton["status"] == "incomplete", skeleton
+        incomplete = test("split-incomplete-test", skeleton["revision"], FIXTURE)
+        assert incomplete["status"] == "incomplete" and incomplete["test"] is None, incomplete
         hole = next(item for item in skeleton["holes"] if item["label"] == "body")
         selector = {key: hole[key] for key in ("file", "offset", "label")}
         result = call("split-inspect", "inspect_hole",
@@ -489,17 +560,20 @@ def main():
         assert blocked["status"] == "rejected" and blocked["test"] is None, blocked
         phase.append("private transitive assumption under allowing and strict policies")
         scope_inspections = check_scope_inspections(workspace, call, test)
+        contract_inspections = check_contract_inspections(workspace, call, test)
         connected_cases = check_connected_cases(workspace, call, test)
-        phase.append("reached Live, Closed and fresh Scope apartness")
+        phase.append("reached Scope, checked premises and a pending imported precondition")
         final_pins = pins()
         assert final_pins["ash"] == initial_pins["ash"]
         assert final_pins["client"] == initial_pins["client"]
-        scope_files = [*SCOPE_PROVIDERS, "scope-linked.ash", *(f"{case}.ash" for case in SCOPE_ENTRIES)]
+        scope_files = [*SCOPE_PROVIDERS, "scope-linked.ash", *CONTEXT_SOURCES,
+                       *(f"{case}.ash" for case in SCOPE_ENTRIES)]
         assert all(final_pins["sources"][name] == initial_pins["sources"][name]
                    for name in scope_files)
         write_json(evidence / "result.json", {"client_version": version, "protocol": protocol,
                                              "passed": phase, "pins_final": final_pins,
                                              "scope_inspections": scope_inspections,
+                                             "contract_inspections": contract_inspections,
                                              "connected_cases": connected_cases})
         print(evidence / "result.json")
     finally:

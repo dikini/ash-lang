@@ -2042,7 +2042,9 @@ fn implementation_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome 
     let _ = parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd);
 
     loop {
-        if matches!(parser.current(), Some(TokenKind::Identifier(_))) {
+        if starts_implementation_law_assumption(parser) {
+            implementation_law_assumption(parser);
+        } else if matches!(parser.current(), Some(TokenKind::Identifier(_))) {
             equation(parser, SynchronizationBoundary::ImplementationClosingBrace);
         } else if matches!(
             parser.current(),
@@ -2059,6 +2061,52 @@ fn implementation_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome 
     let _ = parser.expect(&TokenKind::RightBrace, ExpectedForm::RightBrace);
     parser.finish();
     TypeParametersOutcome::Complete
+}
+
+fn starts_implementation_law_assumption(parser: &Parser<'_>) -> bool {
+    if !contextual_word(parser, "unsafe")
+        || !matches!(parser.nth(1), Some(TokenKind::Identifier(word)) if word == "assume")
+        || !matches!(parser.nth(2), Some(TokenKind::UpperIdentifier(_)))
+    {
+        return false;
+    }
+
+    // Both words can be ordinary identifiers in a method equation.
+    let mut depth = 0usize;
+    for kind in (3..).map_while(|offset| parser.nth(offset)) {
+        match kind {
+            TokenKind::Equal if depth == 0 => return false,
+            TokenKind::LineEnd | TokenKind::RightBrace if depth == 0 => break,
+            TokenKind::EndOfFile => break,
+            TokenKind::LeftParen | TokenKind::LeftBracket | TokenKind::LeftBrace => depth += 1,
+            TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn implementation_law_assumption(parser: &mut Parser<'_>) {
+    parser.start(NodeKind::ImplementationLawAssumption);
+    let recovery_start = parser.pending_recovery_count();
+    let _ = parser.bump();
+    let _ = parser.bump();
+    law_instance(parser);
+    if !matches!(
+        parser.current(),
+        Some(TokenKind::LineEnd | TokenKind::RightBrace | TokenKind::EndOfFile)
+    ) {
+        report_pending_expected(parser, ExpectedForm::LineEnd);
+        consume_to_line_or_brace(parser);
+    }
+    resolve_line_eof_or_brace(
+        parser,
+        recovery_start,
+        SynchronizationBoundary::ImplementationClosingBrace,
+    );
+    parser.finish();
 }
 
 fn starts_imported_with(parser: &Parser<'_>) -> bool {
@@ -3055,6 +3103,15 @@ fn proposition_conjunction(parser: &mut Parser<'_>) {
 }
 
 fn proposition_operand(parser: &mut Parser<'_>) {
+    if contextual_word(parser, "law")
+        && matches!(parser.nth(1), Some(TokenKind::UpperIdentifier(_)))
+    {
+        parser.start(NodeKind::PropositionLaw);
+        let _ = parser.bump();
+        law_instance(parser);
+        parser.finish();
+        return;
+    }
     if contextual_word(parser, "forall") {
         parser.start(NodeKind::PropositionForall);
         let _ = parser.bump();

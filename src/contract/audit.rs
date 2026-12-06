@@ -1,6 +1,6 @@
 //! Canonical private-cache records derived from checked source contracts.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use sha2::{Digest, Sha256};
 
@@ -8,14 +8,15 @@ use crate::{
     core::module_container::ContainerError,
     integer::Integer,
     module::{CanonicalModuleId, ModuleId},
-    resolved::{BinderId, CheckedModule},
+    resolved::{BinderId, CheckedModule, ResolvedExprKind, ResolvedTermName},
     source::{SourceFile, SourceId, Span},
-    types::{ConstructorId, NominalTypeId, TypeVariableId},
+    types::{ConstructorId, NominalTypeId, Type, TypeVariableId},
 };
 
 use super::{
-    CallProofKind, Contracts, Formula, NamedLaws, Relation,
-    check::ContractSignature,
+    CallProofKind, CheckedInterfaceLaw, CheckedLaw, Contracts, Formula, InterfaceLawWitness,
+    NamedLaws, Relation,
+    check::{ContractSignature, GroundLawCondition},
     logic::{Assumptions, CheckedFormula, Pattern, Sort, Term, Value},
 };
 
@@ -25,25 +26,45 @@ pub(super) const MAX_DEPTH: usize = 128;
 pub(crate) struct ContractAudit {
     pub(crate) bytes: Vec<u8>,
     pub(crate) public_semantics: Option<[u8; 32]>,
+    pub(crate) incomplete_interface_law_premises: bool,
 }
 
-/// A dependent check sees only published callable and named-law premises.
+/// Canonical digest of published source-backed proof premises.
 pub(super) fn public_premise_digest(
     exported: &Contracts,
     laws: Option<&NamedLaws>,
+    witnesses: &[Arc<InterfaceLawWitness>],
+    schemas: &[CheckedInterfaceLaw],
     identities: &HashMap<ModuleId, CanonicalModuleId>,
 ) -> Result<Option<[u8; 32]>, ContainerError> {
     let exposed = ordered_records(exported, identities)?;
-    if exposed.is_empty() && laws.is_none() {
+    if schemas
+        .iter()
+        .any(|schema| !has_canonical_interface_recipe(schema))
+        || (exposed.is_empty() && laws.is_none() && witnesses.is_empty() && schemas.is_empty())
+    {
         return Ok(None);
     }
     let mut export = Encoder::new(identities);
-    export.bytes(b"Ash public contract premises v6")?;
+    export.bytes(b"Ash public contract premises v12")?;
     export.count(exposed.len())?;
     for (owner, local, signature) in exposed {
         export.definition(owner, local, signature)?;
     }
     export.optional(laws, Encoder::named_laws)?;
+    export.interface_law_witnesses(witnesses, true, |_, _| Ok(()))?;
+    if schemas
+        .iter()
+        .any(|schema| !Arc::ptr_eq(&schema.template.source, &schema.source.law))
+    {
+        return Err(ContainerError::InvalidRecord);
+    }
+    match export.interface_law_schemas(schemas) {
+        // A proof recipe can be checked against source even when the canonical
+        // private codec cannot represent it or fit it in this bounded key.
+        Err(ContainerError::InvalidRecord | ContainerError::ResourceExhausted) => return Ok(None),
+        result => result?,
+    }
     Ok(Some(Sha256::digest(export.bytes).into()))
 }
 
@@ -56,16 +77,66 @@ pub(crate) fn checked(
     source_hash: [u8; 32],
     source_identities: &HashMap<SourceId, (CanonicalModuleId, u32)>,
 ) -> Result<ContractAudit, ContainerError> {
-    let public_semantics = public_premise_digest(
-        &module.exports().contracts,
-        module.exports().named_laws.as_deref(),
+    let result = checked_audit(
+        module,
+        owner,
         identities,
-    )?;
+        source,
+        source_hash,
+        source_identities,
+        true,
+    );
+    if matches!(
+        result,
+        Err(ContainerError::ResourceExhausted | ContainerError::InvalidRecord)
+    ) && module
+        .contract_proofs
+        .interface_law_witnesses
+        .iter()
+        .chain(&module.exports().interface_law_witnesses)
+        .any(|witness| witness.generic_definition.is_some())
+    {
+        return checked_audit(
+            module,
+            owner,
+            identities,
+            source,
+            source_hash,
+            source_identities,
+            false,
+        );
+    }
+    result
+}
+
+fn checked_audit(
+    module: &CheckedModule,
+    owner: &CanonicalModuleId,
+    identities: &HashMap<ModuleId, CanonicalModuleId>,
+    source: &SourceFile,
+    source_hash: [u8; 32],
+    source_identities: &HashMap<SourceId, (CanonicalModuleId, u32)>,
+    include_generic_definitions: bool,
+) -> Result<ContractAudit, ContainerError> {
+    let public_semantics = if include_generic_definitions {
+        public_premise_digest(
+            &module.exports().contracts,
+            module.exports().named_laws.as_deref(),
+            &module.exports().interface_law_witnesses,
+            &module.exports().interface_laws,
+            identities,
+        )?
+    } else {
+        None
+    };
+    let incomplete_interface_law_premises = !include_generic_definitions
+        || (public_semantics.is_none() && !module.exports().interface_laws.is_empty());
     let mut audit = Encoder::new(identities);
-    audit.bytes(b"Ash private contract audit v6")?;
+    audit.bytes(b"Ash private contract audit v12")?;
     audit.bytes(&owner.canonical_bytes())?;
     audit.bytes(&source_hash)?;
     audit.tag(u8::from(public_semantics.is_some()))?;
+    audit.tag(u8::from(incomplete_interface_law_premises))?;
     if let Some(public_semantics) = public_semantics {
         audit.bytes(&public_semantics)?;
     }
@@ -100,6 +171,11 @@ pub(crate) fn checked(
         })?;
         writer.assumption_ids(proof.trust.len(), proof.trust.iter().copied())
     })?;
+    audit.interface_law_witnesses(
+        &module.contract_proofs.interface_law_witnesses,
+        include_generic_definitions,
+        |writer, witness| writer.origin(Some(witness.span), source),
+    )?;
     audit.list(&module.contract_proofs.calls, |writer, proof| {
         let (source, length) = source_identities
             .get(&proof.span.source())
@@ -122,7 +198,29 @@ pub(crate) fn checked(
     Ok(ContractAudit {
         bytes: audit.bytes,
         public_semantics,
+        incomplete_interface_law_premises,
     })
+}
+
+fn has_canonical_interface_recipe(schema: &CheckedInterfaceLaw) -> bool {
+    let source = &schema.source;
+    source.types.iter().all(|ty| match &ty.ty {
+        Type::Unit | Type::Bool | Type::Int => true,
+        Type::Variable(id) => source.parameters.contains(id),
+        _ => false,
+    }) && source
+        .arguments
+        .iter()
+        .all(|argument| match &argument.kind {
+            ResolvedExprKind::Unit
+            | ResolvedExprKind::Boolean(_)
+            | ResolvedExprKind::Integer(_) => true,
+            ResolvedExprKind::Occurrence(occurrence) => matches!(
+                occurrence.term,
+                ResolvedTermName::Method(method) if method.interface() == source.owner
+            ),
+            _ => false,
+        })
 }
 
 fn ordered_records<'a>(
@@ -262,10 +360,43 @@ impl<'a> Encoder<'a> {
         self.optional(signature.clauses.requires.as_ref(), Self::formula)?;
         self.optional(signature.clauses.ensures.as_ref(), Self::formula)?;
         self.tag(u8::from(signature.clauses.assumed))?;
-        self.assumptions(&signature.assumptions)
+        self.assumptions(&signature.assumptions)?;
+        self.list(&signature.law_conditions, Self::ground_law_condition)
+    }
+
+    fn ground_law_condition(
+        &mut self,
+        condition: &GroundLawCondition,
+    ) -> Result<(), ContainerError> {
+        let crate::interface::RequirementOwner::Global(owner) = condition.requirement.owner()
+        else {
+            return Err(ContainerError::InvalidRecord);
+        };
+        self.identity(owner)?;
+        self.word(condition.requirement.declaration())?;
+        let interface = condition.method.interface();
+        let module = self
+            .identities
+            .get(&interface.module())
+            .ok_or(ContainerError::InvalidRecord)?;
+        self.bytes(&module.canonical_bytes())?;
+        self.word(interface.declaration())?;
+        self.word(condition.method.declaration())?;
+        self.word(condition.ordinal)?;
+        self.identity(condition.law)?;
+        self.law_types.clear();
+        self.list(&condition.head_sorts, Self::sort)?;
+        self.list(&condition.sorts, Self::sort)?;
+        self.list(&condition.arguments, |this, (binder, value)| {
+            this.identity(*binder)?;
+            this.value(value)
+        })
     }
 
     fn assumptions(&mut self, assumptions: &Assumptions) -> Result<(), ContainerError> {
+        if assumptions.has_conditions() {
+            return Err(ContainerError::InvalidRecord);
+        }
         self.assumption_ids(assumptions.len(), assumptions.iter())
     }
 
@@ -348,8 +479,185 @@ impl<'a> Encoder<'a> {
         self.bytes(&magnitude)
     }
 
+    fn interface_law_witnesses(
+        &mut self,
+        witnesses: &[Arc<InterfaceLawWitness>],
+        include_generic_definitions: bool,
+        mut provenance: impl FnMut(&mut Self, &InterfaceLawWitness) -> Result<(), ContainerError>,
+    ) -> Result<(), ContainerError> {
+        if witnesses.len() > MAX_BYTES / 40 {
+            return Err(ContainerError::ResourceExhausted);
+        }
+        let mut ordered = Vec::new();
+        ordered
+            .try_reserve_exact(witnesses.len())
+            .map_err(|_| ContainerError::ResourceExhausted)?;
+        for witness in witnesses {
+            let owner = self
+                .identities
+                .get(&witness.implementation.module())
+                .ok_or(ContainerError::InvalidRecord)?;
+            ordered.push((
+                owner,
+                witness.implementation.declaration(),
+                witness.requirement_ordinal,
+                witness.as_ref(),
+            ));
+        }
+        ordered.sort_unstable_by(
+            |(owner, implementation, ordinal, _), (next, other, slot, _)| {
+                (owner, implementation, ordinal).cmp(&(next, other, slot))
+            },
+        );
+        self.list(
+            &ordered,
+            |this, (owner, implementation, ordinal, witness)| {
+                this.bytes(&owner.canonical_bytes())?;
+                this.word(*implementation)?;
+                this.word(*ordinal)?;
+                this.identity(witness.law)?;
+                let interface = witness.application.interface();
+                let defining_module = this
+                    .identities
+                    .get(&interface.module())
+                    .ok_or(ContainerError::InvalidRecord)?;
+                this.bytes(&defining_module.canonical_bytes())?;
+                this.word(interface.declaration())?;
+                this.law_types.clear();
+                this.count(witness.head_parameters.len())?;
+                for (position, parameter) in witness.head_parameters.iter().enumerate() {
+                    this.law_types.insert(*parameter, position);
+                }
+                this.list(witness.application.arguments(), |this, argument| {
+                    let crate::types::KindedArgument::TypeArg(ty) = argument else {
+                        return Err(ContainerError::InvalidRecord);
+                    };
+                    this.logical_type(ty)
+                })?;
+                this.list(&witness.methods, |this, method| {
+                    if method.implementation() != witness.implementation
+                        || method.method().interface() != interface
+                    {
+                        return Err(ContainerError::InvalidRecord);
+                    }
+                    this.word(method.method().declaration())
+                })?;
+                this.list(&witness.sorts, Self::sort)?;
+                this.bindings.clear();
+                this.binding_order.clear();
+                this.list(&witness.arguments, |this, (binder, value)| {
+                    this.bind(*binder)?;
+                    this.value(value)
+                })?;
+                this.formula(&witness.proposition)?;
+                let generic_definition = witness
+                    .generic_definition
+                    .as_deref()
+                    .filter(|_| include_generic_definitions);
+                this.optional(generic_definition, |this, definition| {
+                    this.identity(definition.binder)?;
+                    this.sort(&definition.argument_sort)?;
+                    this.sort(&definition.result_sort)?;
+                    let scope = this.binding_order.len();
+                    let result = this
+                        .pattern(&definition.parameter)
+                        .and_then(|()| this.term(&definition.result));
+                    this.release(scope);
+                    result
+                })?;
+                this.assumptions(&witness.trust)?;
+                provenance(this, witness)
+            },
+        )
+    }
+
+    fn interface_law_schemas(
+        &mut self,
+        schemas: &[CheckedInterfaceLaw],
+    ) -> Result<(), ContainerError> {
+        if schemas.len() > MAX_BYTES / 40 {
+            return Err(ContainerError::ResourceExhausted);
+        }
+        let mut ordered = Vec::new();
+        ordered
+            .try_reserve_exact(schemas.len())
+            .map_err(|_| ContainerError::ResourceExhausted)?;
+        for schema in schemas {
+            let interface = schema.source.owner;
+            let owner = self
+                .identities
+                .get(&interface.module())
+                .ok_or(ContainerError::InvalidRecord)?;
+            ordered.push((
+                owner,
+                interface.declaration(),
+                schema.source.ordinal,
+                schema,
+            ));
+        }
+        ordered
+            .sort_unstable_by_key(|(owner, interface, ordinal, _)| (*owner, *interface, *ordinal));
+        self.list(&ordered, |this, (owner, interface, ordinal, schema)| {
+            let source = &schema.source;
+            this.bytes(&owner.canonical_bytes())?;
+            this.word(*interface)?;
+            this.word(*ordinal)?;
+            this.law_types.clear();
+            this.count(source.parameters.len())?;
+            for (ordinal, parameter) in source.parameters.iter().enumerate() {
+                this.law_types.insert(*parameter, ordinal);
+            }
+            this.list(&source.types, |this, actual| this.logical_type(&actual.ty))?;
+            this.list(&source.arguments, |this, actual| match &actual.kind {
+                ResolvedExprKind::Unit => this.tag(0),
+                ResolvedExprKind::Boolean(value) => {
+                    this.tag(1)?;
+                    this.tag(u8::from(*value))
+                }
+                ResolvedExprKind::Integer(value) => {
+                    this.tag(2)?;
+                    this.integer(value)
+                }
+                ResolvedExprKind::Occurrence(occurrence) => {
+                    let ResolvedTermName::Method(method) = occurrence.term else {
+                        return Err(ContainerError::InvalidRecord);
+                    };
+                    this.tag(3)?;
+                    this.word(method.declaration())
+                }
+                _ => Err(ContainerError::InvalidRecord),
+            })?;
+            this.checked_law(&schema.template)
+        })
+    }
+
     fn named_laws(&mut self, laws: &NamedLaws) -> Result<(), ContainerError> {
-        self.named(&laws.declarations, |this, law| {
+        self.named(&laws.declarations, |this, law| this.checked_law(law))?;
+        self.law_types.clear();
+        self.named(&laws.proofs, |this, proof| {
+            this.bindings.clear();
+            this.binding_order.clear();
+            this.identity(proof.binder)?;
+            this.identity(proof.law)?;
+            this.list(&proof.sorts, Self::sort)?;
+            this.list(&proof.operations, |this, operation| {
+                this.identity(*operation)
+            })?;
+            this.list(&proof.arguments, |this, (id, value)| {
+                this.bind(*id)?;
+                this.value(value)
+            })?;
+            this.formula(&proof.proposition)?;
+            this.tag(u8::from(proof.assumed))?;
+            this.optional(proof.premise.as_ref(), |this, premise| {
+                this.identity(*premise)
+            })?;
+            this.assumption_ids(proof.trust.len(), proof.trust.iter().copied())
+        })
+    }
+
+    fn checked_law(&mut self, law: &CheckedLaw) -> Result<(), ContainerError> {
+        self.nested(|this| {
             this.identity(law.source.binder)?;
             this.bindings.clear();
             this.binding_order.clear();
@@ -390,30 +698,30 @@ impl<'a> Encoder<'a> {
                 this.sort(&helper.argument_sort)?;
                 this.sort(&helper.result_sort)
             })?;
-            // These are the same checked definitions carried by Term::Defined.
-            // Their terms are part of the normalized proposition below.
-            this.formula(&law.proposition)
-        })?;
-        self.law_types.clear();
-        self.named(&laws.proofs, |this, proof| {
-            this.bindings.clear();
-            this.binding_order.clear();
-            this.identity(proof.binder)?;
-            this.identity(proof.law)?;
-            this.list(&proof.sorts, Self::sort)?;
-            this.list(&proof.operations, |this, operation| {
-                this.identity(*operation)
-            })?;
-            this.list(&proof.arguments, |this, (id, value)| {
-                this.bind(*id)?;
-                this.value(value)
-            })?;
-            this.formula(&proof.proposition)?;
-            this.tag(u8::from(proof.assumed))?;
-            this.optional(proof.premise.as_ref(), |this, premise| {
-                this.identity(*premise)
-            })?;
-            this.assumption_ids(proof.trust.len(), proof.trust.iter().copied())
+            // Defined terms retain exact private helper bodies. Referenced
+            // templates retain their own defining identities and helpers.
+            this.formula(&law.proposition)?;
+            if law.references.len() > MAX_BYTES / 40 {
+                return Err(ContainerError::ResourceExhausted);
+            }
+            let mut references = Vec::new();
+            references
+                .try_reserve_exact(law.references.len())
+                .map_err(|_| ContainerError::ResourceExhausted)?;
+            for (&binder, template) in &law.references {
+                if binder != template.source.binder {
+                    return Err(ContainerError::InvalidRecord);
+                }
+                let owner = binder
+                    .module()
+                    .and_then(|id| this.identities.get(&id))
+                    .ok_or(ContainerError::InvalidRecord)?;
+                references.push((owner, binder.local(), template.as_ref()));
+            }
+            references.sort_unstable_by_key(|(owner, ordinal, _)| (*owner, *ordinal));
+            this.list(&references, |this, (_, _, template)| {
+                this.checked_law(template)
+            })
         })
     }
 
@@ -566,6 +874,21 @@ impl<'a> Encoder<'a> {
                 this.tag(4)?;
                 this.list(fields, Self::term)
             }
+            Term::Block(bindings, result) => {
+                this.tag(12)?;
+                this.count(bindings.len())?;
+                let scope = this.binding_order.len();
+                let encoded = (|| {
+                    for (pattern, sort, initializer) in bindings {
+                        this.sort(sort)?;
+                        this.term(initializer)?;
+                        this.pattern(pattern)?;
+                    }
+                    this.term(result)
+                })();
+                this.release(scope);
+                encoded
+            }
             Term::Constructor(constructor, payload) => {
                 this.tag(5)?;
                 this.constructor(*constructor)?;
@@ -636,6 +959,7 @@ impl<'a> Encoder<'a> {
 
     fn formula(&mut self, formula: &CheckedFormula) -> Result<(), ContainerError> {
         self.nested(|this| match &formula.kind {
+            Formula::Law(reference) => match **reference {},
             Formula::Boolean(term) => {
                 this.tag(0)?;
                 this.term(term)

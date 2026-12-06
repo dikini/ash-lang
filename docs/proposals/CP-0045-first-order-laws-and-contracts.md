@@ -94,8 +94,11 @@ observable, so a failed execution supplies no logical result.
 A module-level law declaration names a proposition. Its parameters are
 ordered type parameters, immutable logical values, and operations with fixed
 arity over admitted sorts. To use an operation parameter, apply it to its
-full argument list. A law can use another proposition by its resolved name
-and arguments. Expand proposition references in an acyclic order.
+full argument list. A proposition can refer to a law instance as an operand
+with `law Name<T>(args)`. The `law` marker selects the law namespace.
+The instance uses the same qualification, ordered arguments, and visibility
+as a named proof's instance. It contributes the specialized statement.
+Expand proposition references by resolved identity in an acyclic order.
 
 For example, the proposed associativity form binds an operation in the
 header and three arbitrary data values in the body.
@@ -154,8 +157,11 @@ can be selected as a premise after publication. Law, proof, and assumed
 instance names follow module visibility. Aliases preserve defining identity.
 In an interface body, `law Associative<A>(combine)` names a required
 instance for the interface method `combine`. An implementation supplies its
-proof at admission. Use `unsafe assume Associative<A>(combine)` inside an
-implementation to discharge that corresponding requirement explicitly.
+proof at admission. Use `unsafe assume Associative<Int>(combine)` inside a
+concrete `Combine<Int>` implementation to discharge that corresponding
+requirement explicitly. Type arguments resolve in the implementation's
+ordinary type scope. A type variable such as `A` uses an in-scope type
+binding declared by the implementation.
 
 An interface can require a named law specialized to its types, immutable
 values, or method symbols. During implementation admission, instantiate the
@@ -166,6 +172,10 @@ use the guarantee through that exact selected evidence, including abstract
 evidence that already carries it. Exclude the pending guarantee and any
 derived claim that depends on it from its premise context. Law instances
 leave ordinary implementation keys, determination, and overlap rules intact.
+
+A lexical `with` declaration follows ordinary evidence admission. It carries
+no interface-law witness. A proof that uses an interface law still requires
+the witness from its exact selected evidence.
 
 ### Function contracts
 

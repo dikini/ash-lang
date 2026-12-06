@@ -825,10 +825,18 @@ ordinary scopes. An operation argument denotes the resolved callable and
 selected evidence for that occurrence.
 
 A law's header binds its types and parameters in the proposition.
+A `law Name<T>(args)` operand resolves the requested declaration in the law
+namespace. Resolve its written arguments in the referring proposition's
+scope, then specialize the defining proposition by identity.
 A law instance in an interface clause uses the interface's type parameters
-and resolves a method argument to its declared method identity. During
-implementation checking, the corresponding ordinarily checked method body
-supplies the operation for that identity.
+and the ordinary law namespace, including visible qualified laws. A method
+argument resolves to its declared method identity. During implementation
+checking, the corresponding ordinarily checked method body supplies the
+operation for that identity. The interface retains the defining checked law
+and its logical dependencies when exported or re-exported.
+An implementation assumption resolves its types in the implementation's
+ordinary type scope. Its required operations refer to the corresponding
+declared methods of that implementation.
 A `forall` binder is visible in the proposition following its period.
 A logical match arm binds its pattern names only in that arm.
 A callable precondition binds `arg`. Its postcondition binds `arg` and

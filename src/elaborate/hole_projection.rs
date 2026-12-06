@@ -3,17 +3,19 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    contract::{Formula, ResolvedProposition},
+    contract::{Formula, ResolvedProposition, assumption_identity},
     core::{
         CorePatternKind, NodeId, PureComputation, PureExprKind, PureValue,
         authority::PhaseContext,
         qualified::{ScopeRetirement, phase_after_scope_prefix},
     },
-    driver::synthesis::{HoleResidualUse, HoleScopePhase},
+    driver::synthesis::{
+        HoleCallPrecondition, HoleResidualUse, HoleScopePhase, HoleScopedAssumption,
+    },
     resolved::{
         BinderId, ResolvedApplicationExpr, ResolvedBlock, ResolvedDefinition,
         ResolvedDefinitionKind, ResolvedExpr, ResolvedExprKind, ResolvedLocalDeclaration,
-        ResolvedMatchExpr, ResolvedPattern, ResolvedPatternKind,
+        ResolvedMatchExpr, ResolvedModule, ResolvedPattern, ResolvedPatternKind,
     },
     source::Span,
     types::{
@@ -22,9 +24,251 @@ use crate::{
     },
 };
 
-use super::{CoreElaborator, CoreLoweringFamily, ElaboratedDeclaration, zonk_core_type};
+use super::{CheckKind, CoreElaborator, CoreLoweringFamily, ElaboratedDeclaration, zonk_core_type};
 
 const REFERENCE_WORK: usize = 1024;
+
+#[derive(Debug)]
+pub(super) struct DirectCallGoal {
+    call: Span,
+    function: Span,
+    precondition: HoleCallPrecondition,
+}
+
+impl DirectCallGoal {
+    pub(super) fn reached(&self, kind: &CheckKind) -> Option<Box<HoleCallPrecondition>> {
+        matches!(
+            kind,
+            CheckKind::Argument { function_span, whole_span, .. }
+                if *whole_span == self.call && *function_span == self.function
+        )
+        .then(|| Box::new(self.precondition.clone()))
+    }
+}
+
+/// Finds a checked imported signature when an argument block returns the hole.
+pub(super) fn imported_call_goal(
+    module: &ResolvedModule,
+    definition: &ResolvedDefinition,
+    at: Span,
+) -> Option<DirectCallGoal> {
+    let ResolvedDefinitionKind::Equational(global) = &definition.kind else {
+        return None;
+    };
+    let (body, call) = global
+        .equations
+        .iter()
+        .take(REFERENCE_WORK)
+        .find_map(|equation| {
+            let body = &equation.body;
+            let ResolvedExprKind::Apply(call) = &body.kind else {
+                return None;
+            };
+            let ResolvedExprKind::Block(argument) = &call.argument.kind else {
+                return None;
+            };
+            (argument.result.span == at
+                && argument.result.diagnostic.is_none()
+                && argument.declarations.is_empty()
+                && argument.assumptions.is_empty())
+            .then_some((body, call))
+        })?;
+    if call.effect.is_some()
+        || body.span.source() != at.source()
+        || call.function.span.source() != at.source()
+        || body.diagnostic.is_some()
+        || call.function.diagnostic.is_some()
+        || call.argument.diagnostic.is_some()
+    {
+        return None;
+    }
+    let ResolvedExprKind::Occurrence(occurrence) = &call.function.kind else {
+        return None;
+    };
+    let callee = occurrence.global_binder()?;
+    let owner = callee.module()?;
+    if owner == module.module() || !occurrence.checked_evidence().is_empty() {
+        return None;
+    }
+    let imports = module.imported_facts();
+    let scheme = imports.global(callee)?;
+    if !scheme.scheme.type_parameters.is_empty() || !scheme.scheme.requirements.is_empty() {
+        return None;
+    }
+    let precondition = imports.contracts.get(&callee)?.precondition_span()?;
+    let declaration = scheme.origin.primary_span();
+    let (_, source) = module
+        .retained_defining_sources()
+        .iter()
+        .take(REFERENCE_WORK)
+        .find(|(candidate, _)| *candidate == owner)?;
+    if precondition.source() != source.id() || declaration.source() != source.id() {
+        return None;
+    }
+    let byte_range = |span: Span| [span.range().start(), span.range().end()];
+    let [start, end] = byte_range(precondition);
+    const MAX_DISPLAY_BYTES: u32 = 256;
+    if end - start > MAX_DISPLAY_BYTES {
+        return None;
+    }
+    Some(DirectCallGoal {
+        call: body.span,
+        function: call.function.span,
+        precondition: HoleCallPrecondition {
+            file: source.display_path().to_owned(),
+            callee_range: byte_range(declaration),
+            precondition_range: [start, end],
+            precondition: source.text().get(start as usize..end as usize)?.to_owned(),
+            call_range: byte_range(body.span),
+            argument_range: byte_range(call.argument.span),
+        },
+    })
+}
+
+/// Recognizes the single-path prefix supported by the disposable Unit check.
+pub(super) fn terminal_assumption_owner(
+    definition: &ResolvedDefinition,
+    at: Span,
+) -> Option<BinderId> {
+    let ResolvedDefinitionKind::Equational(global) = &definition.kind else {
+        return None;
+    };
+    let [equation] = global.equations.as_slice() else {
+        return None;
+    };
+    let [pattern] = equation.patterns.as_slice() else {
+        return None;
+    };
+    let ResolvedPatternKind::Binder(parameter) = &pattern.kind else {
+        return None;
+    };
+    let computation = global.interface.annotation.ty.function_view()?;
+    if definition.contract.is_some()
+        || global.interface.fixed_effects.is_some()
+        || !global.interface.type_parameters.is_empty()
+        || !global.interface.requirements.is_empty()
+        || computation.domain() != &Type::Int
+        || computation.value() != &Type::Unit
+        || computation.effects().is_some()
+        || computation.authority().is_some()
+    {
+        return None;
+    }
+    let ResolvedExprKind::Block(block) = &equation.body.kind else {
+        return None;
+    };
+    if block.result.span != at
+        || !matches!(block.result.kind, ResolvedExprKind::Unit)
+        || equation.body.diagnostic.is_some()
+        || block.result.diagnostic.is_some()
+        || block.declarations.len() > 8
+    {
+        return None;
+    }
+    let mut assumptions = block.assumptions.len();
+    let mut nested = false;
+    let mut locals = vec![parameter.id];
+    for declaration in &block.declarations {
+        let ResolvedLocalDeclaration::Binding(binding) = declaration else {
+            return None;
+        };
+        let ResolvedPatternKind::Binder(binder) = &binding.pattern.kind else {
+            return None;
+        };
+        if binding.initializer.diagnostic.is_some() {
+            return None;
+        }
+        match &binding.initializer.kind {
+            ResolvedExprKind::Occurrence(occurrence)
+                if occurrence.checked_evidence().is_empty()
+                    && occurrence
+                        .global_binder()
+                        .is_some_and(|id| locals.contains(&id)) => {}
+            ResolvedExprKind::Unit
+            | ResolvedExprKind::Boolean(_)
+            | ResolvedExprKind::Integer(_) => {}
+            ResolvedExprKind::Block(inner)
+                if !nested
+                    && inner.declarations.is_empty()
+                    && matches!(inner.result.kind, ResolvedExprKind::Unit)
+                    && inner.result.diagnostic.is_none() =>
+            {
+                assumptions = assumptions.saturating_add(inner.assumptions.len());
+                nested = true;
+            }
+            _ => return None,
+        }
+        locals.push(binder.id);
+    }
+    (1..=4)
+        .contains(&assumptions)
+        .then_some(global.interface.name.id)
+}
+
+// Body checking can fill lexical slots or expand occurrence slots before
+// publication. Only the inspected local prefix can have a nonliteral body.
+pub(super) fn scoped_assumption_recheck_is_read_only(
+    module: &ResolvedModule,
+    owner: BinderId,
+) -> bool {
+    module.implementations().is_empty()
+        && module.test_guard.is_none()
+        && module.test_law.is_none()
+        && module.quote_sites().is_empty()
+        && module.advance_sites().is_empty()
+        && module.definitions().len() <= 8
+        && module.definitions().iter().all(|definition| {
+            let ResolvedDefinitionKind::Equational(global) = &definition.kind else {
+                return false;
+            };
+            if global.interface.name.id == owner {
+                return true;
+            }
+            let [equation] = global.equations.as_slice() else {
+                return false;
+            };
+            definition.contract.is_none()
+                && global.interface.fixed_effects.is_none()
+                && global.interface.type_parameters.is_empty()
+                && global.interface.requirements.is_empty()
+                && equation.body.diagnostic.is_none()
+                && matches!(
+                    equation.body.kind,
+                    ResolvedExprKind::Unit
+                        | ResolvedExprKind::Boolean(_)
+                        | ResolvedExprKind::Integer(_)
+                )
+        })
+}
+
+pub(super) fn render_scoped_assumptions(
+    module: &ResolvedModule,
+    active: Vec<(BinderId, Span)>,
+) -> Option<Vec<HoleScopedAssumption>> {
+    let (_, source) = module
+        .retained_defining_sources()
+        .iter()
+        .find(|(owner, _)| *owner == module.module())?;
+    active
+        .into_iter()
+        .map(|(binder, span)| {
+            let range = span.range();
+            let start = range.start();
+            let end = range.end();
+            if span.source() != source.id()
+                || binder.module() != Some(module.module())
+                || end - start > 256
+            {
+                return None;
+            }
+            Some(HoleScopedAssumption {
+                identity: assumption_identity(binder, source.display_path()),
+                proposition_range: [start, end],
+                proposition: source.text().get(start as usize..end as usize)?.to_owned(),
+            })
+        })
+        .collect()
+}
 
 enum Visit<'a> {
     Proposition(&'a ResolvedProposition),
@@ -51,6 +295,7 @@ pub(super) fn proposition_bindings(definition: &ResolvedDefinition, at: Span) ->
             Visit::Proposition(proposition) => match &proposition.kind {
                 Formula::Boolean(_) | Formula::Not(_) | Formula::Forall(_, _) => 1,
                 Formula::Compare(..) | Formula::Implies(..) => 2,
+                Formula::Law(instance) => instance.arguments.len(),
                 Formula::And(items) | Formula::Or(items) => items.len(),
                 Formula::Match(_, arms) => arms.len().saturating_add(1),
             },
@@ -68,6 +313,9 @@ pub(super) fn proposition_bindings(definition: &ResolvedDefinition, at: Span) ->
         match visit {
             Visit::Proposition(proposition) => match &proposition.kind {
                 Formula::Boolean(term) => pending.push(Visit::Expression(term)),
+                Formula::Law(instance) => {
+                    pending.extend(instance.arguments.iter().rev().map(Visit::Expression));
+                }
                 Formula::Compare(_, left, right) => {
                     pending.extend([Visit::Expression(right), Visit::Expression(left)]);
                 }

@@ -59,6 +59,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             match visit {
                 Visit::Proposition(proposition) => match &proposition.kind {
                     Formula::Boolean(term) => pending.push(Visit::Term(term)),
+                    Formula::Law(instance) => {
+                        self.type_work
+                            .charge(instance.arguments.len())
+                            .map_err(resource)?;
+                        pending.extend(instance.arguments.iter().rev().map(Visit::Term));
+                    }
                     Formula::Compare(_, left, right) => {
                         pending.push(Visit::Term(right));
                         pending.push(Visit::Term(left));

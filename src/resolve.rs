@@ -2248,6 +2248,7 @@ fn resolve_module_names_with_budget<'a>(
                 .iter()
                 .map(|library| Arc::clone(&library.prepared)),
         );
+        resolver.declare_law_names(surface, dependencies)?;
         let (mut declarations, effect_coordinates) =
             resolver.resolve_loaded_declarations(loaded)?;
         let rejected_contract = declarations.rejected_contract.take();
@@ -2260,7 +2261,12 @@ fn resolve_module_names_with_budget<'a>(
             )?;
         }
         let laws = if rejected_contract.is_none() {
-            resolver.prepare_module_laws(surface, &declarations.interfaces, dependencies)?
+            resolver.prepare_module_laws(
+                surface,
+                &declarations.interfaces,
+                &declarations.implementations,
+                dependencies,
+            )?
         } else {
             None
         };
@@ -2967,6 +2973,41 @@ fn export_candidate_resource_error(span: crate::source::Span, message: &str) -> 
     error(ResolveReason::TypeResourceExhausted, span, message)
 }
 
+fn retain_checked_law_import(
+    laws: &mut crate::contract::ResolvedLaws,
+    template: Arc<crate::contract::CheckedLaw>,
+    span: Span,
+) -> Result<(), ResolveError> {
+    let binder = template.source.binder;
+    if let Some(existing) = laws.imported_declarations.get(&binder) {
+        if !Arc::ptr_eq(existing, &template) {
+            return Err(error(
+                ResolveReason::ImportConflict,
+                span,
+                "import routes disagree on the checked defining law template",
+            ));
+        }
+    } else {
+        laws.imported_declarations
+            .try_reserve(1)
+            .map_err(|_| law_lookup_resource(span))?;
+        laws.imported_declarations.insert(binder, template);
+    }
+    Ok(())
+}
+
+fn unavailable_law(reference: &SurfaceReference) -> ResolveError {
+    error(
+        ResolveReason::UnknownName,
+        reference.member().span,
+        "this logical name is unavailable",
+    )
+}
+
+fn law_lookup_resource(span: Span) -> ResolveError {
+    export_candidate_resource_error(span, "imported named-law work exhausted")
+}
+
 fn definition_binder(definition: &ResolvedDefinition) -> &Binder {
     match &definition.kind {
         ResolvedDefinitionKind::Equational(global)
@@ -2987,6 +3028,7 @@ fn surface_definition_name(definition: &SurfaceDefinition) -> &crate::surface::S
 struct Resolver<'state, 'inputs> {
     module: ModuleId,
     allow_synthesis_holes: bool,
+    law_names: Option<Box<LawNames>>,
 
     source_foreign_libraries: Vec<Arc<crate::foreign::source_contract::PreparedForeignLibrary>>,
     next_binder: u32,
@@ -3055,6 +3097,13 @@ struct Resolver<'state, 'inputs> {
     constraint_work: InterfaceConstraintBudget,
     #[cfg(test)]
     max_type_pending_tasks: usize,
+}
+
+#[derive(Default)]
+struct LawNames {
+    local: HashMap<String, BinderId>,
+    qualified: HashMap<String, Arc<crate::contract::NamedLaws>>,
+    used: HashMap<BinderId, Arc<crate::contract::CheckedLaw>>,
 }
 
 struct GlobalFact {
@@ -3543,6 +3592,7 @@ impl Resolver<'_, '_> {
         Self {
             module,
             allow_synthesis_holes: false,
+            law_names: None,
             source_foreign_libraries: Vec::new(),
             next_binder: 0,
 
@@ -13789,7 +13839,7 @@ impl Resolver<'_, '_> {
         let named: HashMap<_, _> = laws
             .declarations
             .iter()
-            .map(|law| (law.name.as_str(), law))
+            .map(|law| (law.binder, law))
             .collect();
         for (written, resolved) in written.iter().zip(resolved) {
             if written.laws.is_empty() {
@@ -13803,31 +13853,26 @@ impl Resolver<'_, '_> {
                 None,
             )?;
             let result = (|| {
-                for instance in &written.laws {
-                    let law = match &instance.law {
-                        SurfaceReference::Unqualified(name) => {
-                            named.get(name.text.as_str()).copied()
-                        }
-                        _ => None,
-                    }
-                    .ok_or_else(|| {
-                        error(
-                            ResolveReason::UnknownName,
-                            instance.span,
-                            "this interface law is unavailable",
-                        )
-                    })?;
-                    let types = instance
-                        .types
-                        .iter()
-                        .map(|ty| self.resolve_type(ty))
-                        .collect::<Result<_, _>>()?;
-                    let arguments = instance
-                        .arguments
-                        .iter()
-                        .map(|argument| self.resolve_expr(argument))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    for argument in &arguments {
+                for (ordinal, instance) in written.laws.iter().enumerate() {
+                    let instance = self.resolve_law_instance(instance)?;
+                    let law = named
+                        .get(&instance.law)
+                        .map(|law| Arc::clone(law))
+                        .or_else(|| {
+                            self.law_names
+                                .as_ref()?
+                                .used
+                                .get(&instance.law)
+                                .map(|checked| Arc::clone(&checked.source))
+                        })
+                        .ok_or_else(|| {
+                            error(
+                                ResolveReason::UnknownName,
+                                instance.span,
+                                "this interface law is unavailable",
+                            )
+                        })?;
+                    for argument in &instance.arguments {
                         if let ResolvedExprKind::Occurrence(occurrence) = &argument.kind
                             && let ResolvedTermName::Method(method) = occurrence.term
                             && method.interface() != resolved.id
@@ -13841,14 +13886,20 @@ impl Resolver<'_, '_> {
                     }
                     laws.requirements.push(Arc::new(ResolvedInterfaceLaw {
                         owner: resolved.id,
+                        ordinal: u32::try_from(ordinal).map_err(|_| {
+                            export_candidate_resource_error(
+                                instance.span,
+                                "interface law declarations exceeded their budget",
+                            )
+                        })?,
                         parameters: resolved
                             .parameters
                             .iter()
                             .map(|parameter| parameter.id)
                             .collect(),
-                        law: Arc::clone(law),
-                        types,
-                        arguments,
+                        law,
+                        types: instance.types,
+                        arguments: instance.arguments,
                         span: instance.span,
                     }));
                 }
@@ -13861,15 +13912,130 @@ impl Resolver<'_, '_> {
         Ok(())
     }
 
+    // Bodies and contract clauses can name laws before their propositions
+    // are resolved. Declaration identities and qualified exports suffice here.
+    #[inline(never)]
+    fn declare_law_names(
+        &mut self,
+        surface: &SurfaceModule,
+        dependencies: &[DependencyExports<'_>],
+    ) -> Result<(), ResolveError> {
+        use crate::contract::SurfaceLawDeclaration;
+
+        let mut names = LawNames::default();
+        for declaration in &surface.logic_declarations {
+            if let SurfaceLawDeclaration::Law { name, .. } = declaration {
+                let binder = self.allocate_contextual_binder(name)?;
+                self.type_work
+                    .charge(1)
+                    .map_err(|_| law_lookup_resource(name.span))?;
+                names
+                    .local
+                    .try_reserve(1)
+                    .map_err(|_| law_lookup_resource(name.span))?;
+                if names.local.insert(name.text.clone(), binder.id).is_some() {
+                    return Err(error(
+                        ResolveReason::DuplicatePatternBinder,
+                        name.span,
+                        "this logical name is already declared",
+                    ));
+                }
+            }
+        }
+        for (import, dependency) in surface.imports.iter().zip(
+            dependencies
+                .iter()
+                .filter(|dependency| !dependency.edge.is_compiler_private()),
+        ) {
+            if let SurfaceImportSelection::Qualified { alias } = &import.selection
+                && let Some(laws) = &dependency.summary.named_laws
+            {
+                self.type_work
+                    .charge(1)
+                    .map_err(|_| law_lookup_resource(alias.span))?;
+                names
+                    .qualified
+                    .try_reserve(1)
+                    .map_err(|_| law_lookup_resource(alias.span))?;
+                names.qualified.insert(alias.text.clone(), Arc::clone(laws));
+            }
+        }
+        if !names.local.is_empty() || !names.qualified.is_empty() {
+            self.law_names = Some(Box::new(names));
+        }
+        Ok(())
+    }
+
+    fn resolve_law_instance(
+        &mut self,
+        instance: &crate::contract::SurfaceLawInstance,
+    ) -> Result<crate::contract::ResolvedLawInstance, ResolveError> {
+        let names = self
+            .law_names
+            .as_deref_mut()
+            .ok_or_else(|| unavailable_law(&instance.law))?;
+        let law = match &instance.law {
+            SurfaceReference::Unqualified(name) => *names
+                .local
+                .get(&name.text)
+                .ok_or_else(|| unavailable_law(&instance.law))?,
+            SurfaceReference::Qualified(name) => {
+                let law = names
+                    .qualified
+                    .get(&name.qualifier.text)
+                    .and_then(|owner| owner.declarations.get(&name.member.text))
+                    .ok_or_else(|| unavailable_law(&instance.law))?;
+                self.type_work
+                    .charge(1)
+                    .map_err(|_| law_lookup_resource(instance.span))?;
+                names
+                    .used
+                    .try_reserve(1)
+                    .map_err(|_| law_lookup_resource(instance.span))?;
+                names
+                    .used
+                    .entry(law.source.binder)
+                    .or_insert_with(|| Arc::clone(law));
+                law.source.binder
+            }
+        };
+        let types = instance
+            .types
+            .iter()
+            .map(|ty| self.resolve_type(ty))
+            .collect::<Result<_, _>>()?;
+        let arguments = instance
+            .arguments
+            .iter()
+            .map(|argument| self.resolve_expr(argument))
+            .collect::<Result<_, _>>()?;
+        Ok(crate::contract::ResolvedLawInstance {
+            law,
+            types,
+            arguments,
+            span: instance.span,
+        })
+    }
+
     // Keep owning law preparation temporaries off the ordinary resolver stack.
     #[inline(never)]
     fn prepare_module_laws(
         &mut self,
         surface: &SurfaceModule,
         interfaces: &[ResolvedInterfaceDeclaration],
+        implementations: &[ResolvedImplementation],
         dependencies: &[DependencyExports<'_>],
     ) -> Result<Option<Box<crate::contract::ResolvedLaws>>, ResolveError> {
+        let has_implementation_assumptions = surface
+            .implementations
+            .iter()
+            .any(|implementation| !implementation.law_assumptions.is_empty());
         if surface.logic_declarations.is_empty()
+            && !has_implementation_assumptions
+            && self
+                .law_names
+                .as_ref()
+                .is_none_or(|names| names.used.is_empty())
             && surface
                 .interfaces
                 .iter()
@@ -13877,13 +14043,14 @@ impl Resolver<'_, '_> {
             && dependencies.iter().all(|dependency| {
                 dependency.summary.law_methods.is_empty()
                     && dependency.summary.interface_laws.is_empty()
+                    && dependency.summary.interface_law_witnesses.is_empty()
             })
         {
             return Ok(None);
         }
 
         let mut qualified = HashMap::new();
-        if !surface.logic_declarations.is_empty() {
+        if !surface.logic_declarations.is_empty() || has_implementation_assumptions {
             for (import, dependency) in surface.imports.iter().zip(
                 dependencies
                     .iter()
@@ -13904,6 +14071,13 @@ impl Resolver<'_, '_> {
         }
         let mut laws = self.resolve_law_declarations(&surface.logic_declarations, &qualified)?;
         self.resolve_interface_laws(&surface.interfaces, interfaces, &mut laws)?;
+        if has_implementation_assumptions {
+            self.resolve_implementation_law_assumptions(
+                &surface.implementations,
+                implementations,
+                &mut laws,
+            )?;
+        }
         for dependency in dependencies {
             for (id, method) in &dependency.summary.law_methods {
                 self.type_work.charge(1).map_err(|()| {
@@ -13917,7 +14091,31 @@ impl Resolver<'_, '_> {
                     .entry(*id)
                     .or_insert_with(|| Arc::clone(method));
             }
-            for requirement in &dependency.summary.interface_laws {
+            for witness in &dependency.summary.interface_law_witnesses {
+                self.type_work
+                    .charge(1 + laws.imported_interface_law_witnesses.len())
+                    .map_err(|_| {
+                        export_candidate_resource_error(
+                            surface.span,
+                            "imported interface law witnesses exceeded their budget",
+                        )
+                    })?;
+                let retained = &mut laws.imported_interface_law_witnesses;
+                if !retained
+                    .iter()
+                    .any(|existing| Arc::ptr_eq(existing, witness))
+                {
+                    retained.try_reserve(1).map_err(|_| {
+                        export_candidate_resource_error(
+                            surface.span,
+                            "imported interface law witnesses exceeded their budget",
+                        )
+                    })?;
+                    retained.push(Arc::clone(witness));
+                }
+            }
+            for schema in &dependency.summary.interface_laws {
+                let requirement = &schema.source;
                 self.type_work.charge(1).map_err(|()| {
                     error(
                         ResolveReason::TypeResourceExhausted,
@@ -13925,6 +14123,14 @@ impl Resolver<'_, '_> {
                         "imported interface law work exhausted",
                     )
                 })?;
+                if !Arc::ptr_eq(&schema.template.source, &requirement.law) {
+                    return Err(error(
+                        ResolveReason::ImportConflict,
+                        surface.span,
+                        "the imported interface law does not match its checked template",
+                    ));
+                }
+                retain_checked_law_import(&mut laws, Arc::clone(&schema.template), surface.span)?;
                 if !laws
                     .requirements
                     .iter()
@@ -13934,7 +14140,71 @@ impl Resolver<'_, '_> {
                 }
             }
         }
+        if let Some(names) = self.law_names.take() {
+            for template in names.used.into_values() {
+                retain_checked_law_import(&mut laws, template, surface.span)?;
+            }
+        }
         Ok(Some(Box::new(laws)))
+    }
+
+    // Resolve the law name after declaration binders exist, using the same
+    // ordinary type scope as the implementation header and methods.
+    #[inline(never)]
+    fn resolve_implementation_law_assumptions(
+        &mut self,
+        written: &[SurfaceImplementation],
+        resolved: &[ResolvedImplementation],
+        laws: &mut crate::contract::ResolvedLaws,
+    ) -> Result<(), ResolveError> {
+        use crate::contract::ResolvedImplementationLawAssumption;
+
+        for (written, resolved) in written.iter().zip(resolved) {
+            if written.law_assumptions.is_empty() {
+                continue;
+            }
+            let type_checkpoint = self.type_scopes.len();
+            let syntax_checkpoint = self.syntax_type_scopes.len();
+            self.push_prepared_type_scope(
+                &[
+                    (
+                        &resolved.head_parameters,
+                        written.type_parameters.as_deref(),
+                    ),
+                    (&resolved.prerequisite_only_parameters, None),
+                ],
+                written.span,
+                None,
+            )?;
+            let result = written
+                .law_assumptions
+                .iter()
+                .map(|site| {
+                    self.type_work
+                        .charge(1 + site.types.len() + site.arguments.len())
+                        .map_err(|()| {
+                            export_candidate_resource_error(
+                                site.span,
+                                "implementation law assumption work exhausted",
+                            )
+                        })?;
+                    let instance = self.resolve_law_instance(site)?;
+                    let binder =
+                        self.allocate_binder("implementation law assumption", site.span)?;
+                    Ok(ResolvedImplementationLawAssumption {
+                        binder: binder.id,
+                        law: instance.law,
+                        types: instance.types,
+                        arguments: instance.arguments,
+                        span: site.span,
+                    })
+                })
+                .collect::<Result<Vec<_>, ResolveError>>();
+            self.type_scopes.truncate(type_checkpoint);
+            self.syntax_type_scopes.truncate(syntax_checkpoint);
+            laws.implementation_assumptions.insert(resolved.id, result?);
+        }
+        Ok(())
     }
 
     fn resolve_law_declarations(
@@ -13944,34 +14214,36 @@ impl Resolver<'_, '_> {
     ) -> Result<crate::contract::ResolvedLaws, ResolveError> {
         use crate::contract::{ResolvedLaw, ResolvedLawProof, ResolvedLaws, SurfaceLawDeclaration};
         let mut laws = ResolvedLaws::default();
-        let mut law_names = HashMap::new();
         let mut proof_names = HashMap::new();
         let mut definitions = Vec::new();
         for declaration in source {
-            let (names, name) = match declaration {
-                SurfaceLawDeclaration::Law { name, .. } => (&mut law_names, name),
-                SurfaceLawDeclaration::Proof { name, .. } => (&mut proof_names, name),
+            let binder = match declaration {
+                SurfaceLawDeclaration::Law { name, .. } => self
+                    .law_names
+                    .as_ref()
+                    .and_then(|names| names.local.get(&name.text))
+                    .copied()
+                    .ok_or_else(|| {
+                        error(
+                            ResolveReason::InternalState,
+                            name.span,
+                            "this law lost its declaration identity",
+                        )
+                    })?,
+                SurfaceLawDeclaration::Proof { name, .. } => {
+                    let binder = self.allocate_contextual_binder(name)?.id;
+                    if proof_names.insert(name.text.clone(), binder).is_some() {
+                        return Err(error(
+                            ResolveReason::DuplicatePatternBinder,
+                            name.span,
+                            "this logical name is already declared",
+                        ));
+                    }
+                    binder
+                }
             };
-            let binder = self.allocate_contextual_binder(name)?;
-            if names.insert(name.text.clone(), binder.id).is_some() {
-                return Err(error(
-                    ResolveReason::DuplicatePatternBinder,
-                    name.span,
-                    "this logical name is already declared",
-                ));
-            }
             definitions.push(binder);
         }
-        let unavailable = |reference: &SurfaceReference| {
-            error(
-                ResolveReason::UnknownName,
-                reference.member().span,
-                "this logical name is unavailable",
-            )
-        };
-        let resource = |reference: &SurfaceReference| {
-            export_candidate_resource_error(reference.span(), "imported named-law work exhausted")
-        };
         for (declaration, binder) in source.iter().zip(definitions) {
             match declaration {
                 SurfaceLawDeclaration::Law {
@@ -14026,8 +14298,8 @@ impl Resolver<'_, '_> {
                     let (parameters, proposition) = resolved?;
                     laws.declarations.push(Arc::new(ResolvedLaw {
                         public: *public,
-                        name: binder.spelling,
-                        binder: binder.id,
+                        name: name.text.clone(),
+                        binder,
                         types: type_parameters,
                         parameters,
                         proposition,
@@ -14035,52 +14307,27 @@ impl Resolver<'_, '_> {
                 }
                 SurfaceLawDeclaration::Proof {
                     public,
-                    name: _,
+                    name,
                     instance,
                     premises,
                     assumed,
                 } => {
-                    let law = match &instance.law {
-                        SurfaceReference::Unqualified(name) => *law_names
-                            .get(&name.text)
-                            .ok_or_else(|| unavailable(&instance.law))?,
-                        SurfaceReference::Qualified(name) => {
-                            let law = qualified
-                                .get(name.qualifier.text.as_str())
-                                .and_then(|owner| owner.declarations.get(&name.member.text))
-                                .ok_or_else(|| unavailable(&instance.law))?;
-                            self.type_work
-                                .charge(1)
-                                .map_err(|()| resource(&instance.law))?;
-                            laws.imported_declarations
-                                .entry(law.source.binder)
-                                .or_insert_with(|| Arc::clone(law));
-                            law.source.binder
-                        }
-                    };
-                    let types = instance
-                        .types
-                        .iter()
-                        .map(|ty| self.resolve_type(ty))
-                        .collect::<Result<_, _>>()?;
-                    let arguments = instance
-                        .arguments
-                        .iter()
-                        .map(|argument| self.resolve_expr(argument))
-                        .collect::<Result<_, _>>()?;
+                    let instance = self.resolve_law_instance(instance)?;
                     let premises = premises
                         .iter()
                         .map(|premise| match premise {
                             SurfaceReference::Unqualified(name) => proof_names
                                 .get(&name.text)
                                 .copied()
-                                .ok_or_else(|| unavailable(premise)),
+                                .ok_or_else(|| unavailable_law(premise)),
                             SurfaceReference::Qualified(name) => {
                                 let proof = qualified
                                     .get(name.qualifier.text.as_str())
                                     .and_then(|owner| owner.proofs.get(&name.member.text))
-                                    .ok_or_else(|| unavailable(premise))?;
-                                self.type_work.charge(1).map_err(|()| resource(premise))?;
+                                    .ok_or_else(|| unavailable_law(premise))?;
+                                self.type_work
+                                    .charge(1)
+                                    .map_err(|()| law_lookup_resource(premise.span()))?;
                                 laws.imported_proofs
                                     .entry(proof.binder)
                                     .or_insert_with(|| Arc::clone(proof));
@@ -14091,11 +14338,11 @@ impl Resolver<'_, '_> {
                     laws.proofs.push(ResolvedLawProof {
                         public: *public,
                         assumed: *assumed,
-                        binder: binder.id,
-                        name: binder.spelling,
-                        law,
-                        types,
-                        arguments,
+                        binder,
+                        name: name.text.clone(),
+                        law: instance.law,
+                        types: instance.types,
+                        arguments: instance.arguments,
                         premises,
                         span: instance.span,
                     });
@@ -14151,6 +14398,7 @@ impl Resolver<'_, '_> {
         use crate::contract::{Formula, Proposition};
         let kind = match &proposition.kind {
             Formula::Boolean(term) => Formula::Boolean(self.resolve_expr(term)?),
+            Formula::Law(instance) => Formula::Law(Box::new(self.resolve_law_instance(instance)?)),
             Formula::Compare(relation, left, right) => Formula::Compare(
                 *relation,
                 self.resolve_expr(left)?,
@@ -19230,6 +19478,80 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn explicit_proposition_law_operands_resolve_in_the_law_namespace() {
+        use crate::{contract::Formula, module::discover_headers};
+
+        let entry = r#"no prelude
+import dependency as P
+type Same = Same(Int)
+use_law : Int -> Int requires law P.Exported(arg) and Same(0) = Same(0) ensures law Same(result)
+use_law value = value
+law Same(value : Int) = value = value
+"#;
+        let fixture = ImportBudgetFixture::create(
+            entry,
+            "no prelude\npub law Exported(value : Int) = value = value\nlaw Private(value : Int) = value = value\n",
+        );
+        let path = fixture.0.join("entry.ash");
+        let resolve_entry = || {
+            let mut graph = discover_headers(&path, &ModuleRoots::empty()).unwrap();
+            let dependency = graph.next_module().unwrap().unwrap();
+            let dependency = resolve_module(dependency, &[]).unwrap();
+            let dependency = crate::elaborate::check_module(dependency).unwrap();
+            let target = dependency
+                .exports()
+                .named_laws
+                .as_deref()
+                .unwrap()
+                .declarations["Exported"]
+                .source
+                .binder;
+            let loaded = graph.next_module().unwrap().unwrap();
+            let [edge] = loaded.dependencies() else {
+                panic!("expected exactly one dependency");
+            };
+            let exports = DependencyExports::new(edge, dependency.exports()).unwrap();
+            resolve_module(loaded, &[exports]).map(|module| (module, target))
+        };
+
+        let (resolved, exported) = resolve_entry().unwrap();
+        let contract = resolved.definitions()[0].contract.as_ref().unwrap();
+        let Formula::And(requires) = &contract.clauses.requires.as_ref().unwrap().kind else {
+            panic!("expected the declaration's two requires operands");
+        };
+        let Formula::Law(imported) = &requires[0].kind else {
+            panic!("expected an explicit qualified law");
+        };
+        assert_eq!(imported.law, exported);
+        assert!(resolved.laws.imported_declarations.contains_key(&exported));
+        let [argument] = imported.arguments.as_slice() else {
+            panic!("expected the authored open argument");
+        };
+        let ResolvedExprKind::Occurrence(argument) = &argument.kind else {
+            panic!("expected the contract argument binder");
+        };
+        assert_eq!(argument.global_binder(), Some(contract.arg));
+        assert!(matches!(requires[1].kind, Formula::Compare(..)));
+        let Formula::Law(local) = &contract.clauses.ensures.as_ref().unwrap().kind else {
+            panic!("expected an explicit local law");
+        };
+        assert_eq!(local.law, resolved.laws.declarations[0].binder);
+
+        let imported_only = entry
+            .replace("ensures law Same(result)", "ensures law P.Exported(result)")
+            .replace("law Same(value : Int) = value = value\n", "");
+        fs::write(&path, &imported_only).unwrap();
+        let (resolved, exported) = resolve_entry().unwrap();
+        assert!(resolved.laws.imported_declarations.contains_key(&exported));
+
+        fs::write(&path, imported_only.replace("P.Exported", "P.Private")).unwrap();
+        let Err(ResolveModuleError::Resolution(error)) = resolve_entry() else {
+            panic!("a qualified reference must respect law visibility");
+        };
+        assert_eq!(error.reason, ResolveReason::UnknownName);
     }
 
     #[test]

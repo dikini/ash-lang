@@ -167,6 +167,7 @@ struct ModuleSlot {
     artifact_hash: [u8; 32],
     contract_profile: bool,
     public_contracts: Option<[u8; 32]>,
+    incomplete_interface_law_premises: bool,
     source: Option<Arc<SourceFile>>,
     prebuilt_syntax_source: Option<Arc<SourceFile>>,
     container_bytes: Arc<[u8]>,
@@ -522,6 +523,7 @@ fn compile_path_incremental_once(
             let mut dep_semantic_hashes: Vec<(CanonicalModuleId, [u8; 32])> = Vec::new();
             let mut dep_summary_bytes_list: Vec<usize> = Vec::new();
             let mut contract_dependency = false;
+            let mut incomplete_interface_law_premises = false;
             let mut dep_seen = HashSet::new();
             for dep in &meta.dependencies {
                 let &dep_idx = slot_by_module
@@ -529,6 +531,7 @@ fn compile_path_incremental_once(
                     .ok_or_else(|| PrebuiltCompileError::Compile(internal_file_failure()))?;
                 let dep_slot = &slots[dep_idx];
                 contract_dependency |= dep_slot.contract_profile;
+                incomplete_interface_law_premises |= dep_slot.incomplete_interface_law_premises;
                 dep_edges_canonical
                     .push((dep.is_compiler_private(), dep_slot.canonical_id.clone()));
                 if dep_seen.insert(dep.target()) {
@@ -887,6 +890,7 @@ fn compile_path_incremental_once(
                     artifact_hash: reader.header().artifact_hash,
                     contract_profile: false,
                     public_contracts: None,
+                    incomplete_interface_law_premises: false,
                     source: None,
                     prebuilt_syntax_source: producer_syntax
                         .and_then(|syntax| syntax.syntax_source.clone()),
@@ -921,8 +925,11 @@ fn compile_path_incremental_once(
             // ---------------------------------------------------------------
             // 3. Try the private incremental cache with a summary-only read.
             // ---------------------------------------------------------------
+            // An omitted digest for an unsupported interface recipe is not
+            // empty proof input. Every downstream consumer must check source.
             let contract_consumer_candidate = source_checked_consumer_reuse
                 && contract_dependency
+                && !incomplete_interface_law_premises
                 && !meta.may_have_source_holes
                 && syntax_requests.is_empty();
             if let Some(cache) = cache.as_ref()
@@ -1052,6 +1059,7 @@ fn compile_path_incremental_once(
                                 artifact_hash,
                                 contract_profile: consumer_receipt.is_some(),
                                 public_contracts: None,
+                                incomplete_interface_law_premises: false,
                                 source: source_opt,
                                 prebuilt_syntax_source: None,
                                 container_bytes: raw_bytes.into(),
@@ -2014,6 +2022,7 @@ fn compile_path_incremental_once(
                 || !checked_arc.exports().contracts.is_empty()
                 || !module.surface().logic_declarations.is_empty()
                 || !checked_arc.exports().interface_laws.is_empty()
+                || !checked_arc.exports().interface_law_witnesses.is_empty()
                 || !checked_arc.exports().law_methods.is_empty()
                 || module
                     .surface()
@@ -2042,6 +2051,9 @@ fn compile_path_incremental_once(
                     };
                     PrebuiltCompileError::Compile(failure)
                 })?;
+            incomplete_interface_law_premises |= audit
+                .as_ref()
+                .is_some_and(|audit| audit.incomplete_interface_law_premises);
             let public_contracts = audit.as_ref().and_then(|audit| audit.public_semantics);
             let mut container = encode_verified_effect_module(EncodeModuleInput {
                 selected_syntax_hashes: &selected_syntax_hashes,
@@ -2095,6 +2107,7 @@ fn compile_path_incremental_once(
                 if stored
                     && contract_consumer_candidate
                     && public_contracts.is_none()
+                    && !incomplete_interface_law_premises
                     && crate::contract::can_reuse_consumer_summary(&checked_arc)
                     && module.surface().logic_declarations.is_empty()
                     && syntax_declarations.is_empty()
@@ -2170,6 +2183,7 @@ fn compile_path_incremental_once(
                 artifact_hash,
                 contract_profile,
                 public_contracts,
+                incomplete_interface_law_premises,
                 source: Some(module_source_arc),
                 prebuilt_syntax_source: None,
                 container_bytes: authenticated_hit

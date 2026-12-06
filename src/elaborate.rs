@@ -5945,6 +5945,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             kind: ResolvedExprKind::Unit,
             span: module.span(),
         };
+        self.check_law_method_arguments(module)?;
         self.elaborate_result(&result, &mut context)?;
         self.close_index_restrictions(module, checked_schemes)?;
         let publication = self.prepare_evidence_publication()?;
@@ -8387,19 +8388,143 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         result
     }
 
+    fn check_law_method_arguments(&mut self, module: &ResolvedModule) -> Result<(), TypeError> {
+        fn scalar(ty: &Type) -> bool {
+            matches!(ty, Type::Unit | Type::Bool | Type::Int)
+        }
+
+        let mut marker = None;
+        for proof in &module.laws.proofs {
+            self.type_work
+                .charge(proof.arguments.len().saturating_add(1))
+                .map_err(|()| type_resource())?;
+            if !proof.arguments.iter().any(|actual| {
+                matches!(
+                    &actual.kind,
+                    ResolvedExprKind::Occurrence(occurrence)
+                        if matches!(occurrence.term, crate::resolved::ResolvedTermName::Method(_))
+                )
+            }) {
+                continue;
+            }
+            self.type_work
+                .charge(module.laws.declarations.len())
+                .map_err(|()| type_resource())?;
+            let Some(law) = module
+                .laws
+                .declarations
+                .iter()
+                .find(|law| law.binder == proof.law)
+                .map(Arc::as_ref)
+                .or_else(|| {
+                    module
+                        .laws
+                        .imported_declarations
+                        .get(&proof.law)
+                        .map(|law| law.source.as_ref())
+                })
+            else {
+                continue;
+            };
+            self.type_work
+                .charge(proof.types.len())
+                .map_err(|()| type_resource())?;
+            if law.types.len() != proof.types.len()
+                || law.parameters.len() != proof.arguments.len()
+                || law
+                    .types
+                    .iter()
+                    .any(|formal| !matches!(formal.kind, Kind::Type))
+                || !proof.types.iter().all(|ty| scalar(&ty.ty))
+            {
+                continue;
+            }
+            let mut types = HashMap::new();
+            types
+                .try_reserve(proof.types.len())
+                .map_err(|_| type_resource())?;
+            for (formal, actual) in law.types.iter().zip(&proof.types) {
+                types.insert(formal.id, self.clone_type(&actual.ty)?);
+            }
+            for ((_, annotation), actual) in law.parameters.iter().zip(&proof.arguments) {
+                let ResolvedExprKind::Occurrence(occurrence) = &actual.kind else {
+                    continue;
+                };
+                let crate::resolved::ResolvedTermName::Method(method) = occurrence.term else {
+                    continue;
+                };
+                let expected =
+                    IterativeTypeOwner::new(crate::types::substitute_type_variables_with(
+                        &annotation.ty,
+                        &types,
+                        |units| self.type_work.charge(units).map_err(|()| type_resource()),
+                        type_resource,
+                    )?);
+                let Some(view) = expected
+                    .function_view()
+                    .filter(|view| view.effects().is_none() && view.authority().is_none())
+                else {
+                    continue;
+                };
+                let mut admitted = true;
+                for ty in [view.domain(), view.value()] {
+                    if let Type::Tuple(fields) = ty {
+                        self.type_work
+                            .charge(fields.len())
+                            .map_err(|()| type_resource())?;
+                        admitted &= fields.iter().all(scalar);
+                    } else {
+                        admitted &= scalar(ty);
+                    }
+                }
+                if admitted {
+                    if marker.is_none() {
+                        marker = Some(self.evidence_marker()?.obligations);
+                    }
+                    self.synthesize_method_occurrence(
+                        method,
+                        occurrence,
+                        actual.span,
+                        None,
+                        Some(&expected),
+                    )?;
+                }
+            }
+        }
+        if let Some(marker) = marker {
+            self.close_evidence_obligations(marker)?;
+        }
+        Ok(())
+    }
+
     fn synthesize_method_occurrence(
         &mut self,
         method: MethodId,
         occurrence: &crate::resolved::ResolvedOccurrence,
         span: Span,
         cause: Option<SynthesisCause>,
-    ) -> Result<TypedNode, TypeError> {
+        proof_type: Option<&Type>,
+    ) -> Result<Option<TypedNode>, TypeError> {
         if self.purpose != ElaborationPurpose::ModuleCheck || occurrence.evidence.len() != 1 {
             return Err(invalid_state());
         }
         let mut selector = self.selection.take().ok_or_else(invalid_state)?;
         let result = (|| {
             let method_fact = selector.method(method).ok_or_else(invalid_state)?;
+            if proof_type.is_some() {
+                self.type_work
+                    .charge(method_fact.interface_parameters().len())
+                    .map_err(|()| type_resource())?;
+                if occurrence.effect_method.is_some()
+                    || !method_fact.type_parameters().is_empty()
+                    || method_fact
+                        .interface_parameters()
+                        .iter()
+                        .any(|(_, kind)| !matches!(kind, Kind::Type))
+                {
+                    return Ok(None);
+                }
+            }
             let interface = method_fact.interface();
             let (fact_parameters, scheme_parameters) = retain_method_occurrence_parameters(
                 method_fact.interface_parameters(),
@@ -8422,6 +8547,20 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             )?;
             let ty = IterativeTypeOwner::new(ty);
             let arguments = OwnedTypeBuffer(arguments);
+            if let Some(expected) = proof_type {
+                self.unify(&ty, expected).map_err(|error| match error {
+                    UnificationFailure::Resource => type_resource(),
+                    UnificationFailure::Kind { context, span } => {
+                        TypeError::Internal(ElaborationFailure::Kind { context, span })
+                    }
+                    UnificationFailure::Invariant => invalid_state(),
+                    _ => inference_failure(
+                        TypeReason::ContractFragment,
+                        span,
+                        "the method cannot supply the checked law operation type",
+                    ),
+                })?;
+            }
             let interface_parameter_count = method_fact.interface_parameters().len();
             let interface_type_count = method_fact
                 .interface_parameters()
@@ -8448,11 +8587,29 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     &mut self.type_work,
                 )?,
             );
-            self.retain_index_key(
-                application.arguments(),
-                span,
-                IndexRestrictionTarget::Interface(interface),
-            )?;
+            if proof_type.is_some() {
+                // A proof-only occurrence has no executable body owner.
+                // Its ordinary head is closed and index-free in this slice.
+                for argument in application.arguments() {
+                    let crate::types::KindedArgument::TypeArg(argument) = argument else {
+                        return Ok(None);
+                    };
+                    let argument = IterativeTypeOwner::new(self.zonk(argument)?);
+                    if !matches!(&*argument, Type::Unit | Type::Bool | Type::Int) {
+                        return Err(inference_failure(
+                            TypeReason::ContractFragment,
+                            span,
+                            "a direct law method argument requires a closed scalar application",
+                        ));
+                    }
+                }
+            } else {
+                self.retain_index_key(
+                    application.arguments(),
+                    span,
+                    IndexRestrictionTarget::Interface(interface),
+                )?;
+            }
             for method_argument in method_arguments {
                 let argument = crate::types::IterativeArgumentOwner::new(
                     crate::types::KindedArgument::TypeArg(self.clone_type(method_argument)?),
@@ -8551,6 +8708,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     &mut self.type_work,
                 )
                 .map_err(|failure| selection_failure(failure, Some(span)))?;
+            if proof_type.is_some() {
+                return Ok(None);
+            }
 
             let core_scheme = IterativeTypeOwner::new(Type::Forall(
                 scheme_parameters,
@@ -8613,7 +8773,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 quantified: _,
             } = fact.into_inner();
             discard_type_iteratively(fact_ty);
-            Ok(TypedNode {
+            Ok(Some(TypedNode {
                 diagnostic: None,
                 node,
                 ty: ty.into_inner(),
@@ -8621,7 +8781,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     .builder
                     .clone_node_effects_with_budget(node, &mut self.type_work)?,
                 provenance,
-            })
+            }))
         })();
         self.selection = Some(selector);
         result
@@ -16422,6 +16582,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         self.observe_synthesis_request(
                             expression.span,
                             &expected.ty,
+                            &kind,
                             context,
                             &declarations,
                         )?;
@@ -17439,12 +17600,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     if self.purpose == ElaborationPurpose::FinalSynthesis {
                         values.push(self.synthesize_lowered_method_occurrence(method, occurrence)?);
                     } else {
-                        values.push(self.synthesize_method_occurrence(
-                            method,
-                            occurrence,
-                            current.span,
-                            cause,
-                        )?);
+                        let node = self
+                            .synthesize_method_occurrence(
+                                method,
+                                occurrence,
+                                current.span,
+                                cause,
+                                None,
+                            )?
+                            .ok_or_else(invalid_state)?;
+                        values.push(node);
                     }
                 }
             },
@@ -17722,6 +17887,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         &mut self,
         span: Span,
         expected: &Type,
+        kind: &CheckKind,
         context: &TypeContext,
         declarations: &ElaboratedDeclarationBuffer,
     ) -> Result<(), TypeError> {
@@ -17735,6 +17901,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             let site = probe.sites.get_mut(&span).ok_or_else(invalid_state)?;
             let (expected, unresolved) = self.zonk_with_status(expected)?;
             let expected = IterativeTypeOwner::new(expected);
+            if unresolved || *expected != Type::Unit {
+                site.terminal_assumption_owner = None;
+            }
             let computation = probe.computations.last().ok_or_else(invalid_state)?;
             let open = crate::types::visit_type_structure_with_budget(
                 &expected,
@@ -17931,6 +18100,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     owner_range: site.owner_range,
                     active_premises: site.active_premises.clone(),
                     contract_goals: site.contract_goals.clone(),
+                    pending_call_precondition: site
+                        .call_goal
+                        .as_ref()
+                        .and_then(|goal| goal.reached(kind)),
+                    active_scoped_assumptions: None,
                 },
             });
             if site.waiting {
@@ -26376,6 +26550,7 @@ struct SynthesisProbe {
     sites: HashMap<Span, SynthesisProbeSite>,
     requested: Option<Span>,
     computations: Vec<SynthesisComputation>,
+    scoped_assumption_probe: Option<Box<crate::contract::ScopedAssumptionProbe>>,
 }
 
 #[derive(Debug)]
@@ -26395,6 +26570,8 @@ struct SynthesisProbeSite {
     owner_range: Option<[u32; 2]>,
     active_premises: Vec<String>,
     contract_goals: Vec<String>,
+    call_goal: Option<Box<hole_projection::DirectCallGoal>>,
+    terminal_assumption_owner: Option<BinderId>,
     proposition_bindings: HashSet<BinderId>,
     tail_cut: hole_projection::TailCut,
 }
@@ -26544,6 +26721,17 @@ fn check_module_with_synthesis<
                             .and_then(|ensures| proposition_text(ensures.span))
                             .into_iter()
                             .collect(),
+                        call_goal: owner
+                            .filter(|_| site.hole.review.is_some())
+                            .and_then(|owner| {
+                                hole_projection::imported_call_goal(resolved, owner, site.span)
+                            })
+                            .map(Box::new),
+                        terminal_assumption_owner: owner
+                            .filter(|_| holes.len() == 1 && site.hole.review.is_some())
+                            .and_then(|owner| {
+                                hole_projection::terminal_assumption_owner(owner, site.span)
+                            }),
                         proposition_bindings: owner.map_or_else(HashSet::new, |owner| {
                             hole_projection::proposition_bindings(owner, site.span)
                         }),
@@ -26557,6 +26745,7 @@ fn check_module_with_synthesis<
             .collect(),
         requested: None,
         computations: Vec::new(),
+        scoped_assumption_probe: None,
     }));
     let mut candidate_results = holes
         .iter()
@@ -26676,6 +26865,13 @@ fn check_module_with_synthesis<
                 }
             }));
             if order.is_empty() {
+                if let Some(site) = capture.sites.get_mut(&span)
+                    && let Some(owner) = site.terminal_assumption_owner
+                    && let Some(request) = &mut site.request
+                {
+                    request.obligations.active_scoped_assumptions =
+                        inspect_scoped_assumptions::<F>(resolved, owner, span);
+                }
                 record_failed_holes(&file, &holes, candidate_results, false, None, Some(capture));
                 return Err(inference_failure(
                     TypeReason::SynthesisUnresolved,
@@ -26895,6 +27091,50 @@ fn check_module_with_synthesis<
         ));
     }
     Err(failure.unwrap_or_else(invalid_state))
+}
+
+// Inspect the Unit placeholder that is still installed. This attempt neither
+// offers nor selects an expression and keeps the original request intact.
+#[inline(never)]
+fn inspect_scoped_assumptions<
+    F: CoreLoweringFamily + RetainCheckedFragment + CheckedFragmentSource,
+>(
+    module: &mut ResolvedModule,
+    owner: BinderId,
+    span: Span,
+) -> Option<Vec<crate::driver::synthesis::HoleScopedAssumption>> {
+    if !hole_projection::scoped_assumption_recheck_is_read_only(module, owner) {
+        return None;
+    }
+    let mut probe = Some(Box::new(SynthesisProbe {
+        sites: HashMap::new(),
+        requested: None,
+        computations: Vec::new(),
+        scoped_assumption_probe: Some(Box::new(crate::contract::ScopedAssumptionProbe {
+            owner,
+            span,
+            active: None,
+        })),
+    }));
+    const TYPE_WORK: usize = 65_536;
+    const CHECK_WORK: usize = 16_384;
+    check_module_attempt::<F, _>(
+        module,
+        &mut TypeWorkBudget::with_limit(TYPE_WORK),
+        &mut UsefulnessBudget::with_limit(CHECK_WORK),
+        &mut InterfaceConstraintBudget::with_limit(CHECK_WORK),
+        Some(TypeWorkBudget::with_limit(TYPE_WORK)),
+        Some(TypeWorkBudget::with_limit(TYPE_WORK)),
+        None,
+        None,
+        None,
+        Some(&mut probe),
+        false,
+        |_| Ok(()),
+    )
+    .ok()?;
+    let active = probe?.scoped_assumption_probe?.active?;
+    hole_projection::render_scoped_assumptions(module, active)
 }
 
 fn synthesis_error_at(error: &TypeError, span: Span) -> bool {
@@ -27357,8 +27597,12 @@ fn check_module_attempt<
             &schemes,
             &publication,
             &mut elaborator.type_work,
-            &checked_implementations,
+            &implementation_facts,
             &elaborator.block_assumption_contexts,
+            elaborator
+                .hole_probe
+                .as_deref_mut()
+                .and_then(|probe| probe.scoped_assumption_probe.as_deref_mut()),
         )
         .map_err(crate::contract::Error::into_type)?;
         let mut exports = ExportSummary::freeze(
@@ -27372,8 +27616,15 @@ fn check_module_attempt<
         )
         .map_err(resolved_build_error)?;
         exports.retain_contracts(&contracts, &resolved.imported_facts().contracts);
-        exports.retain_interface_laws(&resolved.laws.requirements, law_methods);
-        exports.named_laws = named_laws;
+        exports.retain_interface_laws(
+            &contract_proofs.interface_laws,
+            law_methods,
+            contract_proofs
+                .interface_law_witnesses
+                .iter()
+                .chain(&resolved.laws.imported_interface_law_witnesses),
+        );
+        exports.named_laws = named_laws.map(Arc::from);
         exports
             .retain_local_lowering(local_lowering, &mut elaborator.type_work)
             .map_err(resolved_build_error)?;
@@ -27603,6 +27854,8 @@ fn replay_module_index_uses<F: CoreLoweringFamily>(
                     owner_range: None,
                     active_premises: Vec::new(),
                     contract_goals: Vec::new(),
+                    call_goal: None,
+                    terminal_assumption_owner: None,
                     proposition_bindings: HashSet::new(),
                     tail_cut: hole_projection::TailCut::default(),
                 },
@@ -27612,6 +27865,7 @@ fn replay_module_index_uses<F: CoreLoweringFamily>(
             sites,
             requested: None,
             computations: Vec::new(),
+            scoped_assumption_probe: None,
         }));
     }
     let mut constraints = InterfaceConstraintBudget::default();

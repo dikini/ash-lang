@@ -1,7 +1,7 @@
 //! Translate checked first-order terms to an ordinary executable test entry.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -33,6 +33,7 @@ pub(crate) struct LawObservation {
     pub(super) proposition: CheckedFormula,
     pub(super) values: Vec<(BinderId, Sort, Term)>,
     pub(super) operations: HashMap<BinderId, (Sort, Sort)>,
+    pub(super) concrete_nested_operations: HashSet<BinderId>,
 }
 
 impl LawObservation {
@@ -120,6 +121,7 @@ type Scope = HashMap<BinderId, Variable>;
 struct Emitter<'a> {
     names: &'a dyn OracleNames,
     operations: HashMap<BinderId, Variable>,
+    concrete_nested_operations: Option<&'a HashSet<BinderId>>,
     sorts: HashMap<Arc<Type>, Sort>,
     equalities: Vec<EqualityHelper>,
     remaining: usize,
@@ -136,31 +138,35 @@ fn unsupported(detail: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, detail)
 }
 
-fn collect_sorts(sort: &Sort, sorts: &mut HashMap<Arc<Type>, Sort>) {
-    match sort {
-        Sort::Unit | Sort::Bool | Sort::Int | Sort::Parameter(_) | Sort::Reference(_) => {}
-        Sort::Tuple(items) => {
-            for item in items {
-                collect_sorts(item, sorts);
+impl Emitter<'_> {
+    fn collect_sorts(&mut self, sort: &Sort) -> io::Result<()> {
+        self.charge(1)?;
+        match sort {
+            Sort::Unit | Sort::Bool | Sort::Int | Sort::Parameter(_) | Sort::Reference(_) => {}
+            Sort::Tuple(items) => {
+                for item in items {
+                    self.collect_sorts(item)?;
+                }
             }
-        }
-        Sort::Data(owner, constructors) => {
-            if sorts
-                .insert(Arc::clone(&owner.application), sort.clone())
-                .is_some()
-            {
-                return;
-            }
-            for (_, payload) in constructors {
-                if let Some(payload) = payload {
-                    collect_sorts(payload, sorts);
+            Sort::Data(owner, constructors) => {
+                sort.charge_copy(|work| self.charge(work))?;
+                if self
+                    .sorts
+                    .insert(Arc::clone(&owner.application), sort.clone())
+                    .is_some()
+                {
+                    return Ok(());
+                }
+                for (_, payload) in constructors {
+                    if let Some(payload) = payload {
+                        self.collect_sorts(payload)?;
+                    }
                 }
             }
         }
+        Ok(())
     }
-}
 
-impl Emitter<'_> {
     fn charge(&mut self, bytes: usize) -> io::Result<()> {
         self.remaining = self
             .remaining
@@ -269,6 +275,23 @@ impl Emitter<'_> {
                     .unzip();
                 (format!("({})", terms.join(", ")), Sort::Tuple(sorts))
             }
+            Term::Block(bindings, result) => {
+                self.charge(scope.len().saturating_add(bindings.len()))?;
+                for variable in scope.values() {
+                    self.charge(variable.name.len())?;
+                    variable.sort.charge_copy(|work| self.charge(work))?;
+                }
+                let mut scope = scope.clone();
+                let mut lines = Vec::new();
+                for (pattern, sort, initializer) in bindings {
+                    self.collect_sorts(sort)?;
+                    let (initializer, _) = self.term(initializer, &scope, depth)?;
+                    let pattern = self.pattern(pattern, sort, &mut scope, depth)?;
+                    lines.push(format!("let {pattern} = {initializer}"));
+                }
+                let (result, sort) = self.term(result, &scope, depth)?;
+                (format!("{{\n{}\n{result}\n}}", lines.join("\n")), sort)
+            }
             Term::Constructor(id, payload) => {
                 let name = self
                     .names
@@ -313,19 +336,34 @@ impl Emitter<'_> {
             Term::Split(binder, argument) => {
                 let sort = super::logic::split_result_sort(*binder)
                     .ok_or_else(|| unsupported("split needs its canonical identity"))?;
-                collect_sorts(&sort, &mut self.sorts);
+                self.collect_sorts(&sort)?;
                 let (argument, _) = self.term(argument, scope, depth)?;
                 (format!("SpecInt.split_base256({argument})"), sort)
             }
             Term::Defined(definition, argument) => {
                 let (argument, sort) = self.term(argument, scope, depth)?;
-                let mut local = Scope::new();
-                let pattern = self.pattern(&definition.parameter, &sort, &mut local, depth)?;
-                let (result, sort) = self.term(&definition.result, &local, depth)?;
-                (
-                    format!("match {argument} {{\n{pattern} => {result}\n}}"),
-                    sort,
-                )
+                if self
+                    .concrete_nested_operations
+                    .is_some_and(|operations| operations.contains(&definition.binder))
+                {
+                    let operation = self.operations.get(&definition.binder).ok_or_else(|| {
+                        unsupported(
+                            "a concrete nested law operation requires an exact executable route",
+                        )
+                    })?;
+                    (
+                        format!("{}({argument})", operation.name),
+                        operation.sort.clone(),
+                    )
+                } else {
+                    let mut local = Scope::new();
+                    let pattern = self.pattern(&definition.parameter, &sort, &mut local, depth)?;
+                    let (result, sort) = self.term(&definition.result, &local, depth)?;
+                    (
+                        format!("match {argument} {{\n{pattern} => {result}\n}}"),
+                        sort,
+                    )
+                }
             }
             Term::AbstractOperation(operation, argument) => {
                 let operation = self
@@ -594,6 +632,7 @@ impl Emitter<'_> {
     ) -> io::Result<String> {
         let depth = self.entered(depth)?;
         let source = match &formula.kind {
+            Formula::Law(reference) => match **reference {},
             Formula::Boolean(term) => self.term(term, scope, depth)?.0,
             Formula::Compare(relation, left, right) => {
                 let (left, sort) = self.term(left, scope, depth)?;
@@ -704,13 +743,14 @@ pub(crate) fn emit_contract_oracle<'a>(
     let mut emitter = Emitter {
         names,
         operations: HashMap::new(),
+        concrete_nested_operations: None,
         sorts: HashMap::new(),
         equalities: Vec::new(),
         remaining: OUTPUT_LIMIT,
         binder: 0,
     };
-    collect_sorts(&contract.argument_sort, &mut emitter.sorts);
-    collect_sorts(&contract.result_sort, &mut emitter.sorts);
+    emitter.collect_sorts(&contract.argument_sort)?;
+    emitter.collect_sorts(&contract.result_sort)?;
     let result_type = emitter.type_source(&contract.result_sort, 0)?;
     let (pre_binders, requires) = leading_binders(contract.clauses.requires.as_ref())?;
     let (post_binders, ensures) = leading_binders(contract.clauses.ensures.as_ref())?;
@@ -743,7 +783,7 @@ pub(crate) fn emit_contract_oracle<'a>(
             format!("({})", argument_names.join(", ")),
         )
     };
-    collect_sorts(&case_sort, &mut emitter.sorts);
+    emitter.collect_sorts(&case_sort)?;
     let argument_type = emitter.type_source(&case_sort, 0)?;
     let precondition =
         requires.map_or_else(|| Ok("true".into()), |p| emitter.formula(p, &variables, 0))?;
@@ -808,6 +848,7 @@ pub(crate) fn emit_law_oracle(
     let mut emitter = Emitter {
         names,
         operations: HashMap::new(),
+        concrete_nested_operations: Some(&law.concrete_nested_operations),
         sorts: HashMap::new(),
         equalities: Vec::new(),
         remaining: OUTPUT_LIMIT,
@@ -818,11 +859,15 @@ pub(crate) fn emit_law_oracle(
     let mut operations: Vec<_> = law.operations.iter().collect();
     operations.sort_by_key(|(id, _)| **id);
     for (index, (&operation, (argument, result))) in operations.into_iter().enumerate() {
-        collect_sorts(argument, &mut emitter.sorts);
-        collect_sorts(result, &mut emitter.sorts);
-        let subject = names
-            .operation(operation)
-            .ok_or_else(|| unsupported("selected operation is unavailable in the test entry"))?;
+        emitter.collect_sorts(argument)?;
+        emitter.collect_sorts(result)?;
+        let subject = names.operation(operation).ok_or_else(|| {
+            if law.concrete_nested_operations.contains(&operation) {
+                unsupported("a concrete nested law operation requires an exact executable route")
+            } else {
+                unsupported("selected operation is unavailable in the test entry")
+            }
+        })?;
         let name = format!("specOperation{index}");
         let observed = format!("specCall{index}");
         let argument_type = emitter.type_source(argument, 0)?;
@@ -846,7 +891,7 @@ pub(crate) fn emit_law_oracle(
     let (binders, body) = leading_binders(Some(&law.proposition))?;
     let mut scope = Scope::new();
     for (id, sort, value) in &law.values {
-        collect_sorts(sort, &mut emitter.sorts);
+        emitter.collect_sorts(sort)?;
         let (source, _) = emitter.term(value, &Scope::new(), 0)?;
         scope.insert(
             *id,
@@ -860,7 +905,7 @@ pub(crate) fn emit_law_oracle(
     let mut sorts = Vec::new();
     for (id, sort) in binders {
         let name = emitter.fresh();
-        collect_sorts(&sort, &mut emitter.sorts);
+        emitter.collect_sorts(&sort)?;
         scope.insert(
             id,
             Variable {

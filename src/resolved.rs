@@ -5704,8 +5704,9 @@ pub(crate) fn canonical_constructor_scheme(
 pub struct ExportSummary {
     module: ModuleId,
     pub(crate) contracts: crate::contract::Contracts,
-    pub(crate) named_laws: Option<Box<crate::contract::NamedLaws>>,
-    pub(crate) interface_laws: Vec<Arc<crate::contract::ResolvedInterfaceLaw>>,
+    pub(crate) named_laws: Option<Arc<crate::contract::NamedLaws>>,
+    pub(crate) interface_laws: Vec<crate::contract::CheckedInterfaceLaw>,
+    pub(crate) interface_law_witnesses: Vec<Arc<crate::contract::InterfaceLawWitness>>,
     pub(crate) law_methods: crate::contract::MethodDefinitions,
     terms: HashMap<String, ExportedGlobal>,
     term_order: Vec<String>,
@@ -8209,15 +8210,16 @@ fn authenticate_summary_determination_seed(
 }
 
 impl ExportSummary {
-    pub(crate) fn retain_interface_laws(
+    pub(crate) fn retain_interface_laws<'a>(
         &mut self,
-        requirements: &[Arc<crate::contract::ResolvedInterfaceLaw>],
+        schemas: &[crate::contract::CheckedInterfaceLaw],
         methods: crate::contract::MethodDefinitions,
+        witnesses: impl Iterator<Item = &'a Arc<crate::contract::InterfaceLawWitness>>,
     ) {
         self.interface_laws.extend(
-            requirements
+            schemas
                 .iter()
-                .filter(|requirement| self.interface_positions.contains_key(&requirement.owner))
+                .filter(|schema| self.interface_positions.contains_key(&schema.source.owner))
                 .cloned(),
         );
         self.law_methods
@@ -8225,6 +8227,14 @@ impl ExportSummary {
                 self.implementation_positions
                     .contains_key(&id.implementation())
             }));
+        self.interface_law_witnesses.extend(
+            witnesses
+                .filter(|witness| {
+                    self.implementation_positions
+                        .contains_key(&witness.implementation)
+                })
+                .cloned(),
+        );
     }
 
     pub(crate) fn retain_contracts(
@@ -9970,6 +9980,7 @@ impl ExportSummary {
             contracts: Default::default(),
             named_laws: None,
             interface_laws: Vec::new(),
+            interface_law_witnesses: Vec::new(),
             law_methods: Default::default(),
             terms: HashMap::new(),
             term_order: Vec::new(),
@@ -11990,6 +12001,7 @@ impl ExportSummary {
             contracts: Default::default(),
             named_laws: None,
             interface_laws: Vec::new(),
+            interface_law_witnesses: Vec::new(),
             law_methods: Default::default(),
             terms: std::mem::take(&mut self.terms),
             term_order: std::mem::take(&mut self.term_order),
@@ -12487,6 +12499,7 @@ impl ExportSummary {
             contracts: Default::default(),
             named_laws: None,
             interface_laws: Vec::new(),
+            interface_law_witnesses: Vec::new(),
             law_methods: Default::default(),
             terms: HashMap::new(),
             term_order: Vec::new(),
@@ -13242,6 +13255,7 @@ impl ExportSummary {
             contracts: Default::default(),
             named_laws: None,
             interface_laws: Vec::new(),
+            interface_law_witnesses: Vec::new(),
             law_methods: Default::default(),
             terms: terms
                 .into_iter()
@@ -32243,6 +32257,7 @@ mod tests {
             contracts: Default::default(),
             named_laws: None,
             interface_laws: Vec::new(),
+            interface_law_witnesses: Vec::new(),
             law_methods: Default::default(),
             terms: HashMap::new(),
             term_order: Vec::new(),

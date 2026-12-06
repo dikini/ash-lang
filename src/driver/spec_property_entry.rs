@@ -608,6 +608,43 @@ fn prepare_oracle<'a>(
     })
 }
 
+fn prepare_law_oracle(
+    prepared: &PreparedTest,
+    instance: &str,
+    subject: Option<&str>,
+) -> io::Result<(PreparedOracle<'static>, CompiledProgram)> {
+    let (specialization, law) = prepared.check_law_instance(instance)?;
+    let original = prepared.original_entry_path()?;
+    let parent = original
+        .parent()
+        .ok_or_else(|| invalid("entry has no source directory"))?;
+    let routes = Routes::new(
+        prepared,
+        &specialization.test_contracts,
+        parent.to_path_buf(),
+    );
+    let original = CanonicalModuleId::CanonicalPath(original);
+    routes.import(
+        &source_route(&original, &routes.from).ok_or_else(|| {
+            invalid("entry filename cannot be imported by the property companion")
+        })?,
+    );
+    if let Some(subject) = subject {
+        let (_, binder, _) = routes.named_term(subject)?;
+        if !law.uses_operation(binder) {
+            return Err(invalid(
+                "law subject differs from the operations in its instance",
+            ));
+        }
+    }
+    let oracle = emit_law_oracle(&law, &routes)?;
+    let oracle = PreparedOracle {
+        prefix: routes.prefix(),
+        oracle,
+    };
+    Ok((oracle, specialization))
+}
+
 /// Runs an explicitly requested property of the prepared revision.
 ///
 /// # Errors
@@ -619,38 +656,14 @@ pub fn run_property(
     cancelled: &AtomicBool,
 ) -> io::Result<PropertyReport> {
     if let PropertySelection::Law { instance } = &request.property {
-        let (specialization, law) = prepared.check_law_instance(instance)?;
-        let original = prepared.original_entry_path()?;
-        let parent = original
-            .parent()
-            .ok_or_else(|| invalid("entry has no source directory"))?;
-        let routes = Routes::new(
-            prepared,
-            &specialization.test_contracts,
-            parent.to_path_buf(),
-        );
-        let original = CanonicalModuleId::CanonicalPath(original);
-        routes.import(&source_route(&original, &routes.from).ok_or_else(|| {
-            invalid("entry filename cannot be imported by the property companion")
-        })?);
-        if let Some(subject) = &request.subject {
-            let (_, binder, _) = routes.named_term(subject)?;
-            if !law.uses_operation(binder) {
-                return Err(invalid(
-                    "law subject differs from the operations in its instance",
-                ));
-            }
-        }
-        let oracle = emit_law_oracle(&law, &routes)?;
+        let (oracle, specialization) =
+            prepare_law_oracle(prepared, instance, request.subject.as_deref())?;
         return run_oracle(
             prepared,
             request,
             result_dir,
             cancelled,
-            PreparedOracle {
-                prefix: routes.prefix(),
-                oracle,
-            },
+            oracle,
             &specialization.test_contracts,
         );
     }
@@ -718,26 +731,30 @@ mod tests {
     use std::{
         collections::BTreeMap,
         fs,
-        path::PathBuf,
+        path::{Path, PathBuf},
         process::Command,
         sync::atomic::{AtomicBool, AtomicU64, Ordering},
     };
 
     use sha2::{Digest, Sha256};
 
-    use super::{CaseEntry, check_input, prepare_oracle, run_property};
+    use super::{
+        CaseEntry, Modules, PreparedOracle, Routes, check_input, output, prepare_law_oracle,
+        prepare_oracle, run_property,
+    };
     use crate::{
         build::{BuildBackend, BuildConfiguration, build_compiled_path},
-        contract::test_oracle::integer_source,
+        contract::test_oracle::{emit_law_oracle, integer_source},
         driver::{
-            execute,
-            services::{CompilerServices, Fill, SkeletonRequest, Status},
+            evaluate_compiled_core, execute_with_consumer,
+            services::{CompilerServices, Fill, PreparedTest, SkeletonRequest, Status},
             spec_property::{
-                CaseObservation, CaseValue, Counterexample, PropertyRequest,
-                replay_generated_attempts,
+                CaseObservation, CaseValue, Counterexample, PropertyRequest, PropertySelection,
+                PropertyStatus, replay_generated_attempts,
             },
             synthesis::AssumptionPolicy,
         },
+        eval::TestDatum,
     };
 
     const PROVIDER: &str = r#"import @builtin.integer as I
@@ -799,28 +816,119 @@ faulty input = I.Parts((0, 0))
         correct: PropertyRequest,
         faulty: PropertyRequest,
         counterexample: Counterexample,
+        selected_law: ClientLawCase,
     }
 
-    impl ClientCases {
-        fn check_sources(&self) {
-            for name in ["entry.ash", "provider.ash", "trust.ash"] {
-                let source = fs::read_to_string(self.workspace.join(name)).unwrap();
-                let digest = format!("{:x}", Sha256::digest(source.as_bytes()));
-                assert_eq!(digest, self.source_digests[name], "source changed: {name}");
-            }
+    #[derive(serde::Deserialize)]
+    struct ClientLawCase {
+        workspace: PathBuf,
+        assumption_policy: AssumptionPolicy,
+        source_digests: BTreeMap<String, String>,
+        request: PropertyRequest,
+    }
+
+    fn check_sources(
+        workspace: &std::path::Path,
+        digests: &BTreeMap<String, String>,
+        expected_names: &[&str],
+    ) {
+        assert!(
+            digests
+                .keys()
+                .map(String::as_str)
+                .eq(expected_names.iter().copied())
+        );
+        for (name, expected) in digests {
+            let source = fs::read_to_string(workspace.join(name)).unwrap();
+            let digest = format!("{:x}", Sha256::digest(source.as_bytes()));
+            assert_eq!(&digest, expected, "source changed: {name}");
         }
+    }
+
+    #[test]
+    fn public_concrete_nested_law_observes_the_defining_operation() {
+        let fixture = Fixture::new();
+        fs::write(
+            fixture.0.join("provider.ash"),
+            r#"no prelude
+pub chosen : Int -> Int
+chosen value = value
+law Identity(operation : Int -> Int) = forall (value : Int). operation(value) = value
+pub law Bound() = law Identity(chosen)
+"#,
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("entry.ash"),
+            r#"no prelude
+import provider as P
+pub chosen : Int -> Int
+chosen value = 0
+main : Unit -> Unit
+main () = ()
+"#,
+        )
+        .unwrap();
+
+        let mut service =
+            CompilerServices::new(fixture.0.clone(), Vec::new(), Some(fixture.0.join("cache")))
+                .unwrap();
+        let cancel = AtomicBool::new(false);
+        let opened = service.check_skeleton(SkeletonRequest::new("entry.ash".into()), &cancel);
+        assert_eq!(opened.status, Status::Checked, "{:#?}", opened.diagnostics);
+        let (report, prepared) =
+            service.prepare_spec_test(&opened.revision.unwrap(), None, &cancel);
+        let prepared = prepared.unwrap_or_else(|| panic!("{:#?}", report.diagnostics));
+        let (specialized, observation) = prepared.check_law_instance("P.Bound()").unwrap();
+        let routes = Routes::new(&prepared, &specialized.test_contracts, fixture.0.clone());
+        let (_, actual, _) = routes.named_term("provider.chosen").unwrap();
+        let (_, decoy, _) = routes.named_term("entry.chosen").unwrap();
+        assert!(observation.uses_operation(actual));
+        assert!(!observation.uses_operation(decoy));
+        let oracle = emit_law_oracle(&observation, &routes).unwrap();
+        let generated = oracle.interpreter_entry(&routes.prefix()).unwrap();
+        assert_eq!(generated.subject_bindings().len(), 1);
+        assert!(generated.source().contains("specOperation0("));
+
+        let mut request: PropertyRequest = serde_json::from_value(serde_json::json!({
+            "property": {"kind": "law", "instance": "P.Bound()"},
+            "subject": "provider.chosen",
+            "generator": {"kind": "integer_range", "minimum": "1", "maximum": "10"},
+            "shrinker": "none",
+            "cases": 1,
+            "seed": "912a000000000001"
+        }))
+        .unwrap();
+        let directory = fixture.0.join("results");
+        let result = run_property(&prepared, &request, &directory, &cancel).unwrap();
+        assert_eq!(result.status, PropertyStatus::Passed, "{result:#?}");
+        assert_eq!(result.admitted, 1);
+
+        request.subject = Some("entry.chosen".into());
+        let failure = run_property(&prepared, &request, &directory, &cancel).unwrap_err();
+        assert!(failure.to_string().contains("law subject differs"));
     }
 
     #[test]
     #[ignore = "requires the qualified LLVM toolchain"]
     fn split_property_uses_the_same_concrete_cases_in_core_and_standalone_elf() {
         let fixture = Fixture::new();
-        let client_cases: Option<ClientCases> = std::env::var_os("ASH_STAGE0_PROPERTY_MANIFEST")
+        let manifest = std::env::var_os("ASH_STAGE0_PROPERTY_MANIFEST").map(PathBuf::from);
+        let client_cases: Option<ClientCases> = manifest
+            .as_ref()
             .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap());
+        let receipts = manifest
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|directory| directory.join("property-cases"));
         let cache_dir = fixture.0.join("cache");
         let mut open = SkeletonRequest::new("entry.ash".into());
         let workspace = if let Some(client) = &client_cases {
-            client.check_sources();
+            check_sources(
+                &client.workspace,
+                &client.source_digests,
+                &["entry.ash", "provider.ash", "trust.ash"],
+            );
             open.assumption_policy = client.assumption_policy;
             open.selections.push(client.fill.clone());
             &client.workspace
@@ -858,6 +966,10 @@ faulty input = I.Parts((0, 0))
                 counterexample.original_result,
                 client.counterexample.original_result
             );
+            assert_eq!(
+                counterexample.smallest_result,
+                client.counterexample.smallest_result
+            );
         }
         let generated = replay_generated_attempts(&correct).unwrap();
         let successful = correct
@@ -869,68 +981,205 @@ faulty input = I.Parts((0, 0))
             .into_iter()
             .map(|input| (&faulty, input, false));
         for (request, input, holds) in successful.chain(failed) {
-            let CaseValue::Int { value } = input else {
-                panic!("split input must retain its mathematical Int")
-            };
             let oracle = prepare_oracle(&prepared, request).unwrap();
-            let generated = oracle.oracle.interpreter_entry(&oracle.prefix).unwrap();
-            let bindings = generated.subject_bindings().to_owned();
-            let generated_source = generated.source().to_owned();
-            let case_entry = CaseEntry::new(
-                prepared.compile_property_companion(generated).unwrap(),
-                &generated_source,
-                &bindings,
-            )
-            .unwrap();
-            let typed = check_input(
+            compare_concrete_case(
+                &prepared,
                 &prepared.program.test_contracts,
-                &case_entry.program.test_contracts,
-                input,
-                oracle.oracle.case_sort(),
-            )
-            .unwrap();
-            let CaseObservation::Checked { holds: actual, .. } = case_entry
-                .observe(&typed, request.work_limit, &cancelled)
-                .unwrap_or_else(|failure| panic!("{}", failure.into_diagnostic()))
-            else {
-                panic!("split input was discarded")
-            };
-            assert_eq!(actual, holds);
-
-            let generated = oracle
-                .oracle
-                .concrete_entry(&oracle.prefix, &integer_source(value))
-                .unwrap();
-            let program = prepared.compile_property_companion(generated).unwrap();
-            let core = execute(&program).unwrap();
-            assert!(
-                core.value_display()
-                    .starts_with(&format!("SpecObserved({holds}, "))
-            );
-            let output = fixture.0.join("program");
-            let mut config = BuildConfiguration::new(output.clone());
-            config.backend = BuildBackend::Standalone;
-            config.cache_dir = Some(cache_dir.clone());
-            build_compiled_path(Ok(program), config).unwrap();
-            let native = Command::new(output).output().unwrap();
-            assert!(
-                native.status.success(),
-                "{}",
-                String::from_utf8_lossy(&native.stderr)
-            );
-            assert_eq!(
-                String::from_utf8(native.stdout).unwrap(),
-                format!("{} : {}\n", core.value_display(), core.type_display()),
-                "split case {value}",
-            );
-            println!(
-                "{value}: {} : {}",
-                core.value_display(),
-                core.type_display()
+                &oracle,
+                ParityCase {
+                    input,
+                    holds,
+                    work_limit: request.work_limit,
+                },
+                &fixture,
+                receipts.as_deref(),
             );
         }
         if let Some(client) = &client_cases {
-            client.check_sources();
+            check_sources(
+                &client.workspace,
+                &client.source_digests,
+                &["entry.ash", "provider.ash", "trust.ash"],
+            );
+            compare_selected_law(&fixture, &client.selected_law, receipts.as_deref());
         }
+    }
+
+    struct ParityCase<'a> {
+        input: &'a CaseValue,
+        holds: bool,
+        work_limit: usize,
+    }
+
+    fn compare_concrete_case(
+        prepared: &PreparedTest,
+        original: &Modules,
+        oracle: &PreparedOracle<'_>,
+        case: ParityCase<'_>,
+        fixture: &Fixture,
+        receipts: Option<&Path>,
+    ) {
+        let ParityCase {
+            input,
+            holds,
+            work_limit,
+        } = case;
+        let cancelled = AtomicBool::new(false);
+        let generated = oracle.oracle.interpreter_entry(&oracle.prefix).unwrap();
+        let bindings = generated.subject_bindings().to_owned();
+        let generated_source = generated.source().to_owned();
+        let case_entry = CaseEntry::new(
+            prepared.compile_property_companion(generated).unwrap(),
+            &generated_source,
+            &bindings,
+        )
+        .unwrap();
+        let typed = check_input(
+            original,
+            &case_entry.program.test_contracts,
+            input,
+            oracle.oracle.case_sort(),
+        )
+        .unwrap();
+        let CaseObservation::Checked {
+            holds: actual,
+            result,
+        } = case_entry
+            .observe(&typed, work_limit, &cancelled)
+            .unwrap_or_else(|failure| panic!("{}", failure.into_diagnostic()))
+        else {
+            panic!("recorded property input was discarded")
+        };
+        assert_eq!(actual, holds);
+
+        let generated = oracle
+            .oracle
+            .concrete_entry(&oracle.prefix, &numeric_case_source(input))
+            .unwrap();
+        let program = prepared.compile_property_companion(generated).unwrap();
+        let core = execute_with_consumer(&program, |compiled| {
+            let evaluation = evaluate_compiled_core(compiled)?;
+            let TestDatum::Constructor(_, Some(payload)) =
+                evaluation.observed_test_datum(work_limit)?
+            else {
+                panic!("concrete Core did not return a property observation");
+            };
+            let TestDatum::Tuple(fields) = *payload else {
+                panic!("concrete Core returned an invalid observation payload");
+            };
+            let Ok([TestDatum::Bool(core_holds), subject]) = <[TestDatum; 2]>::try_from(fields)
+            else {
+                panic!("concrete Core returned an invalid observation tuple");
+            };
+            assert_eq!(core_holds, holds);
+            let concrete = output(subject, &program.test_contracts)
+                .unwrap_or_else(|failure| panic!("{}", failure.into_diagnostic()));
+            assert_eq!(concrete, result);
+            Ok(evaluation)
+        })
+        .unwrap();
+        let output = fixture.0.join("program");
+        let mut config = BuildConfiguration::new(output.clone());
+        config.backend = BuildBackend::Standalone;
+        config.cache_dir = Some(fixture.0.join("cache"));
+        let built = build_compiled_path(Ok(program), config).unwrap();
+        let native = Command::new(output).output().unwrap();
+        assert!(
+            native.status.success(),
+            "{}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+        assert!(
+            native.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+        let standalone = String::from_utf8(native.stdout).unwrap();
+        let core_observation = format!("{} : {}\n", core.value_display(), core.type_display());
+        assert_eq!(standalone, core_observation, "property case {input:?}");
+        if let Some(receipts) = receipts {
+            let project = built.generated_source().parent().unwrap();
+            let directory = receipts.join(project.file_name().unwrap());
+            fs::create_dir_all(&directory).unwrap();
+            fs::copy(
+                project.join("native-link.map"),
+                directory.join("native-link.map"),
+            )
+            .unwrap();
+            fs::copy(built.build_log(), directory.join("native-build.log")).unwrap();
+            fs::write(
+                directory.join("case.json"),
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "input": input, "holds": holds, "typed_result": result,
+                    "core": core_observation, "standalone": standalone,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        println!(
+            "{input:?}: {} : {}",
+            core.value_display(),
+            core.type_display()
+        );
+    }
+
+    fn numeric_case_source(input: &CaseValue) -> String {
+        match input {
+            CaseValue::Int { value } => integer_source(value),
+            CaseValue::Tuple { fields } => {
+                let values = fields.iter().map(numeric_case_source).collect::<Vec<_>>();
+                format!("({})", values.join(", "))
+            }
+            _ => panic!("the qualification fixture supplies a numeric case"),
+        }
+    }
+
+    fn compare_selected_law(fixture: &Fixture, client: &ClientLawCase, receipts: Option<&Path>) {
+        check_sources(
+            &client.workspace,
+            &client.source_digests,
+            &["law_good.ash", "law_good_entry.ash"],
+        );
+        let mut service = CompilerServices::new(
+            client.workspace.clone(),
+            Vec::new(),
+            Some(fixture.0.join("cache")),
+        )
+        .unwrap();
+        let cancelled = AtomicBool::new(false);
+        let mut open = SkeletonRequest::new("law_good_entry.ash".into());
+        open.assumption_policy = client.assumption_policy;
+        let opened = service.check_skeleton(open, &cancelled);
+        assert_eq!(opened.status, Status::Checked, "{:#?}", opened.diagnostics);
+        let (_, prepared) = service.prepare_spec_test(&opened.revision.unwrap(), None, &cancelled);
+        let prepared = prepared.unwrap();
+        let PropertySelection::Law { instance } = &client.request.property else {
+            panic!("client receipt did not select a law")
+        };
+        let (oracle, specialization) =
+            prepare_law_oracle(&prepared, instance, client.request.subject.as_deref()).unwrap();
+        assert!(client.request.concrete.is_none());
+        let generated = replay_generated_attempts(&client.request).unwrap();
+        assert!(!generated.is_empty());
+        for input in client.request.boundary.iter().chain(&generated) {
+            compare_concrete_case(
+                &prepared,
+                &specialization.test_contracts,
+                &oracle,
+                ParityCase {
+                    input,
+                    holds: true,
+                    work_limit: client.request.work_limit,
+                },
+                fixture,
+                receipts,
+            );
+        }
+        check_sources(
+            &client.workspace,
+            &client.source_digests,
+            &["law_good.ash", "law_good_entry.ash"],
+        );
     }
 }

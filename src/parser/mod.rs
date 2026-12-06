@@ -140,8 +140,10 @@ pub enum NodeKind {
     WhereClause,
     /// One interface reference applied to its single type argument.
     InterfaceApplication,
-    /// One implementation declaration with flat method equations.
+    /// One implementation declaration with method equations and law assumptions.
     ImplementationDeclaration,
+    /// A written assumption of one required implementation-law instance.
+    ImplementationLawAssumption,
     /// A sequential exact evidence declaration.
     LexicalEvidenceDeclaration,
     /// An equational global definition.
@@ -164,6 +166,8 @@ pub enum NodeKind {
     EnsuresClause,
     /// A comparison or an admitted Boolean term.
     PropositionAtom,
+    /// An explicit reference to a law instance.
+    PropositionLaw,
     /// Conjunction of propositions.
     PropositionAnd,
     /// Disjunction of propositions.

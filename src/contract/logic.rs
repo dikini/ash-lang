@@ -51,6 +51,28 @@ impl PartialEq for Sort {
 impl Eq for Sort {}
 
 impl Sort {
+    pub(super) fn charge_copy<E>(
+        &self,
+        mut charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut pending = vec![self];
+        while let Some(sort) = pending.pop() {
+            charge(1)?;
+            match sort {
+                Self::Tuple(fields) => {
+                    charge(fields.len())?;
+                    pending.extend(fields);
+                }
+                Self::Data(_, members) => {
+                    charge(members.len())?;
+                    pending.extend(members.iter().filter_map(|(_, sort)| sort.as_deref()));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn find_data(&self, instance: &DataSort) -> Option<&Self> {
         match self {
             Self::Data(data, _) if data == instance => Some(self),
@@ -82,6 +104,7 @@ pub(super) enum Term {
     Bool(bool),
     Int(Integer),
     Tuple(Vec<Self>),
+    Block(Vec<(Pattern, Arc<Sort>, Self)>, Box<Self>),
     Constructor(ConstructorId, Option<Box<Self>>),
     Add(Box<Self>, Box<Self>),
     Scale(Integer, Box<Self>),
@@ -113,6 +136,14 @@ pub(super) fn check_interpretation_depth(
                 Term::Tuple(items) => {
                     meter.charge(items.len(), at)?;
                     pending.extend(items.iter().map(|term| (Visit::Term(term), child)));
+                }
+                Term::Block(bindings, result) => {
+                    meter.charge(bindings.len().saturating_mul(2), at)?;
+                    pending.push((Visit::Term(result), child));
+                    for (pattern, _, initializer) in bindings {
+                        pending.push((Visit::Term(initializer), child));
+                        pending.push((Visit::Pattern(pattern), child));
+                    }
                 }
                 Term::Constructor(_, Some(term))
                 | Term::Scale(_, term)
@@ -239,7 +270,7 @@ impl Linear {
         self.symbols.is_empty().then_some(&self.constant)
     }
 
-    fn cost(&self) -> usize {
+    pub(super) fn cost(&self) -> usize {
         self.symbols
             .values()
             .chain([&self.constant])
@@ -293,18 +324,35 @@ impl Linear {
     }
 }
 
-/// Defining explicit assumption identities used by a successful derivation.
+/// Assumptions and local interface premises used by a successful derivation.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct Assumptions(Option<Arc<BTreeSet<BinderId>>>);
+pub(super) struct Assumptions(Option<Arc<ProofUses>>);
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct ProofUses {
+    named: BTreeSet<BinderId>,
+    conditions: BTreeSet<usize>,
+}
 
 impl Assumptions {
     pub(super) fn named(id: BinderId, meter: &mut Meter, at: Span) -> Result<Self, Error> {
         meter.charge(1, at)?;
-        Ok(Self(Some(Arc::new(BTreeSet::from([id])))))
+        Ok(Self(Some(Arc::new(ProofUses {
+            named: BTreeSet::from([id]),
+            conditions: BTreeSet::new(),
+        }))))
+    }
+
+    pub(super) fn condition(id: usize, meter: &mut Meter, at: Span) -> Result<Self, Error> {
+        meter.charge(1, at)?;
+        Ok(Self(Some(Arc::new(ProofUses {
+            named: BTreeSet::new(),
+            conditions: BTreeSet::from([id]),
+        }))))
     }
 
     pub(super) fn len(&self) -> usize {
-        self.0.as_ref().map_or(0, |ids| ids.len())
+        self.0.as_ref().map_or(0, |uses| uses.named.len())
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -312,7 +360,25 @@ impl Assumptions {
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = BinderId> + '_ {
-        self.0.iter().flat_map(|ids| ids.iter().copied())
+        self.0.iter().flat_map(|uses| uses.named.iter().copied())
+    }
+
+    pub(super) fn has_conditions(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|uses| !uses.conditions.is_empty())
+    }
+
+    pub(super) fn take_conditions(&mut self) -> BTreeSet<usize> {
+        if !self.has_conditions() {
+            return BTreeSet::new();
+        }
+        let mut uses = Arc::unwrap_or_clone(self.0.take().expect("conditional proof"));
+        let conditions = std::mem::take(&mut uses.conditions);
+        if !uses.named.is_empty() {
+            self.0 = Some(Arc::new(uses));
+        }
+        conditions
     }
 
     pub(super) fn include(
@@ -324,10 +390,16 @@ impl Assumptions {
         let Some(other) = &other.0 else {
             return Ok(());
         };
-        meter.charge(self.len().saturating_add(other.len()), at)?;
+        let work = |uses: &ProofUses| uses.named.len().saturating_add(uses.conditions.len());
+        meter.charge(
+            work(other).saturating_add(self.0.as_deref().map_or(0, work)),
+            at,
+        )?;
         match &mut self.0 {
             Some(own) if !Arc::ptr_eq(own, other) => {
-                Arc::make_mut(own).extend(other.iter().copied());
+                let own = Arc::make_mut(own);
+                own.named.extend(other.named.iter().copied());
+                own.conditions.extend(other.conditions.iter().copied());
             }
             Some(_) => {}
             None => self.0 = Some(Arc::clone(other)),
@@ -397,6 +469,27 @@ impl Facts {
         }
     }
 
+    pub(super) fn active_scoped_assumptions(
+        &self,
+        meter: &mut Meter,
+        at: Span,
+    ) -> Result<Vec<(BinderId, Span)>, Error> {
+        if self.scoped.len() > 4 {
+            return Err(Error::exhausted(at));
+        }
+        meter.charge(self.scoped.len(), at)?;
+        Ok(self
+            .scoped
+            .iter()
+            .flat_map(|premise| {
+                premise
+                    .witness
+                    .iter()
+                    .map(move |binder| (binder, premise.proposition.span))
+            })
+            .collect())
+    }
+
     pub(super) fn scope_depth(&self) -> usize {
         self.scoped.len()
     }
@@ -464,14 +557,48 @@ impl Facts {
 pub(super) struct Meter {
     remaining: usize,
     symbol: usize,
+    charge_value_copies: bool,
 }
 
 impl Meter {
     pub(super) fn new() -> Self {
+        Self::with_limit(100_000)
+    }
+
+    pub(super) fn with_limit(remaining: usize) -> Self {
         Self {
-            remaining: 100_000,
+            remaining,
             symbol: 0,
+            charge_value_copies: false,
         }
+    }
+
+    fn with_charged_values<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = std::mem::replace(&mut self.charge_value_copies, true);
+        let result = work(self);
+        self.charge_value_copies = previous;
+        result
+    }
+
+    fn copy_value(&mut self, value: &Value, at: Span) -> Result<Value, Error> {
+        if self.charge_value_copies {
+            let mut pending = vec![value];
+            while let Some(value) = pending.pop() {
+                self.charge(1, at)?;
+                match value {
+                    Value::Int(number) => self.charge(number.cost(), at)?,
+                    Value::Tuple(items) => {
+                        self.charge(items.len(), at)?;
+                        pending.extend(items);
+                    }
+                    Value::Constructor(_, Some(payload)) | Value::Uninterpreted(_, payload) => {
+                        pending.push(payload);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(value.clone())
     }
 
     pub(super) fn charge(&mut self, work: usize, at: Span) -> Result<(), Error> {
@@ -544,7 +671,7 @@ pub(super) fn bind(
     meter.charge(1, at)?;
     Ok(match (pattern, value) {
         (Pattern::Binder(id), value) => {
-            bindings.insert(*id, value.clone());
+            bindings.insert(*id, meter.copy_value(value, at)?);
             Matches
         }
         (Pattern::Wildcard, _) | (Pattern::Unit, Value::Unit) => Matches,
@@ -582,19 +709,48 @@ pub(super) fn evaluate(
 ) -> Result<Value, Error> {
     meter.charge(1, at)?;
     Ok(match term {
-        Term::Variable(id) => bindings
-            .get(id)
-            .cloned()
-            .ok_or_else(|| Error::invalid(at, "missing logical binder"))?,
+        Term::Variable(id) => {
+            let value = bindings
+                .get(id)
+                .ok_or_else(|| Error::invalid(at, "missing logical binder"))?;
+            meter.copy_value(value, at)?
+        }
         Term::Unit => Value::Unit,
         Term::Bool(value) => Value::Bool(*value),
-        Term::Int(value) => Value::Int(Linear::constant(value.clone())),
+        Term::Int(value) => {
+            if meter.charge_value_copies {
+                meter.charge(
+                    usize::try_from(value.magnitude_byte_length()).unwrap_or(usize::MAX),
+                    at,
+                )?;
+            }
+            Value::Int(Linear::constant(value.clone()))
+        }
         Term::Tuple(items) => Value::Tuple(
             items
                 .iter()
                 .map(|item| evaluate(item, bindings, meter, at))
                 .collect::<Result<_, _>>()?,
         ),
+        Term::Block(declarations, result) => {
+            return meter.with_charged_values(|meter| {
+                meter.charge(bindings.len().saturating_add(declarations.len()), at)?;
+                let mut local = bindings
+                    .iter()
+                    .map(|(&id, value)| Ok((id, meter.copy_value(value, at)?)))
+                    .collect::<Result<Bindings, Error>>()?;
+                for (pattern, _, initializer) in declarations {
+                    let value = evaluate(initializer, &local, meter, at)?;
+                    if bind(pattern, &value, &mut local, meter, at)? != MatchStatus::Matches {
+                        return Err(Error::invalid(
+                            at,
+                            "logical binding does not match its checked pattern",
+                        ));
+                    }
+                }
+                evaluate(result, &local, meter, at)
+            });
+        }
         Term::Constructor(id, payload) => Value::Constructor(
             *id,
             payload
@@ -670,6 +826,15 @@ pub(super) fn evaluate_definition(
         ));
     }
     evaluate(&definition.result, &bindings, meter, at)
+}
+
+pub(super) fn evaluate_definition_with_copy_charges(
+    definition: &LogicalDefinition,
+    argument: &Value,
+    meter: &mut Meter,
+    at: Span,
+) -> Result<Value, Error> {
+    meter.with_charged_values(|meter| evaluate_definition(definition, argument, meter, at))
 }
 
 fn integer_comparison(
@@ -921,6 +1086,7 @@ fn prove_formula(
 ) -> Result<Proof, Error> {
     let at = formula.span;
     match &formula.kind {
+        Formula::Law(reference) => match **reference {},
         Formula::Boolean(term) => compare(
             Relation::Equal,
             evaluate(term, bindings, meter, at)?,
@@ -1016,6 +1182,7 @@ pub(super) fn assume(
     let at = formula.span;
     meter.charge(1, at)?;
     match &formula.kind {
+        Formula::Law(reference) => match **reference {},
         Formula::Boolean(term) => add_comparison(
             Relation::Equal,
             evaluate(term, bindings, meter, at)?,
@@ -1064,6 +1231,47 @@ mod tests {
     };
 
     use super::{BinderId, Bindings, Error, Facts, Formula, Meter, Term, prove};
+
+    #[test]
+    fn selected_generic_evaluation_charges_both_value_copies() {
+        use super::{
+            Linear, LogicalDefinition, Pattern, Sort, Value, evaluate_definition,
+            evaluate_definition_with_copy_charges,
+        };
+
+        let source = SourceFile::new("logic.ash", "value").unwrap();
+        let span = source.span(ByteRange::new(0, 5).unwrap()).unwrap();
+        let binder = BinderId::resolved(ModuleId::new(0), 2);
+        let definition = LogicalDefinition {
+            binder,
+            parameter: Pattern::Binder(binder),
+            argument_sort: Sort::Int,
+            result_sort: Sort::Int,
+            result: Term::Variable(binder),
+        };
+        let number = Linear::arbitrary(1);
+        let copy_work = 1 + number.cost();
+        let value = Value::Int(number);
+        let mut meter = Meter::with_limit(2 + copy_work);
+        assert!(
+            evaluate_definition_with_copy_charges(&definition, &value, &mut meter, span).is_err()
+        );
+        assert!(!meter.charge_value_copies);
+
+        let observed = evaluate_definition_with_copy_charges(
+            &definition,
+            &value,
+            &mut Meter::with_limit(2 + 2 * copy_work),
+            span,
+        )
+        .map_err(Error::into_type)
+        .unwrap();
+        assert_eq!(observed, value);
+        let ordinary = evaluate_definition(&definition, &value, &mut Meter::with_limit(2), span)
+            .map_err(Error::into_type)
+            .unwrap();
+        assert_eq!(ordinary, value);
+    }
 
     #[test]
     fn lexical_contradiction_witness_does_not_prune_the_ordinary_path() {

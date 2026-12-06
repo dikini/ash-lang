@@ -180,9 +180,11 @@ implementation_declaration ::=
   [ "pub" ] "impl" [ type_parameters ]
   interface_application [ where_clause ]
   "{" line_end
-  [ impl_equation { line_end impl_equation } [ line_end ] ]
+  [ impl_member { line_end impl_member } [ line_end ] ]
   "}" ;
+impl_member ::= impl_equation | impl_assumed_law ;
 impl_equation ::= identifier pattern { pattern } "=" expression ;
+impl_assumed_law ::= "unsafe" "assume" law_instance ;
 
 global_definition ::= equational_global | inline_operational_global ;
 equational_global ::=
@@ -207,6 +209,7 @@ disjunction ::= conjunction { "or" conjunction } ;
 conjunction ::= proposition_operand { "and" proposition_operand } ;
 proposition_operand ::= "not" proposition_operand
   | "forall" "(" logical_binder { "," logical_binder } ")" "." proposition
+  | "law" law_instance
   | "match" expression "{" line_end
     proposition_arm { line_end proposition_arm } [ line_end ] "}"
   | expression [ ( "=" | "<" | "<=" ) expression ] ;
@@ -489,10 +492,11 @@ determination edge, and a nonempty body of method signatures. Each side of an
 edge is nonempty. Parentheses are optional for a one-name side and required for
 a multiple-name side. A method may place one `type_parameters` list between
 its name and colon. It has no visibility modifier, requirement, or body. An
-implementation has no source name. Its body contains only equations; an
-equation has no separate visibility modifier, signature, type-parameter list,
-or requirement. Implementation equations use the same pattern and expression
-grammar as equational-global clauses, and the body may be empty. The grammar
+implementation has no source name. Its body contains equations and explicit
+assumptions of required laws. An equation has no separate visibility modifier,
+signature, type-parameter list, or requirement. Implementation equations use
+the same pattern and expression grammar as equational-global clauses, and the
+body may be empty. The grammar
 provides no associated declaration, associated-output projection, default
 method, named implementation, general determination graph, or runtime
 dictionary form.
@@ -715,6 +719,8 @@ A module can declare a named proposition with `law` and name an instance
 with `prove` or `unsafe assume`. A law may take type parameters and
 typed value or operation parameters. `forall` introduces its own ordered
 data binders and extends through the proposition following the period.
+Use `law Name<T>(args)` as a proposition operand to refer to a specialized
+law declaration. The marker selects the law namespace.
 The `using` list names earlier established premises. See
 [Propositions and laws](static-semantics.md#propositions-and-laws).
 

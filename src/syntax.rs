@@ -1461,6 +1461,16 @@ fn charge_owned_syntax(
                 copy_entries!(1, work);
                 match &proposition.kind {
                     Formula::Boolean(term) => push!(OwnedSyntax::Expression(term), child, work),
+                    Formula::Law(instance) => {
+                        selected_reference!(&instance.law, child, work, budget)?;
+                        copy_entries!(instance.types.len() + instance.arguments.len(), work);
+                        for ty in &instance.types {
+                            selected_type!(ty, child, work, budget)?;
+                        }
+                        for argument in &instance.arguments {
+                            push!(OwnedSyntax::Expression(argument), child, work);
+                        }
+                    }
                     Formula::Compare(_, left, right) => {
                         push!(OwnedSyntax::Expression(left), child, work);
                         push!(OwnedSyntax::Expression(right), child, work);

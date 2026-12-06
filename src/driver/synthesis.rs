@@ -242,6 +242,34 @@ pub struct HoleEvidence {
     pub arguments: Vec<String>,
 }
 
+/// An input proposition from a checked callee, open at the argument hole.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HoleCallPrecondition {
+    /// Defining source file of the callee and its precondition.
+    pub file: String,
+    /// Byte range of the defining callee in that file.
+    pub callee_range: [u32; 2],
+    /// Byte range of the precondition in that file.
+    pub precondition_range: [u32; 2],
+    /// The checked proposition's source text, with `arg` denoting the hole.
+    pub precondition: String,
+    /// Byte range of the application in the hole's file.
+    pub call_range: [u32; 2],
+    /// Byte range of the whole call argument in the hole's file.
+    pub argument_range: [u32; 2],
+}
+
+/// One well-formed explicit assumption active on the checked path to the hole.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HoleScopedAssumption {
+    /// Defining assumption identity, also used in completed-check notices.
+    pub identity: String,
+    /// Byte range of the assumed proposition in the hole's file.
+    pub proposition_range: [u32; 2],
+    /// Source text of the explicitly assumed proposition.
+    pub proposition: String,
+}
+
 /// Enclosing checks that still apply after selecting an expression.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HoleObligations {
@@ -266,6 +294,13 @@ pub struct HoleObligations {
     /// Postconditions checked on the enclosing normal return.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contract_goals: Vec<String>,
+    /// Checked input proposition to discharge when this hole fills a whole argument.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_call_precondition: Option<Box<HoleCallPrecondition>>,
+    /// Explicit assumptions at a checked terminal cut. Empty means the scope
+    /// was checked and contained none. An omitted field means unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_scoped_assumptions: Option<Vec<HoleScopedAssumption>>,
 }
 
 /// Offer candidate expressions after the checker has established the request.

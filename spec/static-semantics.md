@@ -826,7 +826,11 @@ Direct recursion follows a proper constructor subterm of one fixed data
 argument. Matching and immutable bindings preserve the subterm's origin.
 The initial argument is a finite logical value.
 
-A declaration makes a proposition available for specialization.
+A declaration makes a proposition available for specialization. A proposition
+operand written `law Name<T>(args)` specializes the resolved declaration and
+expands its statement, preserving the binders in the specialized formula.
+Check argument sorts and selected operations before expansion. A cycle in
+the proposition reference dependencies prevents checking.
 A successful named proof makes its instance available as a premise.
 A named `unsafe assume` supplies an explicit assumed instance. A derivation
 records the named premise it uses and the defining identities of any
@@ -837,7 +841,10 @@ logical work and reports exhaustion separately.
 
 For a concrete implementation, specialize
 each interface law with the implementation's type arguments and its checked
-method definitions. The current checked method fragment uses a single
+method definitions. The law operation requires the argument and result
+sorts of the exact checked method scheme after implementation-head
+substitution, with an empty effect row and no phase transition. The
+current checked method fragment uses a single
 exhaustive equation over admitted logical argument and result sorts and
 requires a logical interpretation for its exact ordinary selections.
 Check the requirements after ordinary method typing and before publishing
@@ -845,6 +852,25 @@ the implementation. A pending guarantee cannot justify its own admission.
 An admitted operation contributes its logical interpretation when ordinary
 checking selects its exact implementation method and satisfies its
 prerequisites.
+
+A checked abstract requirement identifies the method and law instance
+available to its callable. When a ground scalar law gives the result of a
+direct call on a known input, a checked postcondition can depend on that
+instance. A subsequent caller can use the postcondition with the witness
+from its exact selected implementation and method. The witness contributes
+its assumption identities if the return fact is used. Without that witness,
+the ordinary call supplies no such postcondition.
+
+A well-formed `unsafe assume LawInstance` in an implementation applies
+to the required instance with the same defining law, specialized arguments,
+and checked methods. The operation must have an admitted logical
+interpretation. Implementation-site assumptions in the current checker
+support scalar and rigid type arguments in a head with no implementation
+prerequisites, with scalar value arguments to the law. Each rigid type
+argument denotes its ordinary implementation binder. A later selection's
+concrete type preserves that binder's identity in the defining assumption.
+The assumed judgment records its own defining identity and participates
+in transitive strict admission.
 
 ## Callable contracts
 
@@ -2103,6 +2129,10 @@ Bodies see the preceding term and evidence scopes and retain the enclosing
 definition's abstract and exact-current contexts. The new source is unavailable
 in every supplied body, so it grants no implicit self or sibling selection.
 Preceding ordinary values and recursive functions may be captured. Admit the source only after every supplied method checks.
+
+Lexical evidence follows these ordinary checks and carries no required
+interface-law witness. Law-based proof use requires a witness from the
+exact selected evidence.
 
 The source is available in the following block remainder, including bodies
 defined there. Each pending occurrence retains that original lexical scope

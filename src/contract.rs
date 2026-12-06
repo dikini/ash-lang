@@ -9,7 +9,7 @@ use crate::{
     diagnostic::{Diagnostic, SourceLabel},
     driver::synthesis::{AssumptionNotice, AssumptionPolicy, SynthesisSession},
     elaborate::{TypeError, TypeReason},
-    interface::InterfaceId,
+    interface::{ImplId, ImplMethodId, InterfaceApplication, InterfaceId},
     module::ModuleId,
     resolved::{
         BinderId, CheckedModule, ExportSummary, ResolvedExpr, ResolvedPattern, ResolvedType,
@@ -20,7 +20,7 @@ use crate::{
         SurfaceExpr, SurfaceName, SurfacePattern, SurfaceReference, SurfaceType,
         SurfaceTypeParameter, SurfaceTypedBinder,
     },
-    types::{ConstructorId, NominalTypeId, Type},
+    types::{ConstructorId, NominalTypeId, Type, TypeVariableId},
 };
 
 pub(crate) mod audit;
@@ -47,6 +47,7 @@ pub(crate) struct CheckedLaw {
     proposition: logic::CheckedFormula,
     primitives: HashMap<BinderId, check::Intrinsic>,
     helpers: HashMap<BinderId, Arc<logic::LogicalDefinition>>,
+    references: HashMap<BinderId, Arc<CheckedLaw>>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -60,6 +61,23 @@ pub(crate) struct EstablishedProof {
     trust: BTreeSet<BinderId>,
     premise: Option<BinderId>,
     assumed: bool,
+}
+
+/// A requirement discharged by one exact, independently checked implementation.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct InterfaceLawWitness {
+    pub(crate) implementation: ImplId,
+    head_parameters: Box<[TypeVariableId]>,
+    application: InterfaceApplication,
+    requirement_ordinal: u32,
+    law: BinderId,
+    methods: Vec<ImplMethodId>,
+    generic_definition: Option<Arc<logic::LogicalDefinition>>,
+    sorts: Vec<Sort>,
+    arguments: Vec<(BinderId, logic::Value)>,
+    proposition: logic::CheckedFormula,
+    trust: logic::Assumptions,
+    span: Span,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -88,6 +106,14 @@ impl Drop for BlockAssumptionContext {
     }
 }
 
+/// Private receipt for the active assumptions at one ordinary body cut.
+#[derive(Debug)]
+pub(crate) struct ScopedAssumptionProbe {
+    pub(crate) owner: BinderId,
+    pub(crate) span: Span,
+    pub(crate) active: Option<Vec<(BinderId, Span)>>,
+}
+
 #[derive(Debug, Eq, PartialEq)]
 struct BlockAssumptionFact {
     binder: BinderId,
@@ -100,6 +126,8 @@ struct BlockAssumptionFact {
 pub(crate) struct ModuleProofs {
     block_assumptions: Vec<BlockAssumptionFact>,
     laws: Vec<LawProofFact>,
+    pub(crate) interface_laws: Vec<CheckedInterfaceLaw>,
+    pub(crate) interface_law_witnesses: Vec<Arc<InterfaceLawWitness>>,
     calls: Vec<CallProof>,
 }
 
@@ -161,6 +189,11 @@ pub(crate) fn record_assumptions(module: &CheckedModule, file: &str, session: &S
 pub(crate) fn can_reuse_consumer_summary(module: &CheckedModule) -> bool {
     module.contracts.is_empty()
         && module.contract_proofs.laws.is_empty()
+        && !module
+            .contract_proofs
+            .interface_laws
+            .iter()
+            .any(|schema| schema.source.owner.module() == module.module())
         && local_assumptions(module).is_empty()
 }
 
@@ -197,10 +230,14 @@ fn local_assumptions(module: &CheckedModule) -> Vec<(BinderId, Span)> {
     assumptions
 }
 
+pub(crate) fn assumption_identity(binder: BinderId, file: &str) -> String {
+    format!("{file}#{}:assumption", binder.local())
+}
+
 fn notice(binder: BinderId, span: Span, file: &str, route: Vec<String>) -> AssumptionNotice {
     AssumptionNotice {
         code: "contract.assumed".into(),
-        identity: format!("{file}#{}:assumption", binder.local()),
+        identity: assumption_identity(binder, file),
         display: "obligation established by an explicit assumption".into(),
         file: Some(file.to_owned()),
         offset: Some(span.range().start()),
@@ -338,13 +375,14 @@ pub(crate) struct ResolvedBlockAssumption {
     pub(crate) proposition: Box<ResolvedProposition>,
 }
 
-pub(crate) type SurfaceProposition = Proposition<SurfaceExpr, SurfacePattern, SurfaceTypedBinder>;
+pub(crate) type SurfaceProposition =
+    Proposition<SurfaceExpr, SurfacePattern, SurfaceTypedBinder, SurfaceLawInstance>;
 pub(crate) type ResolvedProposition =
-    Proposition<ResolvedExpr, ResolvedPattern, (BinderId, ResolvedType)>;
+    Proposition<ResolvedExpr, ResolvedPattern, (BinderId, ResolvedType), ResolvedLawInstance>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Proposition<T, P, Q> {
-    pub(crate) kind: Formula<T, P, Q>,
+pub(crate) struct Proposition<T, P, Q, R = std::convert::Infallible> {
+    pub(crate) kind: Formula<T, P, Q, R>,
     pub(crate) span: Span,
 }
 
@@ -356,15 +394,16 @@ pub(crate) enum Relation {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Formula<T, P, Q> {
+pub(crate) enum Formula<T, P, Q, R = std::convert::Infallible> {
     Boolean(T),
     Compare(Relation, T, T),
-    And(Vec<Proposition<T, P, Q>>),
-    Or(Vec<Proposition<T, P, Q>>),
-    Implies(Box<Proposition<T, P, Q>>, Box<Proposition<T, P, Q>>),
-    Not(Box<Proposition<T, P, Q>>),
-    Match(T, Vec<(P, Proposition<T, P, Q>)>),
-    Forall(Vec<Q>, Box<Proposition<T, P, Q>>),
+    Law(Box<R>),
+    And(Vec<Proposition<T, P, Q, R>>),
+    Or(Vec<Proposition<T, P, Q, R>>),
+    Implies(Box<Proposition<T, P, Q, R>>, Box<Proposition<T, P, Q, R>>),
+    Not(Box<Proposition<T, P, Q, R>>),
+    Match(T, Vec<(P, Proposition<T, P, Q, R>)>),
+    Forall(Vec<Q>, Box<Proposition<T, P, Q, R>>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -393,19 +432,47 @@ pub(crate) struct SurfaceLawInstance {
     pub(crate) span: Span,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedLawInstance {
+    pub(crate) law: BinderId,
+    pub(crate) types: Vec<ResolvedType>,
+    pub(crate) arguments: Vec<ResolvedExpr>,
+    pub(crate) span: Span,
+}
+
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct ResolvedLaws {
     pub(crate) declarations: Vec<Arc<ResolvedLaw>>,
     pub(crate) imported_declarations: HashMap<BinderId, Arc<CheckedLaw>>,
     pub(crate) imported_proofs: HashMap<BinderId, Arc<EstablishedProof>>,
     pub(crate) proofs: Vec<ResolvedLawProof>,
+    pub(crate) implementation_assumptions:
+        HashMap<ImplId, Vec<ResolvedImplementationLawAssumption>>,
     pub(crate) requirements: Vec<Arc<ResolvedInterfaceLaw>>,
     pub(crate) method_definitions: MethodDefinitions,
+    pub(crate) imported_interface_law_witnesses: Vec<Arc<InterfaceLawWitness>>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedImplementationLawAssumption {
+    pub(crate) binder: BinderId,
+    pub(crate) law: BinderId,
+    pub(crate) types: Vec<ResolvedType>,
+    pub(crate) arguments: Vec<ResolvedExpr>,
+    pub(crate) span: Span,
+}
+
+/// A source-backed requirement and its exact checked defining template.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CheckedInterfaceLaw {
+    pub(crate) source: Arc<ResolvedInterfaceLaw>,
+    pub(crate) template: Arc<CheckedLaw>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct ResolvedInterfaceLaw {
     pub(crate) owner: InterfaceId,
+    pub(crate) ordinal: u32,
     pub(crate) parameters: Vec<crate::types::TypeVariableId>,
     pub(crate) law: Arc<ResolvedLaw>,
     pub(crate) types: Vec<ResolvedType>,

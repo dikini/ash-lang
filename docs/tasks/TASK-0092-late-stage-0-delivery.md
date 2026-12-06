@@ -19,7 +19,7 @@ artifacts. Main integration requires separate authorization.
 
 | Governing input | SHA-256 for implementation |
 | --- | --- |
-| CP-0045 | `fdafbecacf159dd84432420caeaca646128073d1998fe792fd03d526db708b5e` |
+| CP-0045 | `88eafb544d82f8106bf44bfc8b8062cfe60b04b2f1fc18a7afbd4d59a8a88c19` |
 | AD-0021 | `49f18cb2dc91f33fe7da018e241f9bdd269e6f212451b6731f5cdd2f3bd75b36` |
 | AD-0022 | `998bfcc84020aea090862c50fac63f96f6df7da63e8434206334b0092abfebc6` |
 | DN-0080 | `102e28874b707b65f9a78a0ea8af058b7b16810a3a908adac896398479b90032` |
@@ -89,10 +89,27 @@ assumption inventory. The client also checked an assumption-dependent fill
 under both policies. Core and standalone ELF agreed on the recorded split
 boundaries, the successful seeded batch and both retained failing inputs.
 
-Acceptance remains open for abstract selected guarantees, the complete
-logical reference and implementation-assumption rules, and the remaining
-publication and inspection coverage. The complete workspace verification
-receipt must identify the retained candidate.
+Later focused checks bind implementation assumptions to the ordinary checked
+method signatures, expand explicit law references across verified imports,
+and retain ground abstract law dependencies through conditioned callable
+postconditions. The schema check preserves a private defining template
+through a public re-export diamond. Hole inspection can show a pending
+imported precondition and checked active assumptions at a terminal `Unit`
+hole in the supported source profile.
+
+The paired working-tree probe compares the assumption-dependent fill and
+the distinct transitive assumption under both policies. It also compares
+the exact selected-law property and the split observations from the typed
+case entry through both execution lanes. Link evidence comes from the
+ordinary build's text reports. The full qualification verdict stays open
+until the checks and review identify the same retained candidate.
+
+A direct imported monomorphic method can now be checked as an ordinary
+operation in a named proof. The executable direct-method route must still
+authenticate its actual method call. Proofs that depend on a selected
+implementation prerequisite's law need to carry that conditional witness
+through publication and consumption. The connected property uses a checked
+wrapper and observes its selected operation at runtime.
 
 ## Discoveries
 

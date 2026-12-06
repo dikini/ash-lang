@@ -105,6 +105,19 @@ identities when the terminal prefix establishes two nested fresh Scopes.
 An opaque prefix, including an earlier authored hole, can leave these fields
 absent.
 
+`pending_call_precondition` can report a checked imported callee's input
+clause when the hole is the only expression in the block passed as its
+whole argument. In the clause, `arg` denotes the value supplied by the hole.
+The report includes byte ranges for the defining callee and clause in
+the provider, and for the call and argument block in the caller.
+
+`active_scoped_assumptions` can report checked explicit assumptions at a
+terminal `Unit` hole reached through a simple block prefix. Each entry
+includes the proposition, its byte range, and the same identity used in
+completed-check notices. An empty array records a checked scope with no
+active assumptions. The field is absent when checking cannot establish
+the scope within the inspection limits.
+
 Expanded inspection pages through all visible bindings. Continue with
 `binding_start` set to the last response's `next_binding`, using the same
 revision, hole, and expansion mode. Each page contains at most 32 bindings
@@ -289,13 +302,19 @@ path. Entries are published via unique same-directory temporary files and atomic
 and continues if private cache storage is unavailable.
 
 A contract-bearing private container carries a separate audit section.
-On a warm check, Ash checks the exact source and its selected inputs,
-including contracts, and independently validates the newly produced Core.
-It compares the stored container with that source-checked result before
-reusing the stored Core and execution metadata for linking. The warm
-path still performs source and contract checking. Exposed contract facts
-participate in importer cache keys. The current checked inventory
-supplies assumption notices and strict admission.
+Ash checks an audited producer against its exact source and its selected
+inputs, including contracts, and independently validates the resulting
+Core. It compares the stored container with that checked result before
+reusing the stored Core and execution metadata for linking. Within the
+same compiler process, an eligible unchanged consumer can reuse an exact
+container that process has already checked. This shortcut covers consumers
+of callable contracts with complete premise keys that contribute no local
+contracts, law proofs, or assumptions.
+
+Exposed contract facts participate in importer cache keys. An updated
+producer supplies its current assumptions even when an unchanged consumer
+reuses its check. Ash applies the current graph's checked inventory before
+entry execution, native emission, and cached test-result reuse.
 
 ## Explicit Core artifacts
 

@@ -182,8 +182,15 @@ impl Comparison<'_> {
         })
     }
 
-    fn infer(&mut self, binder: BinderId, term: &Term) -> Result<bool, Error> {
-        let (sort, value) = match term {
+    fn right_scalar(
+        &mut self,
+        term: &Term,
+        depth: usize,
+    ) -> Result<Option<(ScalarSort, Value)>, Error> {
+        if depth >= super::super::audit::MAX_DEPTH {
+            return Err(Error::exhausted(self.at));
+        }
+        Ok(Some(match term {
             Term::Unit => (ScalarSort::Unit, Value::Unit),
             Term::Bool(value) => (ScalarSort::Bool, Value::Bool(*value)),
             Term::Int(value) => {
@@ -196,7 +203,7 @@ impl Comparison<'_> {
             Term::Variable(id) => {
                 self.meter.charge(self.binders.len(), self.at)?;
                 if self.binders.iter().any(|(_, bound)| bound == id) {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 match self.right_values.get(id) {
                     Some(Value::Unit) => (ScalarSort::Unit, Value::Unit),
@@ -205,10 +212,39 @@ impl Comparison<'_> {
                         self.meter.charge(value.cost(), self.at)?;
                         (ScalarSort::Int, Value::Int(value.clone()))
                     }
-                    _ => return Ok(false),
+                    _ => return Ok(None),
                 }
             }
-            _ => return Ok(false),
+            Term::Add(left, right) => {
+                self.meter.charge(1, self.at)?;
+                let Some((_, Value::Int(left))) = self.right_scalar(left, depth + 1)? else {
+                    return Ok(None);
+                };
+                let Some((_, Value::Int(right))) = self.right_scalar(right, depth + 1)? else {
+                    return Ok(None);
+                };
+                (
+                    ScalarSort::Int,
+                    Value::Int(left.add(&right, self.meter, self.at)?),
+                )
+            }
+            Term::Scale(factor, term) => {
+                self.meter.charge(1, self.at)?;
+                let Some((_, Value::Int(value))) = self.right_scalar(term, depth + 1)? else {
+                    return Ok(None);
+                };
+                (
+                    ScalarSort::Int,
+                    Value::Int(value.scale(factor, self.meter, self.at)?),
+                )
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    fn infer(&mut self, binder: BinderId, term: &Term) -> Result<bool, Error> {
+        let Some((sort, value)) = self.right_scalar(term, 0)? else {
+            return Ok(false);
         };
         let instance = self
             .instances
@@ -284,6 +320,51 @@ impl Comparison<'_> {
             (Some(left), Some(right)) => compare(self, left, right),
             (None, None) => Ok(true),
             _ => Ok(false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        contract::Error,
+        integer::Integer,
+        module::ModuleId,
+        source::{ByteRange, SourceFile},
+    };
+
+    use super::{BinderId, Bindings, Comparison, Linear, Meter, Term, Value};
+
+    #[test]
+    fn affine_instantiation_refuses_nonlexical_operands() {
+        let source = SourceFile::new("affine.ash", "arg").unwrap();
+        let at = source.span(ByteRange::new(0, 3).unwrap()).unwrap();
+        let module = ModuleId::new(0);
+        let captured = BinderId::resolved(module, 0);
+        let missing = BinderId::resolved(module, 1);
+        let left = BinderId::resolved(module, 2);
+        let left_values = Bindings::new();
+        let right_values = Bindings::from([(captured, Value::Int(Linear::arbitrary(1)))]);
+        let mut meter = Meter::new();
+        let mut comparison = Comparison {
+            left_values: &left_values,
+            right_values: &right_values,
+            binders: vec![(left, captured)],
+            instances: Default::default(),
+            meter: &mut meter,
+            at,
+        };
+        for operand in [
+            Term::Variable(captured),
+            Term::Variable(missing),
+            Term::AbstractOperation(captured, Box::new(Term::Unit)),
+        ] {
+            let sum = Term::Add(
+                Box::new(operand),
+                Box::new(Term::Int(Integer::from_i128(1))),
+            );
+            let value = comparison.right_scalar(&sum, 0).map_err(Error::into_type);
+            assert!(value.unwrap().is_none());
         }
     }
 }

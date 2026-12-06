@@ -391,7 +391,7 @@ pub struct SurfaceInterfaceMethod {
     pub span: Span,
 }
 
-/// One source implementation declaration with flat method equations.
+/// One source implementation declaration with method equations and law assumptions.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SurfaceImplementation {
     /// Whether the anonymous implementation fact is exported.
@@ -404,6 +404,8 @@ pub struct SurfaceImplementation {
     pub prerequisites: Vec<SurfaceRequirement>,
     /// Flat method equations in source order.
     pub equations: Vec<SurfaceEquation>,
+    /// Written law instances with the complete assumption statement spans.
+    pub(crate) law_assumptions: Vec<crate::contract::SurfaceLawInstance>,
     /// The complete implementation declaration span.
     pub span: Span,
 }
