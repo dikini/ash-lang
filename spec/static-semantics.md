@@ -787,6 +787,122 @@ declarations and `scope` expressions require authored source coordinates
 and are outside the candidate form. An unresolved hole prevents publication
 of the module.
 
+## Propositions and laws
+
+Logical terms can use `Unit`, `Bool`, mathematical `Int`, ordered tuples,
+and unrestricted module data types whose instantiated fields have admitted
+sorts. A nominal sort retains its defining identity and type arguments.
+A recursive data case must use the same type application on each cycle.
+The logical values of a recursive sort are finite constructor trees.
+Acyclic sharing preserves finiteness. Constructor-guarded recursive
+initialization alone does not establish a finite value.
+Bindings, constructor and tuple fields, and matching preserve checked
+finiteness along a normal path.
+
+A logical match uses visible constructors and covers its subject.
+Equality requires two terms of the same sort. Integer order requires
+`Int` operands. Canonical integer addition and multiplication by a
+literal use the corresponding mathematical operations. Determine
+primitive interpretation from resolved operation and selected evidence.
+
+A law declaration names a proposition parameterized by types, values,
+and operations of fixed arity over logical sorts. Universal binders range
+over admitted logical values. A check introduces fresh arbitrary values
+for those binders. A scoped universal premise can supply an instance when
+bounded matching identifies known Unit, Bool, or Int values of the declared
+sorts. Repeated occurrences agree on each value, and the instance retains
+the assumption identity of its premise. Law specialization substitutes the
+exact resolved argument and operation identities. Apply an operation
+parameter at its declared arity. It needs an admitted total interpretation.
+
+Admit a separately checked total definition over first-order sorts with an
+empty effect row. Its ordinary body can use exhaustive matches, immutable
+bindings, direct calls to checked total definitions, and canonical integer
+addition, multiplication by a literal and integer split. Check exact local
+dependencies on demand before their callers, independent of source order.
+A written precondition must hold for all admitted inputs before interpreting
+the callable as total. Check primitive operations by their resolved identity.
+Direct recursion follows a proper constructor subterm of one fixed data
+argument. Matching and immutable bindings preserve the subterm's origin.
+The initial argument is a finite logical value.
+
+A declaration makes a proposition available for specialization.
+A successful named proof makes its instance available as a premise.
+A named `unsafe assume` supplies an explicit assumed instance. A derivation
+records the named premise it uses and the defining identities of any
+assumptions it depends on. A qualified reference to a public law or proof
+retains the defining identity and primitive interpretations.
+An open instance prevents publication. The compiler charges bounded
+logical work and reports exhaustion separately.
+
+For a concrete implementation, specialize
+each interface law with the implementation's type arguments and its checked
+method definitions. The current checked method fragment uses a single
+exhaustive equation over admitted logical argument and result sorts and
+requires a logical interpretation for its exact ordinary selections.
+Check the requirements after ordinary method typing and before publishing
+the implementation. A pending guarantee cannot justify its own admission.
+An admitted operation contributes its logical interpretation when ordinary
+checking selects its exact implementation method and satisfies its
+prerequisites.
+
+## Callable contracts
+
+A callable's precondition and postcondition are static propositions. In
+both clauses, `arg` denotes the actual whole argument. In the postcondition,
+`result` denotes a value reached on normal return. An omitted clause means
+truth. A contracted definition uses an empty effect row and admits its
+argument and result types to the first-order logical model.
+
+At a call that crosses into a recursive logical sort, the caller must
+establish finiteness of the argument before using its precondition.
+The contracted definition must establish finiteness at each normal return.
+Explicit assumptions cannot establish finiteness.
+
+The caller establishes the precondition for an argument at each direct
+call. A contracted callable cannot be transported as an ordinary function
+value. A definition checks its body under its precondition and establishes
+the postcondition on each normal return. A normal call contributes the
+instantiated postcondition of an established contract outside the caller's
+recursive call cycle. The generated `main ()` call also checks its
+precondition.
+
+A checked postcondition records the assumptions used in its proof.
+A caller's proof of a precondition records its own assumptions.
+A contradiction that depends on an assumption supplies logical evidence.
+The checker still validates the ordinary continuation for that return.
+A well-formed `ensures Q by unsafe assume` establishes an explicitly
+assumed postcondition. An open postcondition prevents publication. Strict
+entry admission rejects an explicit assumption in the transitive source
+graph, including a private one.
+
+### Block assumptions
+
+In a checked first-order callable body with an empty effect row,
+`unsafe assume P` is a sequential block declaration. Check the proposition
+using the ordinary types at that lexical point before checking logical
+execution paths. Record the defining assumption identity. Subsequent
+obligations in the same block can use the proposition, and their
+derivations record its defining identity when they use it.
+
+If a block supplies the callable's result, its assumptions are available
+for the postcondition on that block's normal-return path. A match in
+result position carries that position into each arm. Each arm uses the
+facts on its own path.
+
+When a block supplies a binding initializer, a scrutinee, a call argument,
+or a tuple element, its ordinary value continues into the enclosing
+expression. Discharge the block's local proof scope on exit. Premises
+introduced in that scope and conclusions whose derivations use them
+expire together. Enclosing premises and independently proved facts
+remain available.
+
+Contract proofs erase from executable Core. Strict entry admission and a
+graph with propositions or callable contracts require authenticated producer
+provenance for independently supplied modules. Independent validation of a
+source-free Core artifact alone admits a runtime-only input and provides no
+proof status or assumption inventory.
+
 ## Primitive expressions
 
 Literals and resolved variables synthesize types. Any expression that

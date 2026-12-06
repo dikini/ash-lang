@@ -401,6 +401,7 @@ mod tests {
 
     fn definition(body: ResolvedExpr, binder: BinderId, span: Span) -> ResolvedDefinition {
         ResolvedDefinition {
+            contract: None,
             kind: ResolvedDefinitionKind::Equational(ResolvedEquationalGlobal {
                 interface: ResolvedExternalInterface {
                     fixed_effects: None,
@@ -525,6 +526,7 @@ mod tests {
                 group.equations =
                     vec![group.equations[0].clone(); equation_count].into_boxed_slice();
                 let block = ResolvedBlock {
+                    assumptions: Vec::new(),
                     declarations: vec![ResolvedLocalDeclaration::Evidence(Box::new(
                         crate::resolved::ResolvedLexicalEvidence {
                             checked: crate::interface::LexicalEvidenceSlot::default(),
@@ -563,6 +565,7 @@ mod tests {
         }
 
         let block = ResolvedBlock {
+            assumptions: Vec::new(),
             declarations: Vec::new(),
             result: Box::new(seed),
             span,

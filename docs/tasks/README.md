@@ -9,6 +9,8 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Pending deliveries
 
+- [TASK-0092: Late Stage-0 delivery](TASK-0092-late-stage-0-delivery.md)
+  tracks the integrated Stage-0 qualification.
 - [TASK-0091: Algebraic index checking](TASK-0091-algebraic-index-checking.md)
   tracks the implementation and verification authorized by CP-0044.
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)

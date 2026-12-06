@@ -1,12 +1,17 @@
 # DN-0080: Late Stage-0 readiness
 
 - ID: `DN-0080`
-- Status: exploring
+- Status: accepted
 - Related: [DN-0072](DN-0072-stage-0-native-executable-requirements.md),
   [DN-0074](DN-0074-algebraic-indices-laws-and-program-calculation.md),
-  [DN-0077](DN-0077-standalone-llvm-core-parity.md)
+  [DN-0077](DN-0077-standalone-llvm-core-parity.md),
+  [CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md),
+  [AD-0021](../decisions/AD-0021-revision-bound-compiler-services.md),
+  [AD-0022](../decisions/AD-0022-on-demand-property-testing.md)
 
-> This note records an exploratory design.
+> Acceptance covers the integrated delivery target and its connected cases.
+> The existing compiler foundation is recorded in the audit. The additional
+> Stage-0 capabilities await implementation.
 
 ## Question
 
@@ -95,12 +100,11 @@ implementation and rejects an incorrect instance.
 
 ## Decisions before implementation
 
-Settle the observable contract for the whole target in the language proposal
-and architectural decisions. The proposal fixes admitted logical sorts and
-equality, precondition and normal-return rules, law and evidence binding, and
-proof and assumption status. The tool decisions fix revision-bound replay,
-test entry inputs, result and failure states, and cache admission. Use these
-contracts and the connected cases to define the delivery tasks.
+[CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md) specifies
+the accepted language change. [AD-0021][hole-contract] and
+[AD-0022][test-contract] record the accepted inspection, replay, and test
+decisions. Use these contracts and the connected cases to define the
+authorized delivery work.
 
 Leave representation and implementation order to delivery where they
 preserve the agreed behavior. Examples include storing or reconstructing a
@@ -117,3 +121,5 @@ runtime predicate checks, optimization from user laws, and further backends
 are outside the Stage-0 scope.
 
 [documentation]: ../project/documentation.md#ash-language-and-tool-documentation
+[hole-contract]: ../decisions/AD-0021-revision-bound-compiler-services.md
+[test-contract]: ../decisions/AD-0022-on-demand-property-testing.md

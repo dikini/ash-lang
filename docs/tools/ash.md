@@ -58,6 +58,211 @@ Use the compact manifest form above to replay choices from a larger review.
 The private cache binds the producer's retained selections to its verified
 Core and checks the selection inputs before reuse.
 
+## Revision-bound compiler services
+
+On Linux, `ash mcp --workspace DIR` serves the configured workspace over
+stdio. Use `--root NAME=DIR` to configure additional import roots and
+`--cache-dir DIR` or `--no-cache` to select the verified module cache. The
+server negotiates MCP and advertises four tools. Its stdout carries only
+newline-delimited JSON-RPC messages. See the [MCP stdio transport][mcp-stdio].
+
+- `check_skeleton` takes `entry` and an optional `assumption_policy` of
+  `allow` or `deny`. Supply `selections` as authored fills or `replay` as
+  an exact saved selection. The response includes a revision, discovery and
+  checking coverage, and reached holes.
+- `inspect_hole` takes `revision` and a `hole` with the returned `file`,
+  `label`, and byte `offset`. Set `expanded: true` to include all visible
+  bindings.
+- `check_candidates` takes `revision`, an exact `hole`, and ordered
+  `candidates`. An optional `max_trials` sets the trial quota. The response
+  includes reports in candidate order and a replay when a checked candidate
+  has only conclusive rejections before it.
+- `run_spec_test` takes `revision`, optional `replay`, and a `spec` request.
+  Complete source checking, assumption admission and independent Core
+  validation precede execution.
+
+[mcp-stdio]: <https://modelcontextprotocol.io/specification/2025-11-25/basic/transports>
+
+A fill contains a `hole` coordinate and an `expression`. The compiler
+checks fills as read-only overlays. Repeated labels use the offset of each
+question mark. The first owning error can stop discovery or body checking
+before it reaches a hole. Inspect returns only the holes the checker reached.
+The compact view ordinarily shows eight bindings, ranking checker-known
+permissions, resolved proposition references, lexical Scope support, and
+matching value or callable result types. Bindings with restricted copying or
+dropping and resolved proposition dependencies stay in the compact view even
+when they exceed eight. Permission flags describe the type. For a terminal
+hole with a known straight-line prefix, `residual_use` gives the remaining
+requirement for a restricted binding. The same field can describe a terminal
+Boolean match arm when the incoming demand is known through its scrutinee.
+A hole that fills the sole initializer block can also report `no_further_use`
+when the enclosing equation directly returns its restricted parameter afterward.
+`scope_phases` can report `Unissued`
+for a fresh Scope. It can report `Live` after a direct imported acquisition
+called with `()`, and `Closed` when the next initializer passes the acquired
+owner to a checked retirement. `scope_apartness` reports the pair of Scope
+identities when the terminal prefix establishes two nested fresh Scopes.
+An opaque prefix, including an earlier authored hole, can leave these fields
+absent.
+
+Expanded inspection pages through all visible bindings. Continue with
+`binding_start` set to the last response's `next_binding`, using the same
+revision, hole, and expansion mode. Each page contains at most 32 bindings
+and reports how many visible bindings are outside the page.
+
+Responses have `schema_version`, pinned `revision`, `status`, the last
+completed stage, coverage, diagnostics and separate assumption notices.
+Use coverage to see which workspace producers the compiler validated and
+their corresponding Core and execution metadata digests. The digests
+provide stable producer identities for comparing replay and trial results.
+A canceled request can have partial coverage. A changed import route or
+source makes a live revision stale. An evicted revision or an unreached
+hole is unavailable.
+
+The server retains the eight most recently opened distinct revisions.
+Each discovery can retain at most 4 MiB of workspace source bytes and 4,096
+filesystem lookup observations. Send requests under 256 KiB. Reports have
+a 256 KiB payload budget and the complete framed response has a 1 MiB
+budget. The server bounds its queue at four requests in addition to the
+active request. Candidate requests allow up to 16 ordinary expressions
+of at most 4,096 bytes each, with at most two concurrent trials. Each
+trial uses the compiler's ordinary work limits and an isolated checking
+state. Authored and saved overlays allow up to 64 fills and 65,536
+expression bytes in total. Candidate trials write no verified module cache.
+
+Reapply a returned `selection` with `check_skeleton` or `run_spec_test`.
+Applying a selection creates a new revision. For exact replay, keep the same
+entry, workspace, roots, compiler, sources, policy and sibling fills. For a
+new check of edited sources, pass the saved expression as an authored fill
+using the current hole's coordinate.
+
+The command-line equivalents for opening a revision, applying exact replay
+and explicitly running a specification test are:
+
+```sh
+ash check-skeleton --workspace ./project main.ash
+ash check-skeleton --workspace ./project --replay-input selection.json main.ash
+ash test --workspace ./project --replay-input selection.json \
+  --spec-input fixture.json main.ash
+```
+
+For authored fills, pass an array of fill objects with `--selection-input`.
+Use the same root configuration and assumption policy in all replay commands.
+`ash`, `ash build`, `ash check-skeleton` and `ash test` accept
+`--assumption-policy allow|deny`. The default policy is `allow`. Ordinary runs
+and builds write notices for checked explicit assumptions to stderr under the
+allowing policy. JSON format uses a separate notice record for each
+assumption, including its
+defining source coordinate and import route. Standard output still
+carries the observation or executable path.
+`ash` and `ash build` also accept `--deny-assumed` for strict admission.
+
+A fixture manifest names a normal result and its displayed type or a stable
+runtime failure code. For example, `fixture.json` can contain:
+
+```json
+{
+  "kind": "fixture",
+  "expected": {"kind": "result", "value": "42", "value_type": "Int"},
+  "work_limit": 100000
+}
+```
+
+Use `{"kind": "failure", "reason": "runtime.work-budget-exhausted"}` as the
+expected observation to check bounded execution. `ash test` emits JSON.
+Target execution starts on this explicit request. Compiler syntax
+transformers retain their compile-time boundary.
+
+### Property manifests
+
+Use a property manifest to evaluate a checked contract against a subject
+with matching input and result types. Select public names by source module
+route and declaration name. For example, with `provider.ash` in the
+entry's directory, `provider.split` names its exported contract.
+For a provider reached through a configured root, use a route such as
+`@std.library.provider.split`. The module must be in the pinned entry graph.
+`provider.faulty` can name a different callable with the same types.
+
+```json
+{
+  "kind": "property",
+  "property": {"kind": "contract", "declaration": "provider.split"},
+  "subject": "provider.faulty",
+  "boundary": [{"kind": "int", "value": "0"}],
+  "generator": {"kind": "integer_range", "minimum": "1", "maximum": "65536"},
+  "shrinker": "structural",
+  "cases": 32,
+  "shrink_steps": 32,
+  "work_limit": 100000
+}
+```
+
+Pass the manifest through `ash test --spec-input` or the MCP
+`run_spec_test` request. Set `--result-dir DIR` to choose where to write
+receipts and reusable results. With a module cache selected, the default
+property result directory is its `spec-test-results` subdirectory.
+Contract declaration and subject names can use a pinned named-root route
+such as `@std.math.split`. That route must reach a public term in the
+checked revision.
+The runner prepares a checked executable for the selected proposition
+and runs it only after admission. The property profile uses no native
+providers.
+
+To test a law, set `property` to
+`{"kind":"law","instance":"RightIdentity(good)"}`. Write the instance in
+the entry module's namespace. The operation arguments in the instance
+select the callables to execute. The companion must be able to access
+those callables. A law can omit `subject`. If supplied, it names an
+operation already selected by the instance. Case values supply leading
+`forall` binders in declaration order. Use the binder's value directly
+for one binder, a tuple for several, or Unit for a closed proposition.
+
+The runner checks boundary inputs first. It then draws the specified
+number of generated attempts. The precondition can discard a case.
+A completed pass requires at least one admitted case. A false oracle
+returns a typed counterexample. An exhausted or cancelled run has its
+own status. A structural shrink checks smaller inputs in tuple and
+payload order. The report retains the original failure and the last
+smaller input that reproduced it.
+
+Mathematical `Int` inputs use signed decimal text. Booleans have
+`{"kind":"bool","value":true}`, Unit has `{"kind":"unit"}`, and
+tuples have `{"kind":"tuple","fields":[...]}` in source order. A
+constructor case names its canonical defining `module`, `nominal`,
+and constructor `name`, with `payload` present when the constructor
+takes one. A `samples` generator chooses from its typed `values`
+array with the recorded seed. `shrinker: "none"` preserves the first
+failure without attempting smaller cases.
+
+For a contract with leading `forall` binders, use a tuple case. Put the
+whole callable argument first, followed by the leading `requires` binders
+and then the leading `ensures` binders, each in declaration order. A tuple
+argument remains one field. Use `samples` to generate these tuple cases.
+For a contract without leading binders, supply the whole argument
+directly. Preparation rejects a quantifier inside the proposition. A
+sampled universal precondition can admit a test case. The subject call
+still needs its full ordinary precondition when it declares one.
+
+Without an explicit seed, the runner draws a fresh seed before cache lookup.
+It persists the actual seed and pinned inputs under `runs/` before
+executing the first case. To replay a batch, supply the report's
+sixteen-digit hexadecimal `seed` and its `fingerprint` as
+`exact_replay`. Supply `force_rerun: true` to execute again on matching
+inputs even when a result exists. To retry a concrete failure, use the
+typed value from `counterexample.original` or
+`counterexample.smallest_found` as `concrete`. That request
+executes only the supplied case.
+
+A completed pass or counterexample can satisfy a cache lookup after the
+current revision and assumption-policy checks. A cache hit sets
+`cached: true`. The inputs include the complete executable revision,
+oracle, seed, generator, boundary cases and limits. A provider body edit
+changes the executable revision. Test outcomes carry no proof authority.
+
+Requests can specify up to 256 generated attempts, 256 boundary cases,
+2,048 shrink attempts and 10,000,000 work units per case. The runner
+keeps receipts and reusable results until the result directory is removed.
+
 ## Incremental module cache
 
 `ash` and `ash build` use the private incremental cache at
@@ -83,6 +288,15 @@ path. Entries are published via unique same-directory temporary files and atomic
 `rename()`. Ash rebuilds corrupt, truncated, or mismatched entries from source
 and continues if private cache storage is unavailable.
 
+A contract-bearing private container carries a separate audit section.
+On a warm check, Ash checks the exact source and its selected inputs,
+including contracts, and independently validates the newly produced Core.
+It compares the stored container with that source-checked result before
+reusing the stored Core and execution metadata for linking. The warm
+path still performs source and contract checking. Exposed contract facts
+participate in importer cache keys. The current checked inventory
+supplies assumption notices and strict admission.
+
 ## Explicit Core artifacts
 
 `export-core` checks a source graph and writes one verified dependency as
@@ -101,9 +315,12 @@ be absent. Supply one `--prebuilt SOURCE ARTIFACT` pair per supplied dependency.
 Both commands accept the usual diagnostic options and repeatable
 `--root name=path` options before the entry path.
 
-The initial source-free profile admits ordinary monomorphic runtime terms
-with primitive, tuple and function types. Source-backed dependencies may
-supply ordinary term contracts and selected syntax inputs. Exported syntax,
+The source-free profile admits ordinary monomorphic runtime terms with
+primitive, tuple and function types. Strict assumption admission and
+the use of law or contract proofs require authenticated producer provenance.
+`admit-core --deny-assumed` reports this dependency error before execution.
+The runtime-only profile does not supply proof or assumption provenance.
+Exported syntax,
 producer quote and transformer hosts, local nominal and foreign declarations,
 and Core that uses interface method evidence require source-backed admission.
 The loader checks the Ash milestone, Effect Core dialect, container revision,

@@ -358,6 +358,119 @@ fn body_only_producer_edit_preserves_semantic_hash_and_reuses_dependent() {
     assert_eq!(prod_hashes[1], hash1);
 }
 
+#[test]
+fn private_assumption_edit_reuses_dependent_contract_check_and_reapplies_policy() {
+    use crate::driver::{
+        incremental_cache::compile_path_incremental_with_policy_stats,
+        synthesis::{AssumptionPolicy, SynthesisSession},
+    };
+
+    const PRODUCER: &str = "no prelude\n\
+        helper : Int -> Int ensures 0 <= result\n\
+        helper x = 42\n\
+        pub compute : Int -> Int ensures 0 <= result\n\
+        compute x = helper x\n\
+        pub accept : Int -> Int requires 0 <= arg\n\
+        accept x = x\n";
+    let dir = TempDir::new("contract-body-edit");
+    let cache = TempDir::new("contract-body-edit-cache");
+    let producer = dir.write("producer.ash", PRODUCER);
+    let entry = dir.write(
+        "entry.ash",
+        "no prelude\n\
+         import producer as P\n\
+         main : Unit -> Int\n\
+         main () = P.accept(P.compute(40))\n",
+    );
+    let cfg = RunConfiguration::new(entry.clone(), ModuleRoots::empty())
+        .with_cache_dir(cache.path().into());
+    let compile = |policy| {
+        let session = SynthesisSession::default().with_assumption_policy(policy);
+        let mut stats = IncrementalCacheStats::default();
+        let result = compile_path_incremental_with_policy_stats(cfg.clone(), &session, &mut stats);
+        (result, stats, session.assumption_notices())
+    };
+    let (cold, cold_stats, notices) = compile(AssumptionPolicy::Allow);
+    assert_eq!(
+        execute(&cold.expect("initial contract build"))
+            .unwrap()
+            .value_display(),
+        "42"
+    );
+    assert!(notices.is_empty());
+
+    let mut edited = PRODUCER.replace("helper x = 42", "helper x = 43");
+    edited.push_str("private : Unit -> Int ensures result = 99 by unsafe assume\nprivate () = 0\n");
+    fs::write(&producer, &edited).unwrap();
+
+    let (allowed, allow_stats, notices) = compile(AssumptionPolicy::Allow);
+    let observation = execute(&allowed.expect("allow edited producer")).unwrap();
+    assert_eq!(observation.value_display(), "43");
+    assert_eq!(observation.type_display(), "Int");
+    let [notice] = notices.as_slice() else {
+        panic!("expected one new private assumption: {notices:?}");
+    };
+    let producer_path = producer.display().to_string();
+    let entry_path = entry.display().to_string();
+    assert_eq!(notice.code, "contract.assumed");
+    assert_eq!(notice.file.as_deref(), Some(producer_path.as_str()));
+    assert_eq!(
+        notice.offset,
+        Some(edited.find("result = 99").unwrap() as u32)
+    );
+    assert_eq!(notice.route, [entry_path.clone(), producer_path.clone()]);
+
+    let (denied, deny_stats, _) = compile(AssumptionPolicy::Deny);
+    let PrebuiltCompileError::Compile(denied) = denied.expect_err("deny new private assumption")
+    else {
+        panic!("strict policy must reject the source graph");
+    };
+    assert!(denied.is_source_rejection());
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&render_failure(&denied, MessageFormat::Json)).unwrap();
+    assert_eq!(diagnostic["reason"], "contract.assumed");
+    assert_eq!(diagnostic["labels"][0]["relationship"], "assumption_origin");
+    assert_eq!(diagnostic["labels"][0]["path"], producer_path);
+    assert_eq!(diagnostic["labels"][1]["relationship"], "assumption_import");
+    assert_eq!(diagnostic["labels"][1]["path"], entry_path);
+
+    let importer = CanonicalModuleId::CanonicalPath(entry);
+    assert!(
+        cold_stats.checked_modules.contains(&importer),
+        "{cold_stats:?}"
+    );
+    assert!(
+        allow_stats
+            .checked_modules
+            .contains(&CanonicalModuleId::CanonicalPath(producer.clone())),
+        "edited producer must be checked from source: {allow_stats:?}"
+    );
+    for (policy, stats) in [("allow", allow_stats), ("deny", deny_stats)] {
+        assert!(
+            stats.hit_modules.contains(&importer) && !stats.checked_modules.contains(&importer),
+            "{policy} must reuse the importer check on unchanged public premises: {stats:?}"
+        );
+    }
+
+    fs::write(
+        &producer,
+        edited.replace("requires 0 <= arg", "requires 44 <= arg"),
+    )
+    .unwrap();
+    let (changed, changed_stats, _) = compile(AssumptionPolicy::Allow);
+    let PrebuiltCompileError::Compile(changed) = changed.expect_err("changed public premise")
+    else {
+        panic!("the changed precondition must be checked against the source call");
+    };
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&render_failure(&changed, MessageFormat::Json)).unwrap();
+    assert_eq!(diagnostic["reason"], "contract.precondition");
+    assert!(
+        !changed_stats.hit_modules.contains(&importer),
+        "{changed_stats:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 4. Comment/whitespace-only producer edit shifting line:col keeps dependent cached
 // ---------------------------------------------------------------------------
@@ -2482,4 +2595,227 @@ fn independent_artifact_accepts_a_different_dependency_discovery_order() {
 
     let compiled = compile_path_with_prebuilt_modules(config, &supplied).unwrap();
     assert_eq!(execute(&compiled).unwrap().value_display(), "(20, 22)");
+}
+
+#[test]
+fn declaration_syntax_rechecks_the_consumer_before_a_summary_cache_hit() {
+    let dir = TempDir::new("declaration-consumer-profile");
+    let cache = TempDir::new("declaration-consumer-profile-cache");
+    let producer = CanonicalModuleId::CanonicalPath(dir.write(
+        "forms.ash",
+        "pub syntax keep $value:expr => {\n$value\n}\n\
+         pub syntax declaration: (constant) $name:ident => {\n\
+         $name : Unit -> Int\n$name () = 42\n}\n",
+    ));
+    let expression = dir.write(
+        "expression.ash",
+        "import forms (syntax keep)\nmain : Unit -> Int\nmain () = keep 42\n",
+    );
+    let declaration = dir.write(
+        "declaration.ash",
+        "import forms (syntax constant)\nconstant answer\nmain : Unit -> Int\nmain () = answer(())\n",
+    );
+    for (entry, warm_summary_hit) in [(expression, true), (declaration, false)] {
+        let canonical = CanonicalModuleId::CanonicalPath(entry.clone());
+        let config =
+            RunConfiguration::new(entry, ModuleRoots::empty()).with_cache_dir(cache.path().into());
+        let (cold, _) = compile_incremental_stats(config.clone(), None, None).unwrap();
+        assert_eq!(execute(&cold).unwrap().value_display(), "42");
+        let (warm, stats) = compile_incremental_stats(config, None, None).unwrap();
+        assert_eq!(execute(&warm).unwrap().value_display(), "42");
+        assert!(stats.hit_modules.contains(&producer));
+        assert_eq!(stats.hit_modules.contains(&canonical), warm_summary_hit);
+        assert_eq!(
+            stats.checked_modules.contains(&canonical),
+            !warm_summary_hit
+        );
+    }
+}
+
+#[test]
+fn source_absent_selected_syntax_rechecks_the_consumer_before_a_summary_cache_hit() {
+    let dir = TempDir::new("source-absent-declaration-profile");
+    let cache = TempDir::new("source-absent-declaration-profile-cache");
+    let forms = dir.write(
+        "forms.ash",
+        "pub syntax declaration: (constant) $name:ident => {\n\
+         $name : Unit -> Int\n$name () = 42\n}\n",
+    );
+    let selected = dir.write(
+        "selected.ash",
+        "import forms (syntax constant)\nconstant answer\nmain : Unit -> Int\nmain () = answer(())\n",
+    );
+    let passive = dir.write(
+        "passive.ash",
+        "import forms as Forms\nmain : Unit -> Int\nmain () = 42\n",
+    );
+    let (_, artifacts) = compile_path_with_local_artifacts(RunConfiguration::new(
+        selected.clone(),
+        ModuleRoots::empty(),
+    ))
+    .unwrap();
+    let forms_id = CanonicalModuleId::CanonicalPath(forms.clone());
+    let mut provider = PrebuiltModuleProvider::new();
+    provider.insert(artifacts.artifact(&forms_id).unwrap().clone());
+    fs::remove_file(forms).unwrap();
+
+    for (entry, warm_summary_hit) in [(selected, false), (passive, true)] {
+        let canonical = CanonicalModuleId::CanonicalPath(entry.clone());
+        let config =
+            RunConfiguration::new(entry, ModuleRoots::empty()).with_cache_dir(cache.path().into());
+        let (cold, cold_stats) =
+            compile_incremental_stats(config.clone(), Some(&provider), None).unwrap();
+        assert_eq!(execute(&cold).unwrap().value_display(), "42");
+        assert!(cold_stats.checked_modules.contains(&canonical));
+        assert!(find_cached_container_for(cache.path(), &canonical).is_some());
+        let (warm, stats) = compile_incremental_stats(config, Some(&provider), None).unwrap();
+        assert_eq!(execute(&warm).unwrap().value_display(), "42");
+        assert_eq!(stats.hit_modules.contains(&canonical), warm_summary_hit);
+        assert_eq!(
+            stats.checked_modules.contains(&canonical),
+            !warm_summary_hit
+        );
+    }
+}
+
+#[test]
+fn private_contract_cache_requires_source_correspondence_before_reuse() {
+    let dir = TempDir::new("source-backed-contract");
+    let cache = TempDir::new("source-backed-contract-cache");
+    let provider = CanonicalModuleId::CanonicalPath(dir.write(
+        "provider.ash",
+        "pub answer : Unit -> Int ensures result = 42\nanswer () = 42\n",
+    ));
+    let entry = dir.write(
+        "entry.ash",
+        "import provider (answer)\nmain : Unit -> Int\nmain () = answer(())\n",
+    );
+    let config =
+        RunConfiguration::new(entry, ModuleRoots::empty()).with_cache_dir(cache.path().into());
+
+    let (_, cold) = compile_incremental_stats(config.clone(), None, None).unwrap();
+    assert!(cold.source_reauthenticated_modules.is_empty());
+    let (warm_program, warm) = compile_incremental_stats(config.clone(), None, None).unwrap();
+    assert!(warm.checked_modules.contains(&provider));
+    assert!(warm.source_reauthenticated_modules.contains(&provider));
+    assert!(!warm.hit_modules.contains(&provider));
+    assert_eq!(execute(&warm_program).unwrap().value_display(), "42");
+
+    let cache_path = find_cached_container_for(cache.path(), &provider).unwrap();
+    let raw = fs::read(&cache_path).unwrap();
+    let reader = ModuleContainerReader::open(&raw).unwrap();
+    assert!(reader.has_contract_audit());
+    let header = reader.header();
+    let base =
+        SectionTag::REQUIRED.map(|tag| (tag, reader.verified_section_bytes(tag).unwrap().to_vec()));
+    let mut forged = reader
+        .verified_section_bytes(SectionTag::ContractAudit)
+        .unwrap()
+        .to_vec();
+    let last = forged.last_mut().unwrap();
+    *last ^= 1;
+    let compose = |audit, key| {
+        super::assemble_container_with_audit(
+            header.dialect,
+            header.canonical_id.clone(),
+            header.semantic_hash,
+            key,
+            base.clone(),
+            audit,
+        )
+        .unwrap()
+    };
+    let claimed_independent = compose(Some(forged.clone()), None);
+    let independent_reader = ModuleContainerReader::open(claimed_independent.as_bytes()).unwrap();
+    assert_eq!(
+        independent_reader.check_independent_input(&provider),
+        Err(ContainerError::IndependentProfile(
+            "source-backed contracts"
+        ))
+    );
+
+    for audit in [Some(forged), None] {
+        let invalid = compose(audit, header.cache_input_key);
+        fs::write(&cache_path, invalid.as_bytes()).unwrap();
+        let (program, repaired) = compile_incremental_stats(config.clone(), None, None).unwrap();
+        assert_eq!(execute(&program).unwrap().value_display(), "42");
+        assert!(repaired.checked_modules.contains(&provider));
+        assert!(!repaired.source_reauthenticated_modules.contains(&provider));
+        assert!(repaired.corrupt_quarantined > 0);
+        assert!(
+            ModuleContainerReader::open(&fs::read(&cache_path).unwrap())
+                .unwrap()
+                .has_contract_audit()
+        );
+    }
+}
+
+#[test]
+fn stripped_contract_artifact_is_admitted_only_as_runtime_core() {
+    let dir = TempDir::new("source-free-runtime-only");
+    let cache = TempDir::new("source-free-runtime-only-cache");
+    let source = dir.write(
+        "provider.ash",
+        "no prelude\npub answer : Unit -> Int ensures result = 99 by unsafe assume\nanswer () = 42\n",
+    );
+    let provider = CanonicalModuleId::CanonicalPath(source.clone());
+    let runtime_entry =
+        "no prelude\nimport provider (answer)\nmain : Unit -> Int\nmain () = answer(())\n";
+    let entry = dir.write("entry.ash", runtime_entry);
+    let config = RunConfiguration::new(entry.clone(), ModuleRoots::empty());
+    compile_incremental_stats(
+        config.clone().with_cache_dir(cache.path().into()),
+        None,
+        None,
+    )
+    .unwrap();
+    let private = fs::read(find_cached_container_for(cache.path(), &provider).unwrap()).unwrap();
+    let reader = ModuleContainerReader::open(&private).unwrap();
+    assert!(reader.has_contract_audit());
+    let header = reader.header();
+    assert!(header.cache_input_key.is_some());
+    let payloads =
+        SectionTag::REQUIRED.map(|tag| (tag, reader.verified_section_bytes(tag).unwrap().to_vec()));
+    let stripped = super::assemble_container(
+        header.dialect,
+        provider.clone(),
+        header.semantic_hash,
+        None,
+        payloads,
+    )
+    .unwrap();
+    let artifact = dir.path().join("provider.ashm");
+    stripped.publish(&artifact).unwrap();
+    fs::remove_file(source).unwrap();
+
+    let mut supplied = PrebuiltModuleProvider::new();
+    supplied.insert_independent_file(
+        provider.clone(),
+        artifact,
+        Some(dir.path().join("receipts")),
+    );
+    let runtime = compile_path_with_prebuilt_modules(config.clone(), &supplied).unwrap();
+    assert_eq!(execute(&runtime).unwrap().value_display(), "42");
+
+    dir.write(
+        "checked.ash",
+        "no prelude\npub good : Unit -> Int ensures result = 0\ngood () = 0\n",
+    );
+    fs::write(
+        entry,
+        runtime_entry.replace(
+            "import provider (answer)",
+            "import provider (answer)\nimport checked as Checked",
+        ),
+    )
+    .unwrap();
+    assert!(matches!(
+        compile_path_with_prebuilt_modules(config, &supplied),
+        Err(PrebuiltCompileError::Prebuilt(PrebuiltModuleError::Corrupt {
+            canonical_id,
+            error: ContainerError::IndependentProfile(
+                "contract graphs require authenticated producer provenance"
+            ),
+        })) if canonical_id == provider
+    ));
 }

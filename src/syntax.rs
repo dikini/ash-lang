@@ -958,6 +958,7 @@ pub(crate) fn charge_transformer_type_metadata(
 
 /// Borrowed entries used to reserve protected expression and pattern copies.
 enum OwnedSyntax<'a> {
+    Proposition(&'a crate::contract::SurfaceProposition),
     Expression(&'a SurfaceExpr),
     Pattern(&'a SurfacePattern),
     Block(&'a crate::surface::SurfaceBlock),
@@ -1454,10 +1455,55 @@ fn charge_owned_syntax(
                     | SurfacePatternKind::Unit => {}
                 }
             }
+            OwnedSyntax::Proposition(proposition) => {
+                use crate::contract::Formula;
+                let child = type_depth(depth, 1)?;
+                copy_entries!(1, work);
+                match &proposition.kind {
+                    Formula::Boolean(term) => push!(OwnedSyntax::Expression(term), child, work),
+                    Formula::Compare(_, left, right) => {
+                        push!(OwnedSyntax::Expression(left), child, work);
+                        push!(OwnedSyntax::Expression(right), child, work);
+                    }
+                    Formula::And(items) | Formula::Or(items) => {
+                        copy_entries!(items.len(), work);
+                        for item in items {
+                            push!(OwnedSyntax::Proposition(item), child, work);
+                        }
+                    }
+                    Formula::Implies(left, right) => {
+                        push!(OwnedSyntax::Proposition(left), child, work);
+                        push!(OwnedSyntax::Proposition(right), child, work);
+                    }
+                    Formula::Not(item) => push!(OwnedSyntax::Proposition(item), child, work),
+                    Formula::Forall(binders, item) => {
+                        copy_entries!(binders.len(), work);
+                        for binder in binders {
+                            selected_name!(&binder.binder.name, child, work, budget)?;
+                            selected_type!(&binder.annotation, child, work, budget)?;
+                        }
+                        push!(OwnedSyntax::Proposition(item), child, work);
+                    }
+                    Formula::Match(term, arms) => {
+                        push!(OwnedSyntax::Expression(term), child, work);
+                        copy_entries!(arms.len(), work);
+                        for (pattern, body) in arms {
+                            push!(OwnedSyntax::Pattern(pattern), child, work);
+                            push!(OwnedSyntax::Proposition(body), child, work);
+                        }
+                    }
+                }
+            }
             OwnedSyntax::Block(block) => {
                 let child = type_depth(depth, 1)?;
-                copy_entries!(1 + block.declarations.len(), work);
+                copy_entries!(
+                    1 + block.declarations.len() + block.assumptions().len(),
+                    work
+                );
                 push!(OwnedSyntax::Expression(&block.result), child, work);
+                for site in block.assumptions() {
+                    push!(OwnedSyntax::Proposition(&site.proposition), child, work);
+                }
                 for declaration in &block.declarations {
                     push!(OwnedSyntax::Local(declaration), child, work);
                 }
@@ -3269,6 +3315,7 @@ pub(crate) fn generator_adapter_definition(
             // never-selected arm; its actual expression remains unchanged.
             let seed = expr(
                 SurfaceExprKind::Block(SurfaceBlock {
+                    assumptions: None,
                     declarations: Vec::new(),
                     result: Box::new(seed),
                     span,
@@ -3303,6 +3350,7 @@ pub(crate) fn generator_adapter_definition(
         };
         let false_body = expr(
             SurfaceExprKind::Block(SurfaceBlock {
+                assumptions: None,
                 declarations: vec![
                     local(checked_pattern, application, span),
                     local(wildcard, checked_node, span),
@@ -3339,6 +3387,7 @@ pub(crate) fn generator_adapter_definition(
             SurfaceExprKind::Function(FunctionExpr {
                 parameter: binder(probe, span),
                 body: SurfaceBlock {
+                    assumptions: None,
                     declarations: Vec::new(),
                     result: Box::new(choice),
                     span,
@@ -3752,6 +3801,7 @@ pub(crate) fn generator_adapter_definition(
                 budget.charge_units(3).map_err(resource)?;
                 let seed = expr(
                     SurfaceExprKind::Block(SurfaceBlock {
+                        assumptions: None,
                         declarations: Vec::new(),
                         result: Box::new(seed),
                         span,
@@ -3901,6 +3951,7 @@ pub(crate) fn generator_adapter_definition(
     );
     let mut body = expr(
         SurfaceExprKind::Block(SurfaceBlock {
+            assumptions: None,
             declarations,
             result: Box::new(result),
             span,
@@ -4066,6 +4117,7 @@ pub(crate) fn generator_adapter_definition(
     let adapter = name("\0ash_generator_adapter".into(), span, 0);
     let definition = SurfaceDefinition {
         public: false,
+        contract: Default::default(),
         span,
         kind: SurfaceDefinitionKind::Equational(EquationalGlobal {
             interface: SurfaceExternalInterface {
@@ -6678,6 +6730,7 @@ pub(crate) fn finish_escape_probes(
                 kind: SurfaceExprKind::Function(FunctionExpr {
                     parameter: pattern(VALUE),
                     body: SurfaceBlock {
+                        assumptions: None,
                         declarations: Vec::new(),
                         result: Box::new(reference(VALUE)),
                         span,

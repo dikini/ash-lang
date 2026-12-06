@@ -84,6 +84,999 @@ fn ash(arguments: impl IntoIterator<Item = OsString>) -> Output {
 }
 
 #[test]
+fn split_contract_rejects_a_type_correct_fill_and_checks_the_importer() {
+    let tree = TempTree::create();
+    let provider = tree.write(
+        "provider.ash",
+        "import @builtin.integer as I\n\
+         pub split : Int -> I.SplitResult ensures match result {\n    \
+             I.Parts((q, r)) => arg = I.add((I.mul((256, q)), r)) and 0 <= q and 0 <= r and r < 256\n    \
+             I.Negative => arg < 0\n\
+         }\n\
+         split input = ?body\n",
+    );
+    let entry = tree.write(
+        "entry.ash",
+        "import @builtin.integer as I\n\
+         import provider as P\n\
+         main : Unit -> Int ensures result = 257\n\
+         main () = match P.split(257) {\n    \
+             I.Parts((q, r)) => I.add((I.mul((256, q)), r))\n    \
+             I.Negative => 0\n\
+         }\n",
+    );
+    let suggestions = tree.write(
+        "choices.json",
+        r#"{"holes":[{"file":"provider.ash","label":"body","candidates":["I.Parts((0, 0))","I.split_base256(input)"]}]}"#,
+    );
+    let report = ash([
+        "--no-cache".into(),
+        "--review-synthesis".into(),
+        "--synthesis-input".into(),
+        suggestions.into_os_string(),
+        entry.as_os_str().into(),
+    ]);
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let choices: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(choices[0]["candidates"][0]["status"], "rejected");
+    assert_eq!(choices[0]["selected"], "I.split_base256(input)");
+    let replay = tree.write("chosen.json", std::str::from_utf8(&report.stdout).unwrap());
+    let observation = ash([
+        "--no-cache".into(),
+        "--synthesis-input".into(),
+        replay.into_os_string(),
+        entry.into_os_string(),
+    ]);
+    assert!(
+        observation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&observation.stderr)
+    );
+    assert_eq!(observation.stdout, b"257 : Int\n");
+    assert!(
+        fs::read_to_string(provider)
+            .unwrap()
+            .ends_with("split input = ?body\n")
+    );
+}
+
+#[test]
+fn contracted_preconditions_apply_to_ordinary_generated_and_authored_calls() {
+    let tree = TempTree::create();
+    let provider = tree.write(
+        "provider.ash",
+        "pub positive : Int -> Int requires 0 < arg ensures result = arg\npositive input = input\n",
+    );
+    let entry = tree.write(
+        "entry.ash",
+        "import provider as P\nmain : Unit -> Int\nmain () = P.positive(0)\n",
+    );
+    let run = |entry: &Path| ash(["--no-cache".into(), entry.as_os_str().into()]);
+    let refusal = run(&entry);
+    assert!(!refusal.status.success());
+    assert!(String::from_utf8_lossy(&refusal.stderr).contains("contract.precondition"));
+
+    let entry = tree.write(
+        "entry.ash",
+        "import provider as P\nmain : Unit -> Int requires false\nmain () = P.positive(1)\n",
+    );
+    let refusal = run(&entry);
+    assert!(!refusal.status.success());
+    assert!(String::from_utf8_lossy(&refusal.stderr).contains("contract.precondition"));
+
+    let entry = tree.write(
+        "entry.ash",
+        "import provider as P\nmain : Unit -> Int\nmain () = {\n    let alias = P.positive\n    alias(1)\n}\n",
+    );
+    let refusal = run(&entry);
+    assert!(!refusal.status.success());
+    assert!(String::from_utf8_lossy(&refusal.stderr).contains("contract.fragment"));
+
+    let entry = tree.write(
+        "entry.ash",
+        "import provider as P\nmain : Unit -> Int\nmain () = P.positive(1)\n",
+    );
+    assert_eq!(run(&entry).stdout, b"1 : Int\n");
+    assert!(fs::read_to_string(provider).is_ok());
+}
+
+#[test]
+fn integer_contract_proof_combines_independent_bounds() {
+    let tree = TempTree::create();
+    let entry = tree.write(
+        "entry.ash",
+        "import @builtin.integer as I\n\
+         combine : (Int, Int) -> Int requires match arg {\n    \
+             (left, right) => 0 <= left and 1 <= right\n\
+         } ensures 1 <= result\n\
+         combine pair = I.add(pair)\n\
+         main : Unit -> Int\n\
+         main () = combine((0, 1))\n",
+    );
+    let observation = ash(["--no-cache".into(), entry.into_os_string()]);
+    assert!(
+        observation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&observation.stderr)
+    );
+    assert_eq!(observation.stdout, b"1 : Int\n");
+}
+
+#[test]
+fn universal_contract_checks_arbitrary_integer_values() {
+    let tree = TempTree::create();
+    let source = |proposition| {
+        format!(
+            "import @builtin.integer as I\n\
+         witness : Unit -> Unit ensures forall (x : Int, y : Int, z : Int). {proposition}\n\
+         witness () = ()\n\
+         main : Unit -> Unit\n\
+         main () = witness(())\n"
+        )
+    };
+    let run = |proposition| {
+        let entry = tree.write("entry.ash", &source(proposition));
+        ash(["--no-cache".into(), entry.into_os_string()])
+    };
+    let associative = run("I.add((I.add((x, y)), z)) = I.add((x, I.add((y, z))))");
+    assert!(
+        associative.status.success(),
+        "{}",
+        String::from_utf8_lossy(&associative.stderr)
+    );
+    let false_equality = run("x = y");
+    assert!(!false_equality.status.success());
+    assert!(String::from_utf8_lossy(&false_equality.stderr).contains("contract.postcondition"));
+    let callable_sort = run("forall (f : Int -> Int). f = f");
+    assert!(!callable_sort.status.success());
+    assert!(String::from_utf8_lossy(&callable_sort.stderr).contains("contract.fragment"));
+}
+
+#[test]
+fn named_laws_specialize_operations_and_reuse_checked_instances() {
+    let tree = TempTree::create();
+    let common = "import @builtin.integer as I\n\
+        law Associative<A>(op : (A, A) -> A) = forall (x : A, y : A, z : A). op(op(x, y), z) = op(x, op(y, z))\n\
+        law Idempotent<A>(op : (A, A) -> A) = forall (x : A). op(x, x) = x\n";
+    let compile = |proofs, deny| {
+        let entry = tree.write(
+            "entry.ash",
+            &format!("{common}{proofs}\nmain : Unit -> Unit\nmain () = ()\n"),
+        );
+        let mut args = vec!["--no-cache".into()];
+        if deny {
+            args.push("--deny-assumed".into());
+        }
+        args.push(entry.into_os_string());
+        ash(args)
+    };
+    let accepted = compile(
+        "prove addition = Associative<Int>(I.add)\nprove reuse = Associative<Int>(I.add) using addition",
+        true,
+    );
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    let rejected = compile("prove wrong = Idempotent<Int>(I.add)", false);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("contract.law-open"));
+    let assumed = "unsafe assume admitted = Idempotent<Int>(I.add)\nprove reuse = Idempotent<Int>(I.add) using admitted";
+    assert!(compile(assumed, false).status.success());
+    let denied = compile(assumed, true);
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("contract.assumed"));
+}
+
+#[test]
+fn contract_arithmetic_uses_selected_prelude_evidence() {
+    let tree = TempTree::create();
+    let ordinary = "identity : Int -> Int ensures result = arg\n\
+        identity input = input + 0\n\
+        main : Unit -> Int\n\
+        main () = identity(17)\n";
+    let entry = tree.write("entry.ash", ordinary);
+    let accepted = ash(["--no-cache".into(), entry.into_os_string()]);
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    assert_eq!(accepted.stdout, b"17 : Int\n");
+
+    let wrong = format!(
+        "no prelude\ninterface Add<A> {{\n    add : (A, A) -> A\n}}\nimpl Add<Int> {{\n    add pair = 0\n}}\n{}",
+        ordinary.replace("input + 0", "add((input, 0))")
+    );
+    let entry = tree.write("entry.ash", &wrong);
+    let rejected = ash(["--no-cache".into(), entry.into_os_string()]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("contract.fragment"));
+}
+
+#[test]
+fn interface_laws_check_actual_methods_before_selected_consumer_use() {
+    let tree = TempTree::create();
+    let provider = |body| {
+        format!(
+            "import @builtin.integer as I\n\
+         law Associative<A>(op : (A, A) -> A) = forall (x : A, y : A, z : A). op(op(x, y), z) = op(x, op(y, z))\n\
+         pub interface Combine<A> {{\n    \
+             combine : (A, A) -> A\n    \
+             law Associative<A>(combine)\n\
+         }}\n\
+         pub impl Combine<Int> {{\n    \
+             combine (left, right) = {body}\n\
+         }}\n",
+        )
+    };
+    let entry = tree.write(
+        "entry.ash",
+        "import provider as P\nimport provider (impl Combine)\nmain : Unit -> Int ensures result = 17\nmain () = P.combine((8, 9))\n",
+    );
+    let run = || ash(["--no-cache".into(), entry.as_os_str().into()]);
+    tree.write("provider.ash", &provider("I.add((left, right))"));
+    let accepted = run();
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    assert_eq!(accepted.stdout, b"17 : Int\n");
+    tree.write(
+        "provider.ash",
+        &provider("I.add((left, I.mul((2, right))))"),
+    );
+    let rejected = run();
+    assert!(!rejected.status.success());
+    let diagnostic = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        diagnostic.contains("contract.law-open") && diagnostic.contains("provider.ash"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn logical_wrapper_uses_the_imported_method_with_its_selected_prerequisite() {
+    const PROVIDER: &str = r#"no prelude
+import @builtin.integer as I
+law AddZero<A>(combine : (A, A) -> A, zero : A) = forall (value : A). combine(value, zero) = value
+pub interface Gate<A> {
+    gate : A -> A
+}
+pub interface Combine<A> {
+    combine : (A, A) -> A
+    law AddZero<A>(combine, 0)
+}
+pub impl Combine<Int> where Gate<Int> {
+    combine (left, right) = I.add((left, right))
+}
+"#;
+    let tree = TempTree::create();
+    let run = |argument, body| {
+        tree.write(
+            "provider.ash",
+            &format!("{PROVIDER}pub impl Gate<{argument}> {{\n    gate value = value\n}}\n"),
+        );
+        let entry = tree.write(
+            "entry.ash",
+            &format!(
+                r#"no prelude
+import provider as P
+import provider (impl Combine, impl Gate)
+wrapper : (Int, Int) -> Int
+wrapper pair = {body}
+law Neutral(op : (Int, Int) -> Int) = forall (n : Int). op((n, 0)) = n
+prove wrapper_neutral = Neutral(wrapper)
+main : Unit -> Int
+main () = wrapper((20, 22))
+"#,
+            ),
+        );
+        ash([
+            "--no-cache".into(),
+            "--message-format".into(),
+            "json".into(),
+            entry.into_os_string(),
+        ])
+    };
+
+    let output = run("Int", "P.combine(pair)");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"42 : Int\n");
+
+    for (argument, body, expected) in [
+        ("Bool", "P.combine(pair)", "constraint.unsatisfied"),
+        ("Int", "P.gate(0)", "contract.fragment"),
+    ] {
+        let output = run(argument, body);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(diagnostic["reason"], expected, "{diagnostic}");
+    }
+}
+
+#[test]
+fn selected_interface_law_requires_the_actual_prerequisite() {
+    let tree = TempTree::create();
+    let provider = concat!(
+        "import @builtin.integer as I\n",
+        "law AddZero<A>(combine : (A, A) -> A, zero : A) = forall (value : A). combine(value, zero) = value\n",
+        "pub interface Gate<A> {\n    gate : A -> A\n}\n",
+        "pub impl Gate<Bool> {\n    gate value = value\n}\n",
+        "pub interface Combine<A> {\n    combine : (A, A) -> A\n",
+        "    law AddZero<A>(combine, 0)\n}\n",
+        "pub impl Combine<Int> where Gate<Int> {\n",
+        "    combine (left, right) = I.add((left, right))\n}\n",
+    );
+    tree.write("provider.ash", provider);
+    let entry = tree.write(
+        "entry.ash",
+        concat!(
+            "import provider as P\nimport provider (impl Gate, impl Combine)\n",
+            "main : Unit -> Int ensures result = 17\nmain () = P.combine((17, 0))\n",
+        ),
+    );
+    let run = || ash(["--no-cache".into(), entry.as_os_str().into()]);
+    let wrong = run();
+    assert_eq!(wrong.status.code(), Some(1));
+    let diagnostic = String::from_utf8_lossy(&wrong.stderr);
+    assert!(
+        diagnostic.contains("constraint.unsatisfied") && diagnostic.contains("Gate"),
+        "{diagnostic}"
+    );
+
+    tree.write(
+        "provider.ash",
+        &format!("{provider}pub impl Gate<Int> {{\n    gate value = value\n}}\n"),
+    );
+    let selected = run();
+    assert!(
+        selected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&selected.stderr)
+    );
+    assert_eq!(selected.stdout, b"17 : Int\n");
+}
+
+#[test]
+fn logical_totality_requires_recursion_to_follow_a_proper_subterm() {
+    let tree = TempTree::create();
+    let source = |recursive_input| {
+        format!(
+            "type List<A> = Cons((A, List<A>))\n\
+         | Nil\n\
+         walk : List<Int> -> Int\n\
+         walk input = match input {{\n    \
+             Cons((_, rest)) => walk({recursive_input})\n    \
+             Nil => 0\n\
+         }}\n\
+         law Reflexive<A>(op : A -> Int) = forall (value : A). op(value) = op(value)\n\
+         prove structural = Reflexive<List<Int>>(walk)\n\
+         main : Unit -> Unit\n\
+         main () = ()\n"
+        )
+    };
+    let run = |arg| {
+        let entry = tree.write("entry.ash", &source(arg));
+        ash(["--no-cache".into(), entry.into_os_string()])
+    };
+    let structural = run("rest");
+    assert!(
+        structural.status.success(),
+        "{}",
+        String::from_utf8_lossy(&structural.stderr)
+    );
+    let unchanged = run("input");
+    assert!(!unchanged.status.success());
+    assert!(String::from_utf8_lossy(&unchanged.stderr).contains("contract.fragment"));
+}
+
+#[test]
+fn logical_work_limit_is_deterministic_for_universal_cases() {
+    let tree = TempTree::create();
+    let run = |count| {
+        let parameters = (0..count)
+            .map(|index| format!("flag{index} : Bool"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let entry = tree.write(
+            "entry.ash",
+            &format!(
+                "no prelude\nlaw Reflexive() = forall ({parameters}). flag0 = flag0\n\
+                 prove checked = Reflexive()\nmain : Unit -> Unit\nmain () = ()\n"
+            ),
+        );
+        ash([
+            "--no-cache".into(),
+            "--message-format".into(),
+            "json".into(),
+            entry.into_os_string(),
+        ])
+    };
+    let nearby = run(10);
+    assert!(
+        nearby.status.success(),
+        "{}",
+        String::from_utf8_lossy(&nearby.stderr)
+    );
+
+    let exhausted = run(16);
+    let replayed = run(16);
+    assert_eq!(exhausted.status.code(), Some(1));
+    assert_eq!(exhausted.status, replayed.status);
+    assert_eq!(exhausted.stderr, replayed.stderr);
+    let diagnostic: serde_json::Value = serde_json::from_slice(&exhausted.stderr).unwrap();
+    assert_eq!(diagnostic["reason"], "contract.work-exhausted");
+}
+
+#[test]
+fn contracted_matches_refine_a_boolean_field_for_each_return_path() {
+    let tree = TempTree::create();
+    let source = r#"no prelude
+observe : (Bool, Int) -> Int ensures result = 17
+observe (flag, ignored) = match flag {
+    true => match flag {
+        true => 17
+        false => 18
+    }
+    false => 17
+}
+main : Unit -> Int
+main () = observe((true, 0))
+"#;
+    let run = |source: &str| {
+        let entry = tree.write("entry.ash", source);
+        ash(["--no-cache".into(), entry.into_os_string()])
+    };
+    let checked = run(source);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert_eq!(checked.stdout, b"17 : Int\n");
+    let wrongly_omitted = run(&source.replace("    false => 17", "    false => 18"));
+    assert!(!wrongly_omitted.status.success());
+    assert!(String::from_utf8_lossy(&wrongly_omitted.stderr).contains("contract.postcondition"));
+}
+
+#[test]
+fn nested_block_assumptions_obey_return_and_initializer_scope() {
+    const TERMINAL: &str = r#"no prelude
+arbitrary : Unit -> Int ensures result = result
+arbitrary () = 17
+terminal : Bool -> Int ensures result = 17
+terminal flag = {
+    let n = arbitrary(())
+    match flag {
+        true => {
+            unsafe assume n = 17
+            n
+        }
+        false => 17
+    }
+}
+main : Unit -> Int
+main () = terminal(true)
+"#;
+    const INITIALIZER: &str = r#"no prelude
+mint : Int -> Int requires 0 <= arg ensures result = 17
+mint n = 17
+needs17 : Int -> Int requires arg = 17
+needs17 n = n
+forward : Int -> Int
+forward n = {
+    let released = {
+        unsafe assume 0 <= n
+        mint(n)
+    }
+    needs17(released)
+}
+main : Unit -> Int
+main () = forward(0)
+"#;
+    let tree = TempTree::create();
+    let run = |source: &str| {
+        let entry = tree.write("entry.ash", source);
+        ash(["--no-cache".into(), entry.into_os_string()])
+    };
+    let terminal = run(TERMINAL);
+    assert!(
+        terminal.status.success(),
+        "{}",
+        String::from_utf8_lossy(&terminal.stderr)
+    );
+    assert_eq!(terminal.stdout, b"17 : Int\n");
+    let other_arm = run(&TERMINAL.replace("false => 17", "false => n"));
+    assert!(!other_arm.status.success());
+    assert!(String::from_utf8_lossy(&other_arm.stderr).contains("contract.postcondition"));
+
+    let escaped_derivation = run(INITIALIZER);
+    assert!(!escaped_derivation.status.success());
+    assert!(String::from_utf8_lossy(&escaped_derivation.stderr).contains("contract.precondition"));
+    let independent = run(&INITIALIZER.replace("requires 0 <= arg ensures", "ensures"));
+    assert!(
+        independent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&independent.stderr)
+    );
+    assert_eq!(independent.stdout, b"17 : Int\n");
+}
+
+#[test]
+fn scoped_universal_assumption_requires_consistent_typed_instantiation() {
+    const SOURCE: &str = r#"no prelude
+need : Int -> Int requires arg = 17
+need n = n
+forward : Int -> Int
+forward n = {
+    unsafe assume forall (value : Int). value = 17
+    need(n)
+}
+main : Unit -> Int
+main () = forward(17)
+"#;
+    const UNKNOWN_BOOL: &str = r#"no prelude
+type Flag = Flag(Bool)
+need : Bool -> Bool requires arg
+need accepted = accepted
+forward : Flag -> Bool
+forward (Flag(flag)) = {
+    unsafe assume forall (value : Bool). value
+    need(flag)
+}
+main : Unit -> Bool
+main () = forward(Flag(true))
+"#;
+    let tree = TempTree::create();
+    let run = |source: &str| {
+        let entry = tree.write("entry.ash", source);
+        ash([
+            "--no-cache".into(),
+            "--message-format".into(),
+            "json".into(),
+            entry.into_os_string(),
+        ])
+    };
+    let accepted = run(SOURCE);
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    assert_eq!(accepted.stdout, b"17 : Int\n");
+    let notice: serde_json::Value = serde_json::from_slice(&accepted.stderr).unwrap();
+    assert_eq!(notice["reason"], "contract.assumed");
+
+    let known_bool = run(&UNKNOWN_BOOL.replace("need(flag)", "need(false)"));
+    assert!(
+        known_bool.status.success(),
+        "{}",
+        String::from_utf8_lossy(&known_bool.stderr)
+    );
+    assert_eq!(known_bool.stdout, b"false : Bool\n");
+
+    let inconsistent = SOURCE.replace("value = 17", "value = value");
+    for source in [inconsistent.as_str(), UNKNOWN_BOOL] {
+        let rejected = run(source);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(rejected.stdout.is_empty());
+        let diagnostic: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+        assert_eq!(
+            diagnostic["reason"], "contract.precondition",
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn scoped_premise_reuse_keeps_the_ordinary_call_continuation() {
+    const DISJUNCTION: &str = r#"no prelude
+need : Int -> Int requires arg = 0 or arg = 1
+need n = n
+forward : Int -> Int
+forward n = {
+    unsafe assume n = 0 or n = 1
+    need(n)
+}
+main : Unit -> Int
+main () = forward(1)
+"#;
+    const CONTRADICTION: &str = r#"no prelude
+gate : Unit -> Unit requires false ensures false
+gate () = ()
+ordinary : Unit -> Int
+ordinary () = 17
+forward : Unit -> Int ensures result = result
+forward () = {
+    unsafe assume false
+    let entered = gate(())
+    ordinary(())
+}
+main : Unit -> Int
+main () = forward(())
+"#;
+    let tree = TempTree::create();
+    let run = |source: &str| {
+        let entry = tree.write("entry.ash", source);
+        ash(["--no-cache".into(), entry.into_os_string()])
+    };
+    let identical = run(DISJUNCTION);
+    assert!(
+        identical.status.success(),
+        "{}",
+        String::from_utf8_lossy(&identical.stderr)
+    );
+    assert_eq!(identical.stdout, b"1 : Int\n");
+    let different = run(&DISJUNCTION.replace(
+        "unsafe assume n = 0 or n = 1",
+        "unsafe assume n = 0 or n = 2",
+    ));
+    assert!(!different.status.success());
+    assert!(String::from_utf8_lossy(&different.stderr).contains("contract.precondition"));
+
+    let unsupported = run(CONTRADICTION);
+    assert!(!unsupported.status.success());
+    let diagnostic = String::from_utf8_lossy(&unsupported.stderr);
+    assert!(diagnostic.contains("contract.fragment"), "{diagnostic}");
+    assert!(diagnostic.contains("ordinary(())"), "{diagnostic}");
+
+    let supported = run(&CONTRADICTION.replace("    ordinary(())", "    17"));
+    assert!(
+        supported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&supported.stderr)
+    );
+    assert_eq!(supported.stdout, b"17 : Int\n");
+
+    tree.write(
+        "provider.ash",
+        "no prelude\npub gate : Unit -> Unit ensures false\ngate () = {\n    unsafe assume false\n    ()\n}\n",
+    );
+    let imported = CONTRADICTION
+        .replace(
+            "gate : Unit -> Unit requires false ensures false\ngate () = ()",
+            "import provider as P",
+        )
+        .replace("    unsafe assume false\n", "")
+        .replace("gate(())", "P.gate(())");
+    let unsupported = run(&imported);
+    assert!(!unsupported.status.success());
+    let diagnostic = String::from_utf8_lossy(&unsupported.stderr);
+    assert!(diagnostic.contains("contract.fragment"), "{diagnostic}");
+    assert!(diagnostic.contains("ordinary(())"), "{diagnostic}");
+    let supported = run(&imported.replace("    ordinary(())", "    17"));
+    assert!(
+        supported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&supported.stderr)
+    );
+    assert_eq!(supported.stdout, b"17 : Int\n");
+}
+
+#[test]
+fn local_assumption_checks_the_following_call_and_normal_return() {
+    const PROVIDER: &str = r#"no prelude
+need : Int -> Int requires 0 <= arg
+need n = n
+pub forward : Int -> Int ensures 0 <= result
+forward n = {
+    let value = n
+    unsafe assume 0 <= value
+    let admitted = need(value)
+    value
+}
+"#;
+    let tree = TempTree::create();
+    tree.write("provider.ash", PROVIDER);
+    let entry = tree.write(
+        "entry.ash",
+        "no prelude\nimport provider as P\nmain : Unit -> Int\nmain () = P.forward(42)\n",
+    );
+    let run = |deny| {
+        let mut args = vec![
+            "--no-cache".into(),
+            "--message-format".into(),
+            "json".into(),
+        ];
+        if deny {
+            args.push("--deny-assumed".into());
+        }
+        args.push(entry.as_os_str().into());
+        ash(args)
+    };
+    let allowed = run(false);
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    assert_eq!(allowed.stdout, b"42 : Int\n");
+    let notice: serde_json::Value = serde_json::from_slice(&allowed.stderr).unwrap();
+    assert_eq!(notice["reason"], "contract.assumed");
+    assert_eq!(
+        notice["assumption"]["offset"],
+        PROVIDER.find("0 <= value").unwrap()
+    );
+    assert!(
+        notice["assumption"]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("provider.ash")
+    );
+
+    let denied = run(true);
+    assert!(!denied.status.success());
+    assert!(denied.stdout.is_empty());
+    let diagnostic: serde_json::Value = serde_json::from_slice(&denied.stderr).unwrap();
+    assert_eq!(diagnostic["reason"], "contract.assumed");
+    assert_eq!(diagnostic["labels"][0]["relationship"], "assumption_origin");
+    assert_eq!(diagnostic["labels"][1]["relationship"], "assumption_import");
+
+    let reordered = PROVIDER.replace(
+        "    unsafe assume 0 <= value\n    let admitted = need(value)",
+        "    let admitted = need(value)\n    unsafe assume 0 <= value",
+    );
+    tree.write("provider.ash", &reordered);
+    let earlier = run(false);
+    assert!(!earlier.status.success());
+    let diagnostic: serde_json::Value = serde_json::from_slice(&earlier.stderr).unwrap();
+    assert_eq!(diagnostic["reason"], "contract.precondition");
+
+    let out_of_scope = PROVIDER.replace(
+        "    let value = n\n    unsafe assume 0 <= value",
+        "    unsafe assume 0 <= value\n    let value = n",
+    );
+    tree.write("provider.ash", &out_of_scope);
+    let unresolved = run(false);
+    assert!(!unresolved.status.success());
+    let diagnostic: serde_json::Value = serde_json::from_slice(&unresolved.stderr).unwrap();
+    assert_eq!(diagnostic["reason"], "resolve.unknown-name");
+
+    let unreachable = PROVIDER
+        .replace("ensures 0 <= result", "requires false ensures 0 <= result")
+        .replace("unsafe assume 0 <= value", "unsafe assume 0 <= ()");
+    tree.write("provider.ash", &unreachable);
+    let invalid = run(false);
+    assert!(!invalid.status.success());
+    let diagnostic: serde_json::Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert_eq!(diagnostic["reason"], "contract.fragment");
+}
+
+#[test]
+fn direct_logical_calls_check_totality_without_a_named_proof() {
+    const SOURCE: &str = r#"no prelude
+import @builtin.integer as I
+witness : Int -> Int ensures result = branch(arg)
+witness n = I.add((n, 7))
+branch : Int -> Int requires zero(arg) = 0
+branch n = I.add((n, 7))
+zero : Int -> Int
+zero n = 0
+main : Unit -> Int
+main () = witness(35)
+"#;
+    let tree = TempTree::create();
+    let run = |source: &str| {
+        let entry = tree.write("entry.ash", source);
+        ash([
+            "--no-cache".into(),
+            "--message-format".into(),
+            "json".into(),
+            entry.into_os_string(),
+        ])
+    };
+
+    let declaration =
+        format!("{SOURCE}law Expected = forall (n : Int). branch(n) = I.add((n, 7))\n");
+    for source in [SOURCE, declaration.as_str()] {
+        let output = run(source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"42 : Int\n");
+    }
+
+    for cycle in [
+        SOURCE.replace("requires zero(arg)", "requires branch(arg)"),
+        SOURCE.replace(
+            "zero : Int -> Int\n",
+            "zero : Int -> Int requires branch(arg) = 0\n",
+        ),
+    ] {
+        let output = run(&cycle);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(diagnostic["reason"], "contract.fragment", "{diagnostic}");
+        assert_eq!(
+            diagnostic["labels"][0]["byte_start"].as_u64(),
+            cycle.rfind("branch(arg)").map(|offset| offset as u64),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn logical_terms_unfold_verified_local_dependencies_in_either_order() {
+    const TOP: &str = "top : Int -> Int\ntop n = middle(n)\n";
+    const MIDDLE: &str = "middle : Int -> Int\nmiddle n = leaf(n)\n";
+    const LEAF: &str = "leaf : Int -> Int\nleaf n = I.add((n, 7))\n";
+    const USES: &str = r#"law AddSeven(op : Int -> Int) = forall (n : Int). op(n) = I.add((n, 7))
+prove verified = AddSeven(top)
+witness : Int -> Int ensures result = top(arg)
+witness n = I.add((n, 7))
+main : Unit -> Int
+main () = witness(35)
+"#;
+    let tree = TempTree::create();
+    let run = |definitions: &str| {
+        let entry = tree.write(
+            "entry.ash",
+            &format!("no prelude\nimport @builtin.integer as I\n{definitions}{USES}"),
+        );
+        ash([
+            "--no-cache".into(),
+            "--message-format".into(),
+            "json".into(),
+            entry.into_os_string(),
+        ])
+    };
+    for definitions in [
+        format!("{TOP}{MIDDLE}{LEAF}"),
+        format!("{LEAF}{MIDDLE}{TOP}"),
+    ] {
+        let output = run(&definitions);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"42 : Int\n");
+    }
+
+    let different = LEAF.replace("n, 7", "n, 8");
+    let output = run(&format!("{TOP}{MIDDLE}{different}"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(diagnostic["reason"], "contract.law-open", "{diagnostic}");
+}
+
+#[test]
+fn logical_totality_checks_exact_local_dependencies_on_demand() {
+    const CALLER: &str = "wrapper : Int -> Int\nwrapper value = helper(value)\n";
+    const CALLEE: &str = "helper : Int -> Int\nhelper value = value\n";
+    const LAW: &str =
+        "law Reflexive(op : Int -> Int) = forall (value : Int). op(value) = op(value)\n";
+    const WRAPPER_PROOF: &str = "prove wrapped = Reflexive(wrapper)\n";
+    const HELPER_PROOF: &str = "prove direct = Reflexive(helper)\n";
+    let tree = TempTree::create();
+    let run = |source: &str| {
+        let entry = tree.write("entry.ash", source);
+        ash([
+            "--no-cache".into(),
+            "--message-format".into(),
+            "json".into(),
+            entry.into_os_string(),
+        ])
+    };
+    for (first, second) in [(CALLER, CALLEE), (CALLEE, CALLER)] {
+        for (one, two) in [(WRAPPER_PROOF, HELPER_PROOF), (HELPER_PROOF, WRAPPER_PROOF)] {
+            let output = run(&format!(
+                "no prelude\n{first}{second}{LAW}{one}{two}main : Unit -> Int\nmain () = wrapper(42)\n"
+            ));
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.stdout, b"42 : Int\n");
+        }
+    }
+
+    for call in ["helper(value)", "wrapper(value)"] {
+        let source = format!(
+            "no prelude\n{CALLER}helper : Int -> Int\nhelper value = {call}\n{LAW}{WRAPPER_PROOF}main : Unit -> Unit\nmain () = ()\n"
+        );
+        let output = run(&source);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(diagnostic["reason"], "contract.fragment", "{diagnostic}");
+        let at = source.find("helper value = ").unwrap() + "helper value = ".len();
+        assert_eq!(
+            diagnostic["labels"][0]["byte_start"].as_u64(),
+            Some(at as u64),
+            "{diagnostic}"
+        );
+    }
+
+    for (requires, expected) in [("true", 0), ("0 <= arg", 1)] {
+        let output = run(&format!(
+            "no prelude\n{CALLER}helper : Int -> Int requires {requires}\nhelper value = value\n{LAW}{WRAPPER_PROOF}main : Unit -> Unit\nmain () = ()\n"
+        ));
+        assert_eq!(output.status.code(), Some(expected), "{output:?}");
+        if expected != 0 {
+            let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(diagnostic["reason"], "contract.fragment", "{diagnostic}");
+        }
+    }
+}
+
+#[test]
+fn strict_admission_reaches_a_private_assumption_through_a_reexport() {
+    let tree = TempTree::create();
+    tree.write(
+        "provider.ash",
+        "private : Unit -> Int ensures result = 1 by unsafe assume\nprivate () = 0\npub value : Unit -> Int\nvalue () = 17\n",
+    );
+    tree.write("facade.ash", "pub import provider (value as renamed)\n");
+    let entry = tree.write(
+        "entry.ash",
+        "import facade as F\nmain : Unit -> Int\nmain () = F.renamed(())\n",
+    );
+    let cache = tree.directory("cache");
+    let run = |deny, format| {
+        let mut args = vec!["--cache-dir".into(), cache.as_os_str().into()];
+        args.extend(["--message-format".into(), OsString::from(format)]);
+        if deny {
+            args.push("--deny-assumed".into());
+        }
+        args.push(entry.as_os_str().into());
+        ash(args)
+    };
+    let allowed = run(false, "json");
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    assert_eq!(allowed.stdout, b"17 : Int\n");
+    let notice: serde_json::Value = serde_json::from_slice(&allowed.stderr).unwrap();
+    assert_eq!(notice["severity"], "notice");
+    assert_eq!(notice["reason"], "contract.assumed");
+    let route = notice["assumption"]["route"].as_array().unwrap();
+    assert_eq!(route.len(), 3);
+    for (module, suffix) in route
+        .iter()
+        .zip(["entry.ash", "facade.ash", "provider.ash"])
+    {
+        assert!(module.as_str().unwrap().ends_with(suffix));
+    }
+    let warm = run(false, "json");
+    assert!(warm.status.success());
+    assert_eq!(warm.stdout, allowed.stdout);
+    assert_eq!(warm.stderr, allowed.stderr);
+    let denied = run(true, "human");
+    assert!(!denied.status.success());
+    assert!(denied.stdout.is_empty());
+    let diagnostic = String::from_utf8_lossy(&denied.stderr);
+    assert!(diagnostic.contains("contract.assumed"), "{diagnostic}");
+    assert!(
+        !diagnostic.contains("notice contract.assumed"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("provider.ash") && diagnostic.contains("facade.ash"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
 fn a_dependency_hole_lowers_to_a_checked_expression_without_rewriting_source() {
     let tree = TempTree::create();
     let source = "pub choose : (Int, Int) -> Int\nchoose (left, right) = ?body\n";
@@ -1644,6 +2637,29 @@ fn independent_core_artifact_runs_after_source_removal() {
     assert_eq!(warm.stdout, baseline.stdout);
     assert_eq!(fs::metadata(receipt).unwrap().modified().unwrap(), epoch);
 
+    for policy in [&["--deny-assumed"][..], &["--assumption-policy", "deny"]] {
+        let strict = ash([
+            "--message-format".into(),
+            "json".into(),
+            "admit-core".into(),
+            "--prebuilt".into(),
+            dependency.clone().into_os_string(),
+            artifact.clone().into_os_string(),
+        ]
+        .into_iter()
+        .chain(policy.iter().map(OsString::from))
+        .chain([entry.clone().into_os_string()]));
+        assert_eq!(strict.status.code(), Some(2), "{strict:?}");
+        assert!(strict.stdout.is_empty());
+        let diagnostic: serde_json::Value = serde_json::from_slice(&strict.stderr).unwrap();
+        assert_eq!(diagnostic["reason"], "dependency.core-artifact");
+        assert!(
+            diagnostic
+                .to_string()
+                .contains("authenticated producer provenance")
+        );
+    }
+
     for (format, source_backed) in ["json", "short"].into_iter().zip(diagnostics) {
         let admitted = admit(&rejected_entry, format);
         assert_eq!(source_backed.status.code(), Some(1), "{source_backed:?}");
@@ -1655,4 +2671,137 @@ fn independent_core_artifact_runs_after_source_removal() {
     let rendered = String::from_utf8(absent_human.stderr).unwrap();
     assert!(rendered.contains("dependency.ash:3:"), "{rendered}");
     assert!(!rendered.contains("secret : Unit"), "{rendered}");
+}
+
+#[test]
+fn contracts_admit_shared_finite_recursive_data_and_refuse_cycles() {
+    let tree = TempTree::create();
+    let prefix = "type Tree<A> = Leaf(A)\n| Fork((Tree<A>, Tree<A>))\nverify : Tree<Int> -> Bool ensures result = true\nverify value = true\nmain : Unit -> Bool\n";
+    let finite = tree.write(
+        "finite.ash",
+        &format!(
+            "{prefix}main () = {{\n    let leaf = Leaf(20)\n    verify(Fork((leaf, leaf)))\n}}\n"
+        ),
+    );
+    let checked = ash([
+        "--deny-assumed".into(),
+        "--no-cache".into(),
+        finite.into_os_string(),
+    ]);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert_eq!(checked.stdout, b"true : Bool\n");
+
+    let cyclic = tree.write(
+        "cyclic.ash",
+        &format!("{prefix}main () = {{\n    let rec cyclic : Tree<Int> = Fork((cyclic, cyclic))\n    verify(cyclic)\n}}\n"),
+    );
+    let rejected = ash([
+        "--deny-assumed".into(),
+        "--no-cache".into(),
+        "--message-format".into(),
+        "json".into(),
+        cyclic.into_os_string(),
+    ]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("contract.fragment"));
+}
+
+#[test]
+fn a_recursive_logical_sort_cannot_change_its_type_arguments() {
+    let tree = TempTree::create();
+    let entry = tree.write(
+        "entry.ash",
+        "type Growing<A> = End(A)\n| Next(Growing<(A, A)>)\nvalidate : Growing<Int> -> Bool ensures result = true\nvalidate input = true\nmain : Unit -> Bool\nmain () = true\n",
+    );
+    let rejected = ash([
+        "--no-cache".into(),
+        "--message-format".into(),
+        "json".into(),
+        entry.into_os_string(),
+    ]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("contract.fragment"));
+}
+
+#[test]
+fn contract_equations_cannot_skip_arbitrary_nested_patterns() {
+    let tree = TempTree::create();
+    let cases = [
+        (
+            "boolean.ash",
+            "verify : (Bool, Bool) -> Bool ensures result = true\nverify (true, _) = false\nverify (false, _) = true\nmain : Unit -> Bool\nmain () = verify((true, false))\n",
+        ),
+        (
+            "data.ash",
+            "type List = Nil\n| Cons((Int, List))\nverify : List -> Bool ensures result = true\nverify Nil = true\nverify (Cons((_, Nil))) = false\nverify (Cons((_, tail))) = true\nmain : Unit -> Bool\nmain () = verify(Cons((1, Nil)))\n",
+        ),
+        (
+            "proposition.ash",
+            "verify : (Bool, Bool) -> Bool ensures match arg {\n(true, _) => false\n_ => true\n}\nverify inputs = true\nmain : Unit -> Bool\nmain () = verify((true, false))\n",
+        ),
+        (
+            "premise.ash",
+            "verify : (Bool, Bool) -> Bool requires match arg {\n(true, _) => true\n_ => false\n} ensures result = true\nverify inputs = false\nmain : Unit -> Bool\nmain () = verify((true, false))\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let path = tree.write(name, source);
+        let output = ash([
+            "--no-cache".into(),
+            "--message-format".into(),
+            "json".into(),
+            path.into_os_string(),
+        ]);
+        assert!(!output.status.success(), "{name}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("contract.postcondition"),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let path = tree.write(
+        "refined.ash",
+        "verify : (Bool, Bool) -> Bool ensures result = true\nverify (true, _) = true\nverify (false, _) = true\nmain : Unit -> Bool\nmain () = verify((false, true))\n",
+    );
+    let output = ash(["--no-cache".into(), path.into_os_string()]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"true : Bool\n");
+}
+
+#[test]
+fn normal_return_facts_cannot_discharge_a_postcondition_in_the_same_call_cycle() {
+    let tree = TempTree::create();
+    let rest = "second : Unit -> Int ensures result = 17\nsecond () = first(())\nmain : Unit -> Unit\nmain () = ()\n";
+    let cyclic = tree.write(
+        "cyclic.ash",
+        &format!("first : Unit -> Int ensures result = 17\nfirst () = {{\n    let ignored = second(())\n    17\n}}\n{rest}"),
+    );
+    let failed = ash([
+        "--no-cache".into(),
+        "--message-format".into(),
+        "json".into(),
+        cyclic.into_os_string(),
+    ]);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("contract.postcondition"));
+
+    let acyclic = tree.write(
+        "acyclic.ash",
+        &format!("first : Unit -> Int ensures result = 17\nfirst () = 17\n{rest}"),
+    );
+    let checked = ash(["--no-cache".into(), acyclic.into_os_string()]);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
 }

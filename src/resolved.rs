@@ -289,6 +289,7 @@ impl DirectDependencyRoute {
 /// One declarations-only module after name resolution.
 #[derive(Debug, Eq, PartialEq)]
 pub struct ResolvedModule {
+    pub(crate) laws: crate::contract::ResolvedLaws,
     module: ModuleId,
     registry: Arc<ResolvedRegistry>,
     imported: ImportedFacts,
@@ -301,6 +302,8 @@ pub struct ResolvedModule {
     export_candidate: ResolvedExportCandidate,
 
     span: Span,
+    pub(crate) test_guard: Option<crate::contract::test_guard::TestGuard>,
+    pub(crate) test_law: Option<crate::contract::test_oracle::LawTest>,
     defining_sources: Vec<(ModuleId, Arc<crate::source::SourceFile>)>,
     effect_coordinates: Option<Arc<crate::core::validate::AdmittedEffectCoordinates>>,
     imported_lowerings: Vec<crate::elaborate::SharedModuleLowering>,
@@ -382,6 +385,7 @@ impl ResolvedModule {
         advance_sites: Vec<crate::syntax::ResolvedAdvanceSite>,
     ) -> Self {
         Self {
+            laws: Default::default(),
             module: parts.module,
             registry: std::mem::take(&mut parts.registry),
             imported: std::mem::take(&mut parts.imported),
@@ -394,6 +398,8 @@ impl ResolvedModule {
 
             export_candidate: std::mem::take(&mut parts.export_candidate),
             span: parts.span,
+            test_guard: None,
+            test_law: None,
             defining_sources: Vec::new(),
             effect_coordinates: None,
             imported_lowerings: Vec::new(),
@@ -1190,6 +1196,8 @@ pub struct CheckedModule {
     interface_facts: Box<[SharedCheckedInterfaceFact]>,
     implementation_facts: Box<[CheckedImplementationFact]>,
     exports: ExportSummary,
+    pub(crate) contracts: crate::contract::Contracts,
+    pub(crate) contract_proofs: crate::contract::ModuleProofs,
     typed_fragment: Option<crate::elaborate::CheckedTypedModule>,
     pub(crate) synthesis: Vec<crate::driver::synthesis::HoleReport>,
 
@@ -1206,6 +1214,8 @@ pub(crate) struct CheckedModuleParts {
     pub interface_facts: Box<[SharedCheckedInterfaceFact]>,
     pub implementation_facts: Box<[CheckedImplementationFact]>,
     pub exports: ExportSummary,
+    pub contracts: crate::contract::Contracts,
+    pub contract_proofs: crate::contract::ModuleProofs,
     pub typed_fragment: Option<crate::elaborate::CheckedTypedModule>,
 }
 
@@ -1405,6 +1415,8 @@ impl CheckedModule {
             checked_implementations: Box::default(),
             interface_facts: interface_facts.into_boxed_slice(),
             implementation_facts: Box::default(),
+            contracts: Default::default(),
+            contract_proofs: crate::contract::ModuleProofs::default(),
             exports,
             typed_fragment: None,
             synthesis: Vec::new(),
@@ -1433,6 +1445,8 @@ impl CheckedModule {
             checked_implementations: parts.checked_implementations,
             interface_facts: parts.interface_facts,
             implementation_facts: parts.implementation_facts,
+            contracts: parts.contracts,
+            contract_proofs: parts.contract_proofs,
             exports: parts.exports,
             typed_fragment: parts.typed_fragment,
             synthesis: Vec::new(),
@@ -2250,6 +2264,7 @@ fn retain_native_symbols(
 /// Body-free dependency facts retained by one resolved module.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct ImportedFacts {
+    pub(crate) contracts: crate::contract::Contracts,
     globals: HashMap<BinderId, ImportedGlobalScheme>,
     global_order: Vec<BinderId>,
     nominals: HashMap<NominalTypeId, ImportedNominalFact>,
@@ -5688,6 +5703,10 @@ pub(crate) fn canonical_constructor_scheme(
 #[derive(Debug, Eq, PartialEq)]
 pub struct ExportSummary {
     module: ModuleId,
+    pub(crate) contracts: crate::contract::Contracts,
+    pub(crate) named_laws: Option<Box<crate::contract::NamedLaws>>,
+    pub(crate) interface_laws: Vec<Arc<crate::contract::ResolvedInterfaceLaw>>,
+    pub(crate) law_methods: crate::contract::MethodDefinitions,
     terms: HashMap<String, ExportedGlobal>,
     term_order: Vec<String>,
     nominals: HashMap<String, ExportedType>,
@@ -8190,6 +8209,38 @@ fn authenticate_summary_determination_seed(
 }
 
 impl ExportSummary {
+    pub(crate) fn retain_interface_laws(
+        &mut self,
+        requirements: &[Arc<crate::contract::ResolvedInterfaceLaw>],
+        methods: crate::contract::MethodDefinitions,
+    ) {
+        self.interface_laws.extend(
+            requirements
+                .iter()
+                .filter(|requirement| self.interface_positions.contains_key(&requirement.owner))
+                .cloned(),
+        );
+        self.law_methods
+            .extend(methods.into_iter().filter(|(id, _)| {
+                self.implementation_positions
+                    .contains_key(&id.implementation())
+            }));
+    }
+
+    pub(crate) fn retain_contracts(
+        &mut self,
+        local: &crate::contract::Contracts,
+        imported: &crate::contract::Contracts,
+    ) {
+        self.contracts
+            .extend(self.terms.values().filter_map(|term| {
+                let contract = local
+                    .get(&term.binder)
+                    .or_else(|| imported.get(&term.binder))?;
+                Some((term.binder, Arc::clone(contract)))
+            }));
+    }
+
     fn authenticate_with_provider_commit(
         &self,
         type_work: &mut TypeWorkBudget,
@@ -9916,6 +9967,10 @@ impl ExportSummary {
         let mut constructor_queries = None;
         let mut summary = Self {
             module: resolved.module,
+            contracts: Default::default(),
+            named_laws: None,
+            interface_laws: Vec::new(),
+            law_methods: Default::default(),
             terms: HashMap::new(),
             term_order: Vec::new(),
             nominals: HashMap::new(),
@@ -11932,6 +11987,10 @@ impl ExportSummary {
         // owns the dependency carriers and discards their type data iteratively.
         *self = Self {
             module,
+            contracts: Default::default(),
+            named_laws: None,
+            interface_laws: Vec::new(),
+            law_methods: Default::default(),
             terms: std::mem::take(&mut self.terms),
             term_order: std::mem::take(&mut self.term_order),
             nominals: HashMap::new(),
@@ -12425,6 +12484,10 @@ impl ExportSummary {
     fn empty(module: ModuleId) -> Self {
         Self {
             module,
+            contracts: Default::default(),
+            named_laws: None,
+            interface_laws: Vec::new(),
+            law_methods: Default::default(),
             terms: HashMap::new(),
             term_order: Vec::new(),
             nominals: HashMap::new(),
@@ -13176,6 +13239,10 @@ impl ExportSummary {
             ConstructorOriginal::from_checked(&Arc::new(registry), &mut fixture_work).unwrap();
         Self {
             module,
+            contracts: Default::default(),
+            named_laws: None,
+            interface_laws: Vec::new(),
+            law_methods: Default::default(),
             terms: terms
                 .into_iter()
                 .map(|(spelling, binder, scheme, origin)| {
@@ -20073,6 +20140,7 @@ impl ResolvedTypeProvenance {
 pub struct ResolvedDefinition {
     /// Presentation-specific definition payload.
     pub kind: ResolvedDefinitionKind,
+    pub(crate) contract: Option<Box<crate::contract::ResolvedContract>>,
     /// Complete definition span.
     pub span: Span,
 }
@@ -20674,6 +20742,7 @@ pub enum ResolvedPatternKind {
 /// A resolved sequential block.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedBlock {
+    pub(crate) assumptions: Vec<crate::contract::ResolvedBlockAssumption>,
     /// Ordered resolved local declarations.
     pub declarations: Vec<ResolvedLocalDeclaration>,
     /// Required block result expression.
@@ -20994,6 +21063,7 @@ impl ResolvedHole {
                     .push(crate::driver::synthesis::CandidateReport {
                         expression: candidate.text,
                         status: crate::driver::synthesis::CandidateStatus::Rejected,
+                        diagnostic_code: None,
                         diagnostic: Some(error),
                     });
                 discard_resolved_expression_iteratively(candidate.expression);
@@ -21616,6 +21686,7 @@ pub(crate) fn discard_resolved_local_declaration_iteratively(
         vec![ResolvedExpr {
             diagnostic: None,
             kind: ResolvedExprKind::Block(ResolvedBlock {
+                assumptions: Vec::new(),
                 declarations: vec![declaration],
                 result: Box::new(ResolvedExpr {
                     diagnostic: None,
@@ -22338,6 +22409,7 @@ mod tests {
         outer.equations[0].body = ResolvedExpr {
             diagnostic: None,
             kind: ResolvedExprKind::Block(ResolvedBlock {
+                assumptions: Vec::new(),
                 declarations: vec![ResolvedLocalDeclaration::Evidence(Box::new(
                     ResolvedLexicalEvidence {
                         checked: crate::interface::LexicalEvidenceSlot::default(),
@@ -22673,6 +22745,8 @@ mod tests {
 
         let checked = CheckedModule {
             module,
+            contracts: Default::default(),
+            contract_proofs: crate::contract::ModuleProofs::default(),
             registry,
             direct_dependencies: Box::new([]),
             declaration_order: Box::new([]),
@@ -25930,6 +26004,8 @@ mod tests {
         .expect("the defining effect should fit");
         vec![CheckedModule {
             module,
+            contracts: Default::default(),
+            contract_proofs: crate::contract::ModuleProofs::default(),
             registry: Arc::new(registry),
             direct_dependencies: Box::new([]),
             declaration_order: Box::new([]),
@@ -26251,6 +26327,8 @@ mod tests {
         };
         vec![CheckedModule {
             module,
+            contracts: Default::default(),
+            contract_proofs: crate::contract::ModuleProofs::default(),
             registry: Arc::new(registry),
             direct_dependencies: Box::new([]),
             declaration_order: Box::new([]),
@@ -26517,6 +26595,8 @@ mod tests {
     ) -> CheckedModule {
         CheckedModule {
             module,
+            contracts: Default::default(),
+            contract_proofs: crate::contract::ModuleProofs::default(),
             registry: Arc::new(registry),
             direct_dependencies: Box::new([]),
             declaration_order: Box::new([]),
@@ -31992,6 +32072,8 @@ mod tests {
                 interface_facts: Box::new([]),
                 implementation_facts: Box::new([]),
                 exports,
+                contracts: Default::default(),
+                contract_proofs: crate::contract::ModuleProofs::default(),
                 typed_fragment: None,
             },
         )
@@ -32059,6 +32141,7 @@ mod tests {
             origin: Origin::Source(span),
         };
         let definition = CheckedDefinition::new(ResolvedDefinition {
+            contract: None,
             kind: ResolvedDefinitionKind::Equational(ResolvedEquationalGlobal {
                 interface: ResolvedExternalInterface {
                     fixed_effects: None,
@@ -32157,6 +32240,10 @@ mod tests {
         });
         let exports = ExportSummary {
             module,
+            contracts: Default::default(),
+            named_laws: None,
+            interface_laws: Vec::new(),
+            law_methods: Default::default(),
             terms: HashMap::new(),
             term_order: Vec::new(),
             nominals: HashMap::new(),
@@ -32206,6 +32293,8 @@ mod tests {
                 interface_facts: Box::new([]),
                 implementation_facts: Box::new([]),
                 exports,
+                contracts: Default::default(),
+                contract_proofs: crate::contract::ModuleProofs::default(),
                 typed_fragment: None,
             },
         );
@@ -32311,6 +32400,7 @@ mod tests {
                     effects: Vec::new(),
                     implementations: Vec::new(),
                     definitions: vec![ResolvedDefinition {
+                        contract: None,
                         kind: ResolvedDefinitionKind::Equational(ResolvedEquationalGlobal {
                             interface: ResolvedExternalInterface {
                                 fixed_effects: None,
@@ -32351,6 +32441,7 @@ mod tests {
                 drop(raw_module);
 
                 let definition = CheckedDefinition::new(ResolvedDefinition {
+                    contract: None,
                     kind: ResolvedDefinitionKind::Equational(ResolvedEquationalGlobal {
                         interface: ResolvedExternalInterface {
                             fixed_effects: None,

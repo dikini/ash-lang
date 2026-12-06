@@ -15,8 +15,8 @@ use crate::{
     types::{
         AuthorityContract, AuthorityStep, EffectRow, EffectRowVariable, FunctionTypeView, Kind,
         KindedArgument, ScopeAtom, ScopePhase, ScopeSupport, SupportAtom, Type, TypeStructureNode,
-        TypeVariableId, TypeWorkBudget, ValueUsage, visit_argument_structure_with_budget,
-        visit_type_structure_with_budget,
+        TypeVariableId, TypeWorkBudget, ValueUsage, same_type_with_budget,
+        visit_argument_structure_with_budget, visit_type_structure_with_budget,
     },
 };
 
@@ -870,6 +870,31 @@ impl<'a> State<'a> {
         }
         Ok(())
     }
+    fn apply_call(
+        &mut self,
+        metadata: &Metadata<'_>,
+        callee: &Type,
+        argument: &Type,
+        result: &Type,
+        work: &mut TypeWorkBudget,
+    ) -> Result<(), UsageError> {
+        let view = function_view(callee, work)?
+            .ok_or_else(|| UsageError::rule("an application lacks a callable contract"))?;
+        metadata.restrict(argument, view.domain(), work)?;
+        metadata.restrict(view.value(), result, work)?;
+        self.require_value(metadata, view.domain(), work)?;
+        let contract = metadata
+            .registry
+            .formed_callable_authority_with_scope_lookup_with_budget(
+                callee,
+                &|id| metadata.scope_parameters.contains(&id),
+                work,
+            )
+            .map_err(failure)?;
+        self.apply(metadata, &contract, work)?;
+        self.accept_call_result(metadata, view.value(), work)
+    }
+
     fn join(&mut self, other: Self, work: &mut TypeWorkBudget) -> Result<(), UsageError> {
         charge(
             work,
@@ -942,6 +967,71 @@ enum Task<'a> {
     EndBranch(Branch<'a>, &'a CorePattern),
     EndScope(ScopeAtom, usize, NodeId),
     EndAbstraction(usize, usize),
+}
+
+/// Typed result bindings and the exact operand of an optional retirement.
+pub(crate) struct ScopeRetirement<'a> {
+    pub(crate) bindings: [&'a TypedBinder; 2],
+    pub(crate) argument: &'a TypedBinder,
+    pub(crate) callee: &'a Type,
+}
+
+/// Inspect a fresh Scope at a Unit-domain body with an empty entry frame.
+/// Source checking authenticates the direct calls and their operands.
+pub(crate) fn phase_after_scope_prefix(
+    registry: &ResolvedRegistry,
+    scope: ScopeAtom,
+    callee: &Type,
+    result: &Type,
+    retirement: Option<ScopeRetirement<'_>>,
+    work: &mut TypeWorkBudget,
+) -> Result<Option<ScopePhase>, UsageError> {
+    let metadata = Metadata {
+        registry,
+        scope_parameters: HashSet::new(),
+    };
+    let mut state = State::default();
+    state.phases.open_fresh(scope, &[], work).map_err(failure)?;
+    add_name(&mut state.names, scope, work)?;
+    for ty in [callee, result] {
+        metadata.formed(ty, work)?;
+        state.require_names(&metadata.names(ty, work)?, work)?;
+    }
+    state.require_value(&metadata, callee, work)?;
+    state.apply_call(&metadata, callee, &Type::Unit, result, work)?;
+    state.require_value(&metadata, result, work)?;
+    if let Some(retirement) = retirement {
+        let Type::Tuple(fields) = result else {
+            return Ok(None);
+        };
+        let [left, right] = fields.as_ref() else {
+            return Ok(None);
+        };
+        for (binding, field) in retirement.bindings.into_iter().zip([left, right]) {
+            if !same_type_with_budget(binding.ty(), field, work)
+                .map_err(|()| UsageError::resource())?
+            {
+                return Ok(None);
+            }
+            state.introduce(binding, &metadata, work)?;
+        }
+        let argument = retirement.argument;
+        if !state.mandatory.contains_key(&argument.id()) {
+            return Ok(None);
+        }
+        metadata.formed(retirement.callee, work)?;
+        state.require_names(&metadata.names(retirement.callee, work)?, work)?;
+        state.require_value(&metadata, retirement.callee, work)?;
+        state.move_value(argument.id(), argument.ty(), &metadata, work)?;
+        state.apply_call(
+            &metadata,
+            retirement.callee,
+            argument.ty(),
+            &Type::Unit,
+            work,
+        )?;
+    }
+    state.phases.phase(scope, work).map_err(failure)
 }
 
 /// Private body-check contract: each invocation validates the callable rho and
@@ -1533,26 +1623,13 @@ pub(super) fn check<F: CoreOperationFamily>(
                     if let Some(PureExprKind::Computation(PureComputation::Apply(application))) =
                         F::pure(&stored.kind)
                     {
-                        let callee = &nodes[application.function().value() as usize].ty;
-                        let view = function_view(callee, work)?.ok_or_else(|| {
-                            UsageError::rule("an application lacks a callable contract")
-                        })?;
-                        metadata.restrict(
+                        state.apply_call(
+                            &metadata,
+                            &nodes[application.function().value() as usize].ty,
                             &nodes[application.argument().value() as usize].ty,
-                            view.domain(),
+                            &stored.ty,
                             work,
                         )?;
-                        metadata.restrict(view.value(), &stored.ty, work)?;
-                        state.require_value(&metadata, view.domain(), work)?;
-                        let chi = registry
-                            .formed_callable_authority_with_scope_lookup_with_budget(
-                                callee,
-                                &|id| metadata.scope_parameters.contains(&id),
-                                work,
-                            )
-                            .map_err(failure)?;
-                        state.apply(&metadata, &chi, work)?;
-                        state.accept_call_result(&metadata, view.value(), work)?;
                     } else if let Some(chi) = F::native_authority_contract(
                         &stored.kind,
                         registry,

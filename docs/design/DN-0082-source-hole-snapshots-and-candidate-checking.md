@@ -5,9 +5,14 @@
 - Related: [DN-0074](DN-0074-algebraic-indices-laws-and-program-calculation.md),
   [DN-0080](DN-0080-late-stage-0-readiness.md),
   [DN-0081](DN-0081-stage-0-laws-and-contracts.md),
+  [CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md),
+  [AD-0021](../decisions/AD-0021-revision-bound-compiler-services.md),
   [AD-0019](../decisions/AD-0019-verified-core-modules-and-incremental-cache.md)
 
 > This note records an exploratory design.
+
+[AD-0021](../decisions/AD-0021-revision-bound-compiler-services.md) records
+the accepted compiler service contract.
 
 ## Question
 
@@ -39,26 +44,26 @@ selections. [Hole rules](../../spec/static-semantics.md#named-source-holes) ·
   compilation. A client sees a description of a compiler-owned context.
   Checking never reconstructs authority from client-rendered facts.
 
-## Candidate directions
+## Proposed tool contract
 
 ### Snapshot and inspection
 
-Compare rechecking from an immutable source revision with cloning the
-inference context captured at a hole. Start with immutable source and
-verified dependency inputs plus the checker-owned obligation descriptor.
-Re-run the containing check with a candidate overlay. This keeps inference
-state private and provides a serial reference for measuring whether a saved
-checkpoint is worth retaining.
+Capture a revision of the entry, named roots, source bytes, and exact
+dependency inputs from disk. Selections are read-only overlays, supplied
+explicitly. A revision includes the checking modes and the compiler basis.
+The host can store immutable inputs and recheck with an overlay or retain a
+checker checkpoint if the returned decisions are equivalent.
 
 Identify a snapshot by its admitted workspace inputs, compiler/checking
 basis, exact source revision, resolved module graph and dependency facts,
 selected syntax/transformer inputs, and relevant modes and hole selections.
 Identify a hole by module, source coordinate and label within that revision.
-A bare label is ambiguous when repeated. Either explicitly operate on the
-retained revision or report stale/expired state when current inputs differ.
-Source edits, dependency or policy changes, and session loss must never
-silently rebind a handle. Reuse shared read-only artifacts only under the
-existing matching-input rules.
+A bare label is ambiguous when repeated. For a live request, compare current
+inputs before using the handle and report a changed input as stale. An
+expired or unknown handle reports unavailable context. Results identify the
+revision that supplied their inputs, including when a file changes after
+the request has begun. Reuse shared read-only artifacts under the existing
+matching-input rules.
 [AD-0019](../decisions/AD-0019-verified-core-modules-and-incremental-cache.md#producer-reuse-for-selected-hole-expressions)
 
 Expose the zonked expected value type and effect row, the entering Scope
@@ -83,7 +88,7 @@ authorized law instances with their subject, proof status and premise IDs.
 
 ### Relevance and rendering
 
-Compare the full visible context with a compact display projection.
+Return a compact display projection of the full visible context.
 Seed reachability with the goal, phases, evidence, residual equations,
 and enclosing obligations that can change candidate admission. Always
 include mandatory use constraints. Follow resolved binder and premise
@@ -135,6 +140,25 @@ through explicit replay to become a publishable artifact and may be retained
 by the existing cache path. Bind the replay to the checked revision, hole,
 candidate, and frozen sibling selections. When the request targets current
 inputs and they differ, report the selection as stale.
+
+### Selection and replay
+
+A selection returned by the service binds the revision, exact hole coordinate,
+ordered candidate position and text, and digest of its fixed sibling choices.
+The service issues a selection only for a conclusively checked trial. A
+selection can add one fill to a revision. Applying it checks its binding and
+produces the revision with the new selection included. Inspect or fill the
+next hole using that revision. The server keeps both revisions immutable
+while their handles are live.
+
+A saved replay stores the exact inputs or their fingerprints alongside the
+selections. Exact replay requires a matching compiler, sources, import graph,
+evidence, syntax inputs, policy, and other selections. A client may supply
+the same snippets as ordinary new checking inputs after an edit. Those inputs
+take the full normal checking path and receive results for the new revision.
+The persisted replay is portable checking input and carries no Core admission
+authority. A complete selected entry must still cross module publication,
+linking, and independent Core validation.
 
 ## Evidence and experiments
 

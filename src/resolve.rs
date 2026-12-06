@@ -432,7 +432,11 @@ impl Drop for ResolvedPatternBuffer {
     }
 }
 
-struct ResolvedDeclarationBuffer(Vec<ResolvedLocalDeclaration>);
+#[derive(Default)]
+struct ResolvedDeclarationBuffer(
+    Vec<ResolvedLocalDeclaration>,
+    Vec<crate::contract::ResolvedBlockAssumption>,
+);
 
 impl Deref for ResolvedDeclarationBuffer {
     type Target = Vec<ResolvedLocalDeclaration>;
@@ -448,7 +452,7 @@ impl ResolvedDeclarationBuffer {
     }
 
     fn split_off(&mut self, at: usize) -> Self {
-        Self(self.0.split_off(at))
+        Self(self.0.split_off(at), Vec::new())
     }
 
     fn into_vec(mut self) -> Vec<ResolvedLocalDeclaration> {
@@ -1716,6 +1720,11 @@ pub(crate) fn resolve_module_with_synthesis<'a>(
         }),
         Some(expansion),
     )
+    .map(|mut resolved| {
+        resolved.test_guard = synthesis.and_then(|session| session.test_guard_for(loaded));
+        resolved.test_law = synthesis.and_then(|session| session.test_law_for(loaded));
+        resolved
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1882,6 +1891,9 @@ fn finish_module_resolution(
         admission.quote_sites,
         admission.advance_sites,
     );
+    if let Some(laws) = admission.laws {
+        resolved.laws = *laws;
+    }
     resolved
         .retain_defining_sources(
             loaded.retained_source(),
@@ -1940,6 +1952,7 @@ enum ResolvedModuleAdmission {
 }
 
 struct ResolvedModuleCandidate {
+    laws: Option<Box<crate::contract::ResolvedLaws>>,
     parts: ResolvedModuleParts,
     constructor_payload_provenance: Vec<Vec<ConstructorPayloadProvenance>>,
     written_effect_arities: Vec<WrittenEffectArity>,
@@ -2246,6 +2259,11 @@ fn resolve_module_names_with_budget<'a>(
                 dependencies,
             )?;
         }
+        let laws = if rejected_contract.is_none() {
+            resolver.prepare_module_laws(surface, &declarations.interfaces, dependencies)?
+        } else {
+            None
+        };
         let imported = std::mem::take(&mut resolver.imported);
         let export_candidate = if rejected_contract.is_none() {
             build_export_candidate(
@@ -2348,6 +2366,7 @@ fn resolve_module_names_with_budget<'a>(
             ));
         }
         let candidate = ResolvedModuleCandidate {
+            laws,
             parts: ResolvedModuleParts {
                 module,
                 registry,
@@ -7369,6 +7388,11 @@ impl Resolver<'_, '_> {
         capture_graph_visits: &mut CaptureGraphVisits<'a>,
         owner: Option<SyntaxOwnerLookup<'_>>,
     ) -> Result<(), ResolveError> {
+        if let Some(contract) = summary.contracts.get(&exported.binder) {
+            self.imported
+                .contracts
+                .insert(exported.binder, Arc::clone(contract));
+        }
         #[cfg(test)]
         if let Some(owner) = owner {
             CHECKED_CAPTURE_OBSERVER.with(|observer| {
@@ -10365,6 +10389,7 @@ impl Resolver<'_, '_> {
                         let binder =
                             self.allocate_global_name(&name.text, name.span, symbol.span, 0)?;
                         foreign_callables.0.push(ResolvedDefinition {
+                            contract: None,
                             kind: ResolvedDefinitionKind::ForeignCallable(
                                 crate::resolved::ResolvedForeignCallable {
                                     name: binder,
@@ -10922,12 +10947,18 @@ impl Resolver<'_, '_> {
                 };
                 Ok(kind)
             })();
+            let contract = kind
+                .as_ref()
+                .ok()
+                .map(|_| self.resolve_contract(definition))
+                .transpose();
             self.type_scopes.truncate(type_scope_checkpoint);
             self.syntax_type_scopes
                 .truncate(syntax_type_scope_checkpoint);
             let kind = kind?;
             definitions.0.push(ResolvedDefinition {
                 kind,
+                contract: contract?.flatten(),
                 span: definition.span,
             });
         }
@@ -11097,6 +11128,7 @@ impl Resolver<'_, '_> {
                 let mut name = self.allocate_global_name(name, surface.span, surface.span, 0)?;
                 name.origin = crate::compiler_syntax::origin(surface.span);
                 definitions.0.push(ResolvedDefinition {
+                    contract: None,
                     kind: ResolvedDefinitionKind::CompilerSyntaxCallable(
                         crate::resolved::ResolvedCompilerSyntaxCallable {
                             name,
@@ -13747,6 +13779,451 @@ impl Resolver<'_, '_> {
 
     // Keep window-only lookup temporaries off ordinary expression frames.
 
+    fn resolve_interface_laws(
+        &mut self,
+        written: &[SurfaceInterfaceDeclaration],
+        resolved: &[ResolvedInterfaceDeclaration],
+        laws: &mut crate::contract::ResolvedLaws,
+    ) -> Result<(), ResolveError> {
+        use crate::contract::ResolvedInterfaceLaw;
+        let named: HashMap<_, _> = laws
+            .declarations
+            .iter()
+            .map(|law| (law.name.as_str(), law))
+            .collect();
+        for (written, resolved) in written.iter().zip(resolved) {
+            if written.laws.is_empty() {
+                continue;
+            }
+            let checkpoint = self.type_scopes.len();
+            let syntax_checkpoint = self.syntax_type_scopes.len();
+            self.push_prepared_type_scope(
+                &[(&resolved.parameters, Some(&written.parameters))],
+                written.span,
+                None,
+            )?;
+            let result = (|| {
+                for instance in &written.laws {
+                    let law = match &instance.law {
+                        SurfaceReference::Unqualified(name) => {
+                            named.get(name.text.as_str()).copied()
+                        }
+                        _ => None,
+                    }
+                    .ok_or_else(|| {
+                        error(
+                            ResolveReason::UnknownName,
+                            instance.span,
+                            "this interface law is unavailable",
+                        )
+                    })?;
+                    let types = instance
+                        .types
+                        .iter()
+                        .map(|ty| self.resolve_type(ty))
+                        .collect::<Result<_, _>>()?;
+                    let arguments = instance
+                        .arguments
+                        .iter()
+                        .map(|argument| self.resolve_expr(argument))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    for argument in &arguments {
+                        if let ResolvedExprKind::Occurrence(occurrence) = &argument.kind
+                            && let ResolvedTermName::Method(method) = occurrence.term
+                            && method.interface() != resolved.id
+                        {
+                            return Err(error(
+                                ResolveReason::UnknownName,
+                                argument.span,
+                                "an interface law requires a method from its own interface",
+                            ));
+                        }
+                    }
+                    laws.requirements.push(Arc::new(ResolvedInterfaceLaw {
+                        owner: resolved.id,
+                        parameters: resolved
+                            .parameters
+                            .iter()
+                            .map(|parameter| parameter.id)
+                            .collect(),
+                        law: Arc::clone(law),
+                        types,
+                        arguments,
+                        span: instance.span,
+                    }));
+                }
+                Ok(())
+            })();
+            self.type_scopes.truncate(checkpoint);
+            self.syntax_type_scopes.truncate(syntax_checkpoint);
+            result?;
+        }
+        Ok(())
+    }
+
+    // Keep owning law preparation temporaries off the ordinary resolver stack.
+    #[inline(never)]
+    fn prepare_module_laws(
+        &mut self,
+        surface: &SurfaceModule,
+        interfaces: &[ResolvedInterfaceDeclaration],
+        dependencies: &[DependencyExports<'_>],
+    ) -> Result<Option<Box<crate::contract::ResolvedLaws>>, ResolveError> {
+        if surface.logic_declarations.is_empty()
+            && surface
+                .interfaces
+                .iter()
+                .all(|member| member.laws.is_empty())
+            && dependencies.iter().all(|dependency| {
+                dependency.summary.law_methods.is_empty()
+                    && dependency.summary.interface_laws.is_empty()
+            })
+        {
+            return Ok(None);
+        }
+
+        let mut qualified = HashMap::new();
+        if !surface.logic_declarations.is_empty() {
+            for (import, dependency) in surface.imports.iter().zip(
+                dependencies
+                    .iter()
+                    .filter(|dependency| !dependency.edge.is_compiler_private()),
+            ) {
+                if let SurfaceImportSelection::Qualified { alias } = &import.selection
+                    && let Some(laws) = dependency.summary.named_laws.as_deref()
+                {
+                    self.type_work.charge(1).map_err(|()| {
+                        export_candidate_resource_error(
+                            import.span,
+                            "imported named-law work exhausted",
+                        )
+                    })?;
+                    qualified.insert(alias.text.as_str(), laws);
+                }
+            }
+        }
+        let mut laws = self.resolve_law_declarations(&surface.logic_declarations, &qualified)?;
+        self.resolve_interface_laws(&surface.interfaces, interfaces, &mut laws)?;
+        for dependency in dependencies {
+            for (id, method) in &dependency.summary.law_methods {
+                self.type_work.charge(1).map_err(|()| {
+                    error(
+                        ResolveReason::TypeResourceExhausted,
+                        surface.span,
+                        "imported law evidence work exhausted",
+                    )
+                })?;
+                laws.method_definitions
+                    .entry(*id)
+                    .or_insert_with(|| Arc::clone(method));
+            }
+            for requirement in &dependency.summary.interface_laws {
+                self.type_work.charge(1).map_err(|()| {
+                    error(
+                        ResolveReason::TypeResourceExhausted,
+                        surface.span,
+                        "imported interface law work exhausted",
+                    )
+                })?;
+                if !laws
+                    .requirements
+                    .iter()
+                    .any(|existing| Arc::ptr_eq(existing, requirement))
+                {
+                    laws.requirements.push(Arc::clone(requirement));
+                }
+            }
+        }
+        Ok(Some(Box::new(laws)))
+    }
+
+    fn resolve_law_declarations(
+        &mut self,
+        source: &[crate::contract::SurfaceLawDeclaration],
+        qualified: &HashMap<&str, &crate::contract::NamedLaws>,
+    ) -> Result<crate::contract::ResolvedLaws, ResolveError> {
+        use crate::contract::{ResolvedLaw, ResolvedLawProof, ResolvedLaws, SurfaceLawDeclaration};
+        let mut laws = ResolvedLaws::default();
+        let mut law_names = HashMap::new();
+        let mut proof_names = HashMap::new();
+        let mut definitions = Vec::new();
+        for declaration in source {
+            let (names, name) = match declaration {
+                SurfaceLawDeclaration::Law { name, .. } => (&mut law_names, name),
+                SurfaceLawDeclaration::Proof { name, .. } => (&mut proof_names, name),
+            };
+            let binder = self.allocate_contextual_binder(name)?;
+            if names.insert(name.text.clone(), binder.id).is_some() {
+                return Err(error(
+                    ResolveReason::DuplicatePatternBinder,
+                    name.span,
+                    "this logical name is already declared",
+                ));
+            }
+            definitions.push(binder);
+        }
+        let unavailable = |reference: &SurfaceReference| {
+            error(
+                ResolveReason::UnknownName,
+                reference.member().span,
+                "this logical name is unavailable",
+            )
+        };
+        let resource = |reference: &SurfaceReference| {
+            export_candidate_resource_error(reference.span(), "imported named-law work exhausted")
+        };
+        for (declaration, binder) in source.iter().zip(definitions) {
+            match declaration {
+                SurfaceLawDeclaration::Law {
+                    public,
+                    name,
+                    types,
+                    parameters,
+                    proposition,
+                } => {
+                    validate_explicit_type_parameters(Some(types))?;
+                    let type_parameters = types
+                        .iter()
+                        .map(|parameter| {
+                            self.allocate_type_variable(
+                                &parameter.name,
+                                parameter.kind.as_ref(),
+                                Kind::Type,
+                            )
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let type_checkpoint = self.type_scopes.len();
+                    let syntax_checkpoint = self.syntax_type_scopes.len();
+                    let term_checkpoint = self.scopes.len();
+                    self.push_prepared_type_scope(
+                        &[(&type_parameters, Some(types))],
+                        name.span,
+                        None,
+                    )?;
+                    let resolved = (|| {
+                        let mut parameters_seen = HashSet::new();
+                        let mut binders = Vec::new();
+                        let mut typed = Vec::new();
+                        for parameter in parameters {
+                            let source = &parameter.binder.name;
+                            if !parameters_seen.insert((&source.text, source.introduction)) {
+                                return Err(error(
+                                    ResolveReason::DuplicatePatternBinder,
+                                    source.span,
+                                    "this logical parameter is already declared",
+                                ));
+                            }
+                            let binder = self.allocate_contextual_binder(source)?;
+                            typed.push((binder.id, self.resolve_type(&parameter.annotation)?));
+                            binders.push(binder);
+                        }
+                        self.push_binder_scope_many(&binders);
+                        Ok((typed, self.resolve_proposition(proposition)?))
+                    })();
+                    self.scopes.truncate(term_checkpoint);
+                    self.type_scopes.truncate(type_checkpoint);
+                    self.syntax_type_scopes.truncate(syntax_checkpoint);
+                    let (parameters, proposition) = resolved?;
+                    laws.declarations.push(Arc::new(ResolvedLaw {
+                        public: *public,
+                        name: binder.spelling,
+                        binder: binder.id,
+                        types: type_parameters,
+                        parameters,
+                        proposition,
+                    }));
+                }
+                SurfaceLawDeclaration::Proof {
+                    public,
+                    name: _,
+                    instance,
+                    premises,
+                    assumed,
+                } => {
+                    let law = match &instance.law {
+                        SurfaceReference::Unqualified(name) => *law_names
+                            .get(&name.text)
+                            .ok_or_else(|| unavailable(&instance.law))?,
+                        SurfaceReference::Qualified(name) => {
+                            let law = qualified
+                                .get(name.qualifier.text.as_str())
+                                .and_then(|owner| owner.declarations.get(&name.member.text))
+                                .ok_or_else(|| unavailable(&instance.law))?;
+                            self.type_work
+                                .charge(1)
+                                .map_err(|()| resource(&instance.law))?;
+                            laws.imported_declarations
+                                .entry(law.source.binder)
+                                .or_insert_with(|| Arc::clone(law));
+                            law.source.binder
+                        }
+                    };
+                    let types = instance
+                        .types
+                        .iter()
+                        .map(|ty| self.resolve_type(ty))
+                        .collect::<Result<_, _>>()?;
+                    let arguments = instance
+                        .arguments
+                        .iter()
+                        .map(|argument| self.resolve_expr(argument))
+                        .collect::<Result<_, _>>()?;
+                    let premises = premises
+                        .iter()
+                        .map(|premise| match premise {
+                            SurfaceReference::Unqualified(name) => proof_names
+                                .get(&name.text)
+                                .copied()
+                                .ok_or_else(|| unavailable(premise)),
+                            SurfaceReference::Qualified(name) => {
+                                let proof = qualified
+                                    .get(name.qualifier.text.as_str())
+                                    .and_then(|owner| owner.proofs.get(&name.member.text))
+                                    .ok_or_else(|| unavailable(premise))?;
+                                self.type_work.charge(1).map_err(|()| resource(premise))?;
+                                laws.imported_proofs
+                                    .entry(proof.binder)
+                                    .or_insert_with(|| Arc::clone(proof));
+                                Ok(proof.binder)
+                            }
+                        })
+                        .collect::<Result<_, _>>()?;
+                    laws.proofs.push(ResolvedLawProof {
+                        public: *public,
+                        assumed: *assumed,
+                        binder: binder.id,
+                        name: binder.spelling,
+                        law,
+                        types,
+                        arguments,
+                        premises,
+                        span: instance.span,
+                    });
+                }
+            }
+        }
+        Ok(laws)
+    }
+
+    fn resolve_contract(
+        &mut self,
+        definition: &SurfaceDefinition,
+    ) -> Result<Option<Box<crate::contract::ResolvedContract>>, ResolveError> {
+        use crate::contract::{Clauses, ResolvedContract};
+        let clauses = &definition.contract;
+        if clauses.is_empty() {
+            return Ok(None);
+        }
+        let arg = self.allocate_binder("arg", definition.span)?;
+        let result = self.allocate_binder("result", definition.span)?;
+        let checkpoint = self.scopes.len();
+        let resolved = (|| {
+            self.push_binder_scope_many(std::slice::from_ref(&arg));
+            let requires = clauses
+                .requires
+                .as_ref()
+                .map(|p| self.resolve_proposition(p))
+                .transpose()?;
+            self.push_binder_scope_many(std::slice::from_ref(&result));
+            let ensures = clauses
+                .ensures
+                .as_ref()
+                .map(|p| self.resolve_proposition(p))
+                .transpose()?;
+            Ok(Some(Box::new(ResolvedContract {
+                arg: arg.id,
+                result: result.id,
+                clauses: Clauses {
+                    requires,
+                    ensures,
+                    assumed: clauses.assumed,
+                },
+            })))
+        })();
+        self.scopes.truncate(checkpoint);
+        resolved
+    }
+
+    fn resolve_proposition(
+        &mut self,
+        proposition: &crate::contract::SurfaceProposition,
+    ) -> Result<crate::contract::ResolvedProposition, ResolveError> {
+        use crate::contract::{Formula, Proposition};
+        let kind = match &proposition.kind {
+            Formula::Boolean(term) => Formula::Boolean(self.resolve_expr(term)?),
+            Formula::Compare(relation, left, right) => Formula::Compare(
+                *relation,
+                self.resolve_expr(left)?,
+                self.resolve_expr(right)?,
+            ),
+            Formula::And(items) => Formula::And(
+                items
+                    .iter()
+                    .map(|p| self.resolve_proposition(p))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Formula::Or(items) => Formula::Or(
+                items
+                    .iter()
+                    .map(|p| self.resolve_proposition(p))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Formula::Implies(left, right) => Formula::Implies(
+                Box::new(self.resolve_proposition(left)?),
+                Box::new(self.resolve_proposition(right)?),
+            ),
+            Formula::Not(item) => Formula::Not(Box::new(self.resolve_proposition(item)?)),
+            Formula::Forall(parameters, body) => {
+                let mut binders = Vec::new();
+                let mut types = Vec::new();
+                let mut names = HashSet::new();
+                for parameter in parameters {
+                    let name = &parameter.binder.name;
+                    if !names.insert((&name.text, name.introduction)) {
+                        return Err(error(
+                            ResolveReason::DuplicatePatternBinder,
+                            name.span,
+                            "a universal binder occurs twice",
+                        ));
+                    }
+                    let binder = self.allocate_contextual_binder(name)?;
+                    types.push((binder.id, self.resolve_type(&parameter.annotation)?));
+                    binders.push(binder);
+                }
+                let checkpoint = self.scopes.len();
+                self.push_binder_scope_many(&binders);
+                let body = self.resolve_proposition(body);
+                self.scopes.truncate(checkpoint);
+                Formula::Forall(types, Box::new(body?))
+            }
+            Formula::Match(term, arms) => {
+                let subject = self.resolve_expr(term)?;
+                let mut resolved = Vec::new();
+                for (pattern, body) in arms {
+                    let (mut patterns, binders) =
+                        self.resolve_pattern_vector(std::slice::from_ref(pattern))?;
+                    let pattern = patterns.pop().ok_or_else(|| {
+                        error(
+                            ResolveReason::InternalState,
+                            pattern.span,
+                            "logical match has no resolved pattern",
+                        )
+                    })?;
+                    let checkpoint = self.scopes.len();
+                    self.push_binder_scope_many(&binders);
+                    let body = self.resolve_proposition(body);
+                    self.scopes.truncate(checkpoint);
+                    resolved.push((pattern, body?));
+                }
+                Formula::Match(subject, resolved)
+            }
+        };
+        Ok(Proposition {
+            kind,
+            span: proposition.span,
+        })
+    }
+
     fn resolve_expr(&mut self, expression: &SurfaceExpr) -> Result<ResolvedExpr, ResolveError> {
         self.resolve_work(ResolveTask::VisitExpr(expression))
     }
@@ -13801,7 +14278,8 @@ impl Resolver<'_, '_> {
             .iter()
             .map(|(name, binding)| (name.clone(), binding.term))
             .collect();
-        if disabled || input.is_some() {
+        let fixed = session.is_some_and(crate::driver::synthesis::SynthesisSession::fixed_choices);
+        if disabled || input.is_some() || fixed {
             let mut candidates = Vec::new();
             let mut rejected = Vec::new();
             let mut selected = None;
@@ -13832,13 +14310,30 @@ impl Resolver<'_, '_> {
                         Ok(expression) => {
                             let previous =
                                 std::mem::replace(&mut self.allow_synthesis_holes, false);
-                            let result = self
-                                .resolve_expr(&expression)
-                                .map_err(|error| error.to_string());
+                            let result = self.resolve_expr(&expression);
                             self.allow_synthesis_holes = previous;
-                            result
+                            match result {
+                                Ok(expression) => Ok(expression),
+                                Err(error) if !fixed || error.is_source_rejection() => {
+                                    Err((error.reason.to_string(), error.to_string()))
+                                }
+                                Err(error) => return Err(error),
+                            }
                         }
-                        Err(error) => Err(error.to_owned()),
+                        Err(crate::parser::HoleCandidateError::Rejected(reason)) => {
+                            Err(("synthesis.candidate-syntax".into(), reason.to_owned()))
+                        }
+                        Err(crate::parser::HoleCandidateError::Exhausted) if fixed => {
+                            return Err(error(
+                                ResolveReason::TypeResourceExhausted,
+                                span,
+                                "candidate parsing exceeded its syntax work limit",
+                            ));
+                        }
+                        Err(crate::parser::HoleCandidateError::Exhausted) => Err((
+                            "synthesis.candidate-syntax".into(),
+                            "candidate is not one well-formed Ash expression".to_owned(),
+                        )),
                     };
                     match expression {
                         Ok(expression) => {
@@ -13851,11 +14346,14 @@ impl Resolver<'_, '_> {
                                 kind_error: Default::default(),
                             });
                         }
-                        Err(message) => rejected.push(crate::driver::synthesis::CandidateReport {
-                            expression: text.clone(),
-                            status: crate::driver::synthesis::CandidateStatus::Rejected,
-                            diagnostic: Some(message),
-                        }),
+                        Err((code, message)) => {
+                            rejected.push(crate::driver::synthesis::CandidateReport {
+                                expression: text.clone(),
+                                status: crate::driver::synthesis::CandidateStatus::Rejected,
+                                diagnostic: Some(message),
+                                diagnostic_code: fixed.then_some(code),
+                            });
+                        }
                     }
                 }
             }
@@ -14010,13 +14508,23 @@ impl Resolver<'_, '_> {
                 let declaration_start = declarations.len();
                 tasks.push(ResolveTask::FinishBlock {
                     declaration_start,
+                    assumption_start: declarations.1.len(),
                     scope_checkpoint,
                     nominal_scope_checkpoint,
                     constructor_scope_checkpoint,
                     span: block.span,
                 });
                 tasks.push(ResolveTask::source_result(&block.result));
-                for declaration in block.declarations.iter().rev() {
+                let mut assumptions = block.assumptions().iter().rev().peekable();
+                for (index, declaration) in block.declarations.iter().enumerate().rev() {
+                    while assumptions
+                        .peek()
+                        .is_some_and(|site| site.before == index + 1)
+                    {
+                        if let Some(site) = assumptions.next() {
+                            tasks.push(ResolveTask::VisitBlockAssumption(site));
+                        }
+                    }
                     match declaration {
                         SurfaceLocalDeclaration::Evidence(source) => {
                             tasks.push(ResolveTask::VisitLexicalEvidence(source));
@@ -14033,6 +14541,43 @@ impl Resolver<'_, '_> {
                         }
                     }
                 }
+                for site in assumptions {
+                    if site.before != 0 {
+                        return Err(error(
+                            ResolveReason::InternalState,
+                            site.proposition.span,
+                            "block assumption lost its lexical position",
+                        ));
+                    }
+                    tasks.push(ResolveTask::VisitBlockAssumption(site));
+                }
+            }
+
+            ResolveTask::VisitBlockAssumption(site) => {
+                let span = site.proposition.span;
+                if self.active_expansions != 0 {
+                    return Err(error(
+                        ResolveReason::InvalidSyntaxTransformer,
+                        span,
+                        "a block assumption requires ordinary callable source",
+                    ));
+                }
+                self.type_work.charge(1).map_err(|()| {
+                    error(
+                        ResolveReason::TypeResourceExhausted,
+                        span,
+                        "block assumption retention exceeded its type-work budget",
+                    )
+                })?;
+                let binder = self.allocate_binder("assume", span)?.id;
+                let proposition = self.resolve_proposition(&site.proposition)?;
+                declarations
+                    .1
+                    .push(crate::contract::ResolvedBlockAssumption {
+                        before: site.before,
+                        binder,
+                        proposition: Box::new(proposition),
+                    });
             }
 
             ResolveTask::VisitRecursiveGroup(group) => {
@@ -14601,6 +15146,9 @@ impl Resolver<'_, '_> {
                 block
                     .declarations
                     .insert(0, ResolvedLocalDeclaration::Scope(identity));
+                for assumption in &mut block.assumptions {
+                    assumption.before += 1;
+                }
                 block.span = span;
                 self.lexical_nominal_scopes.truncate(checkpoint);
                 expressions.push(ResolvedExpr {
@@ -14611,6 +15159,7 @@ impl Resolver<'_, '_> {
             }
             ResolveTask::FinishBlock {
                 declaration_start,
+                assumption_start,
                 scope_checkpoint,
                 nominal_scope_checkpoint,
                 constructor_scope_checkpoint,
@@ -14639,6 +15188,7 @@ impl Resolver<'_, '_> {
                     }));
                 }
                 let block_declarations = declarations.split_off(declaration_start).into_vec();
+                let assumptions = declarations.1.split_off(assumption_start);
                 self.scopes.truncate(scope_checkpoint);
                 self.lexical_nominal_scopes
                     .truncate(nominal_scope_checkpoint);
@@ -14647,6 +15197,7 @@ impl Resolver<'_, '_> {
                 expressions.push(ResolvedExpr {
                     diagnostic: None,
                     kind: ResolvedExprKind::Block(ResolvedBlock {
+                        assumptions,
                         declarations: block_declarations,
                         result: Box::new(result.into_inner()),
                         span,
@@ -14729,7 +15280,7 @@ impl Resolver<'_, '_> {
         let initial_span = initial.span();
         let mut tasks = ResolveTaskBuffer(vec![initial]);
         let mut expressions = ResolvedExpressionBuffer(Vec::new());
-        let mut declarations = ResolvedDeclarationBuffer(Vec::new());
+        let mut declarations = ResolvedDeclarationBuffer::default();
 
         while let Some(task) = tasks.pop() {
             match task {
@@ -14755,6 +15306,15 @@ impl Resolver<'_, '_> {
                     if let SurfaceExprKind::Match(match_expression) = &expression.kind {
                         self.visit_match_expression(
                             match_expression,
+                            expression.span,
+                            &mut expressions,
+                        )?;
+                    } else if let SurfaceExprKind::SyntaxInvocation { name, captures } =
+                        &expression.kind
+                    {
+                        self.visit_syntax_invocation(
+                            name,
+                            captures,
                             expression.span,
                             &mut expressions,
                         )?;
@@ -14856,6 +15416,86 @@ impl Resolver<'_, '_> {
         Ok(())
     }
 
+    // Keep recursive expansion outside the ordinary expression dispatch frame.
+    #[inline(never)]
+    fn visit_syntax_invocation(
+        &mut self,
+        name: &SurfaceName,
+        captures: &[crate::surface::SurfaceSyntaxCapture],
+        span: Span,
+        expressions: &mut ResolvedExpressionBuffer,
+    ) -> Result<(), ResolveError> {
+        if self.active_expansions >= crate::parser::STRUCTURAL_DEPTH_LIMIT {
+            let definition = if crate::syntax::has_quoted_capture(captures) {
+                self.syntax_expansion
+                    .as_deref_mut()
+                    .ok_or_else(|| {
+                        error(
+                            ResolveReason::InternalState,
+                            span,
+                            "the syntax expansion is unavailable",
+                        )
+                    })?
+                    .quoted_selection_span(name, captures, span)
+                    .map_err(|()| {
+                        error(
+                            ResolveReason::InternalState,
+                            span,
+                            "the quote budget was exhausted",
+                        )
+                    })?
+            } else {
+                self.syntax_expansion
+                    .as_ref()
+                    .and_then(|expansion| expansion.selected(name))
+                    .map(|selection| selection.declaration.span)
+            }
+            .ok_or_else(|| {
+                error(
+                    ResolveReason::InternalState,
+                    span,
+                    "the syntax expansion lost its selected definition",
+                )
+            })?;
+            let invocation = name.introduced_at.unwrap_or(span);
+            let mut diagnostic = Diagnostic::new(
+                ResolveReason::InternalState,
+                SourceLabel::new(
+                    invocation,
+                    "syntax expansion exceeded the structural depth limit",
+                ),
+            );
+            diagnostic.related.push(SourceLabel::new(
+                definition,
+                "the selected syntax definition",
+            ));
+            return Err(
+                ResolveError::from(diagnostic).with_context(ResolveContext::WorkState {
+                    part: "syntax-expansion",
+                    problem: "structural-depth",
+                }),
+            );
+        }
+        let expansion = self.syntax_expansion.take().ok_or_else(|| {
+            error(
+                ResolveReason::InternalState,
+                span,
+                "syntax expansion is unavailable",
+            )
+        })?;
+        let replacement = expansion.expand(name, captures, span, &mut self.constraint_work);
+        self.syntax_expansion = Some(expansion);
+        let replacement = replacement.map_err(unsupported_syntax_template)?;
+        let previous_sites =
+            std::mem::replace(&mut self.replacement_quote_sites, replacement.quote_sites);
+        self.active_expansions += 1;
+        let resolved = self.resolve_expr(&replacement.expression);
+        self.active_expansions -= 1;
+        self.replacement_quote_sites = previous_sites;
+        expressions.push(resolved?);
+        Ok(())
+    }
+
     fn visit_expression<'a>(
         &mut self,
         expression: &'a SurfaceExpr,
@@ -14901,76 +15541,8 @@ impl Resolver<'_, '_> {
                 tasks.push(ResolveTask::VisitBlock(&source.body));
             }
 
-            SurfaceExprKind::SyntaxInvocation { name, captures } => {
-                if self.active_expansions >= crate::parser::STRUCTURAL_DEPTH_LIMIT {
-                    let definition = if crate::syntax::has_quoted_capture(captures) {
-                        self.syntax_expansion
-                            .as_deref_mut()
-                            .ok_or_else(|| {
-                                error(
-                                    ResolveReason::InternalState,
-                                    expression.span,
-                                    "the syntax expansion is unavailable",
-                                )
-                            })?
-                            .quoted_selection_span(name, captures, expression.span)
-                            .map_err(|()| {
-                                error(
-                                    ResolveReason::InternalState,
-                                    expression.span,
-                                    "the quote budget was exhausted",
-                                )
-                            })?
-                    } else {
-                        self.syntax_expansion
-                            .as_ref()
-                            .and_then(|expansion| expansion.selected(name))
-                            .map(|selection| selection.declaration.span)
-                    }
-                    .ok_or_else(|| {
-                        error(
-                            ResolveReason::InternalState,
-                            expression.span,
-                            "the syntax expansion lost its selected definition",
-                        )
-                    })?;
-                    let invocation = name.introduced_at.unwrap_or(expression.span);
-                    let mut diagnostic = Diagnostic::new(
-                        ResolveReason::InternalState,
-                        SourceLabel::new(
-                            invocation,
-                            "syntax expansion exceeded the structural depth limit",
-                        ),
-                    );
-                    diagnostic.related.push(SourceLabel::new(
-                        definition,
-                        "the selected syntax definition",
-                    ));
-                    return Err(ResolveError::from(diagnostic).with_context(
-                        ResolveContext::WorkState {
-                            part: "syntax-expansion",
-                            problem: "structural-depth",
-                        },
-                    ));
-                }
-                let expansion = self.syntax_expansion.take().ok_or_else(|| {
-                    error(
-                        ResolveReason::InternalState,
-                        expression.span,
-                        "syntax expansion is unavailable",
-                    )
-                })?;
-                let replacement =
-                    expansion.expand(name, captures, expression.span, &mut self.constraint_work);
-                self.syntax_expansion = Some(expansion);
-                let replacement = replacement.map_err(unsupported_syntax_template)?;
-                let previous_sites =
-                    std::mem::replace(&mut self.replacement_quote_sites, replacement.quote_sites);
-                self.active_expansions += 1;
-                let resolved = self.resolve_expr(&replacement.expression);
-                self.active_expansions -= 1;
-                self.replacement_quote_sites = previous_sites;
-                expressions.push(resolved?);
+            SurfaceExprKind::SyntaxInvocation { .. } => {
+                unreachable!("syntax invocations use their dedicated resolver")
             }
             SurfaceExprKind::TemplateSplice(_) => {
                 return Err(error(
@@ -15386,6 +15958,7 @@ enum ResolveTask<'a> {
         checkpoint: usize,
     },
     VisitBlock(&'a SurfaceBlock),
+    VisitBlockAssumption(&'a crate::contract::SurfaceBlockAssumption),
     VisitRecursiveGroup(&'a SurfaceRecursiveGroup),
     FinishApplication {
         span: crate::source::Span,
@@ -15412,6 +15985,7 @@ enum ResolveTask<'a> {
     },
     FinishBlock {
         declaration_start: usize,
+        assumption_start: usize,
         scope_checkpoint: usize,
         nominal_scope_checkpoint: usize,
         constructor_scope_checkpoint: usize,
@@ -15473,6 +16047,7 @@ impl<'a> ResolveTask<'a> {
             Self::VisitHole(_, span) => *span,
             Self::FinishDiagnostic { expression, .. } => expression.span,
             Self::VisitBlock(block) => block.span,
+            Self::VisitBlockAssumption(site) => site.proposition.span,
             Self::VisitRecursiveGroup(group) => group.span,
             Self::FinishApplication { span, .. }
             | Self::FinishBinary { span, .. }
@@ -20478,6 +21053,7 @@ mod tests {
                 let deep_block = || SurfaceExpr {
                     diagnostic: None,
                     kind: SurfaceExprKind::Block(SurfaceBlock {
+                        assumptions: None,
                         declarations: vec![SurfaceLocalDeclaration::Binding(Box::new(
                             SurfaceBinding {
                                 pattern: SurfacePattern {
@@ -20566,6 +21142,7 @@ mod tests {
                 let late_annotation = SurfaceExpr {
                     diagnostic: None,
                     kind: SurfaceExprKind::Block(SurfaceBlock {
+                        assumptions: None,
                         declarations: vec![SurfaceLocalDeclaration::Binding(Box::new(
                             SurfaceBinding {
                                 pattern: SurfacePattern {
@@ -22776,6 +23353,7 @@ mod tests {
         SurfaceExpr {
             diagnostic: None,
             kind: SurfaceExprKind::Block(SurfaceBlock {
+                assumptions: None,
                 declarations: vec![SurfaceLocalDeclaration::Binding(Box::new(SurfaceBinding {
                     pattern: SurfacePattern {
                         diagnostic: None,

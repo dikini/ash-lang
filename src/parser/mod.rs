@@ -134,6 +134,8 @@ pub enum NodeKind {
     EffectDeclaration,
     /// One signature-only method in an interface.
     InterfaceMethod,
+    /// A named law required by the interface.
+    InterfaceLaw,
     /// One trailing nonempty `where` clause.
     WhereClause,
     /// One interface reference applied to its single type argument.
@@ -146,6 +148,36 @@ pub enum NodeKind {
     EquationalGlobal,
     /// An external name and type interface.
     ExternalInterface,
+    /// A named proposition and its ordered parameters.
+    LawDeclaration,
+    /// A checked or explicitly assumed named instance.
+    LawProof,
+    /// A law name specialized to types and terms.
+    LawInstance,
+    /// One explicitly selected proof premise.
+    LawPremise,
+    /// An explicitly assumed proposition in a block.
+    BlockAssumption,
+    /// A callable precondition.
+    RequiresClause,
+    /// A callable postcondition.
+    EnsuresClause,
+    /// A comparison or an admitted Boolean term.
+    PropositionAtom,
+    /// Conjunction of propositions.
+    PropositionAnd,
+    /// Disjunction of propositions.
+    PropositionOr,
+    /// Implication between propositions.
+    PropositionImplies,
+    /// Negation of a proposition.
+    PropositionNot,
+    /// Universal quantification over logical data values.
+    PropositionForall,
+    /// Case analysis over a logical data term.
+    PropositionMatch,
+    /// One arm of a proposition match.
+    PropositionArm,
     FixedEffectContract,
     FixedEffectSlot,
     /// An equation head and body.
@@ -637,22 +669,45 @@ pub(crate) fn parse_with_budget(lexed: Lexed, syntax_budget: &mut SyntaxBudget) 
     tree
 }
 
+pub(crate) enum HoleCandidateError {
+    Rejected(&'static str),
+    Exhausted,
+}
+
+pub(crate) fn is_single_law_test_proof(source: &SourceFile) -> bool {
+    let Ok(lexed) = crate::lexer::lex(source) else {
+        return false;
+    };
+    if lexed.needs_quote_dependency() || lexed.needs_generator_dependency() {
+        return false;
+    }
+    project::is_single_law_test_proof(source, &parse(lexed))
+}
+
 /// Parse one candidate expression, retaining the hole as its source origin.
 pub(crate) fn parse_hole_candidate(
     source: &SourceFile,
     origin: Span,
     text: &str,
-) -> Result<crate::surface::SurfaceExpr, &'static str> {
+) -> Result<crate::surface::SurfaceExpr, HoleCandidateError> {
     let wrapper = SourceFile::new(
         "<hole candidate>",
         format!("candidate : Unit -> Unit\ncandidate () = {}\n", text.trim()),
     )
-    .map_err(|_| "candidate source exceeds the source limit")?;
-    let lexed = crate::lexer::lex(&wrapper).map_err(|_| "candidate could not be lexed")?;
+    .map_err(|_| HoleCandidateError::Exhausted)?;
+    let lexed = crate::lexer::lex(&wrapper)
+        .map_err(|_| HoleCandidateError::Rejected("candidate could not be lexed"))?;
     if lexed.needs_quote_dependency() || lexed.needs_generator_dependency() {
-        return Err("candidate quotation requires an authored source occurrence");
+        return Err(HoleCandidateError::Rejected(
+            "candidate quotation requires an authored source occurrence",
+        ));
     }
-    project::project_hole_candidate(source, &wrapper, &parse(lexed), origin)
+    let tree = parse(lexed);
+    if tree.resource_failure().is_some() {
+        return Err(HoleCandidateError::Exhausted);
+    }
+    project::project_hole_candidate(source, &wrapper, &tree, origin)
+        .map_err(HoleCandidateError::Rejected)
 }
 
 pub(crate) fn parse_effect_headers(lexed: Lexed, budget: &mut SyntaxBudget) -> ConcreteTree {
@@ -2203,6 +2258,30 @@ pub(crate) struct ParserCheckpoint {
 }
 
 impl ParserCheckpoint {
+    pub(crate) fn declaration_syntax_exports(&self) -> impl Iterator<Item = &str> {
+        self.tokens.windows(6).filter_map(|header| {
+            let [public, syntax, category, colon, group, name] = header else {
+                return None;
+            };
+            let TokenKind::Identifier(category) = &category.kind else {
+                return None;
+            };
+            if public.kind != TokenKind::Pub
+                || syntax.kind != TokenKind::SyntaxKeyword
+                || !matches!(category.as_str(), "declaration" | "derive")
+                || colon.kind != TokenKind::Colon
+                || group.kind != TokenKind::LeftParen
+            {
+                return None;
+            }
+            match &name.kind {
+                TokenKind::Identifier(name) => Some(name.as_str()),
+                TokenKind::With => Some("with"),
+                _ => None,
+            }
+        })
+    }
+
     pub(crate) fn lexical_diagnostics(&self) -> &[Diagnostic<crate::lexer::LexReason>] {
         &self.lexical_diagnostics
     }

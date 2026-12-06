@@ -22,6 +22,8 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 - [CP-0044: Algebraic index checking](CP-0044-algebraic-index-checking.md)
   covers ordered traces, dimensions, and bounded index inference for
   ordinary types and source-hole review.
+- [CP-0045: First-order laws and contracts](CP-0045-first-order-laws-and-contracts.md)
+  specifies the late Stage-0 proposition, contract, and assumption rules.
 
 ## Proposed changes
 

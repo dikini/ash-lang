@@ -1,0 +1,936 @@
+//! Prepare a property against the exact admitted source graph and execute its case entry.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashSet},
+    io,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+
+use sha2::{Digest, Sha256};
+
+use crate::{
+    contract::{
+        ContractSignature, Sort, TestModule,
+        test_oracle::{ContractOracle, OracleNames, emit_contract_oracle, emit_law_oracle},
+    },
+    core::{
+        NodeId, PureComputation, PureExprKind,
+        dialect::{CoreOperationFamily, CoreTypedExpr},
+    },
+    eval::{self, RuntimeFailure, TestDatum, TestStages},
+    integer::Integer,
+    module::{CanonicalModuleId, ModuleId, is_lower_identifier},
+    resolved::BinderId,
+    source::{ByteRange, Span},
+    types::{ConstructorId, NominalTypeId, TypeWorkBudget},
+};
+
+use super::{
+    CompiledCore, CompiledProgram,
+    services::{PreparedTest, Revision},
+    spec_property::{
+        CaseFailure, CaseObservation, CaseValue, PropertyBasis, PropertyReport, PropertyRequest,
+        PropertySelection, run_cases,
+    },
+};
+
+type Modules = [(CanonicalModuleId, TestModule)];
+
+fn invalid(detail: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, detail.into())
+}
+
+fn identifier(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn path_route(path: &Path, from: &Path, valid: impl Fn(&str) -> bool) -> Option<String> {
+    let path = path.strip_prefix(from).ok()?.with_extension("");
+    let segments: Vec<_> = path
+        .iter()
+        .map(|part| part.to_str())
+        .collect::<Option<_>>()?;
+    if !segments.is_empty() && segments.iter().all(|part| valid(part)) {
+        Some(segments.join("."))
+    } else {
+        None
+    }
+}
+
+fn companion_path_route(path: &Path, root: &Path) -> Option<String> {
+    if path.extension().and_then(|extension| extension.to_str()) != Some("ash") {
+        return None;
+    }
+    path_route(path, root, |segment| {
+        is_lower_identifier(segment)
+            && matches!(
+                crate::lexer::classify_word(segment),
+                Some(crate::lexer::TokenKind::Identifier(_))
+            )
+    })
+}
+
+fn source_route(module: &CanonicalModuleId, from: &Path) -> Option<String> {
+    match module {
+        CanonicalModuleId::Builtin(path) => Some(path.to_owned()),
+        CanonicalModuleId::CanonicalPath(path) => path_route(path, from, identifier),
+        CanonicalModuleId::Prelude => None,
+    }
+}
+
+struct Routes<'a> {
+    revision: &'a Revision,
+    modules: &'a Modules,
+    from: PathBuf,
+    used: RefCell<BTreeMap<String, String>>,
+}
+
+impl<'a> Routes<'a> {
+    fn new(prepared: &'a PreparedTest, modules: &'a Modules, from: PathBuf) -> Self {
+        Self {
+            revision: prepared.source_revision(),
+            modules,
+            from,
+            used: RefCell::new(BTreeMap::from([
+                ("@builtin.integer".into(), "SpecInt".into()),
+                ("@builtin.machine".into(), "SpecMachine".into()),
+            ])),
+        }
+    }
+
+    fn module_route(&self, module: &CanonicalModuleId) -> Option<String> {
+        let CanonicalModuleId::CanonicalPath(path) = module else {
+            return source_route(module, &self.from);
+        };
+        let route_from = |root: &Path| {
+            if !path.starts_with(root) {
+                return None;
+            }
+            companion_path_route(path, root).or_else(|| {
+                self.revision
+                    .companion_import_aliases(path)
+                    .find_map(|alias| companion_path_route(alias, root))
+            })
+        };
+        let relative = route_from(&self.from);
+        let relative_depth = relative.as_ref().map(|_| self.from.components().count());
+        // A generated import adds its owner to every relative descendant.
+        // Keep the relative route on a tie, and prefer any wider usable root.
+        self.revision
+            .pinned_named_roots()
+            .filter_map(|(name, root)| {
+                let depth = root.components().count();
+                if relative_depth.is_some_and(|relative| depth >= relative) {
+                    return None;
+                }
+                let route = route_from(root)?;
+                Some(((depth, name), route))
+            })
+            .min_by_key(|(priority, _)| *priority)
+            .map(|((_, name), route)| format!("@{name}.{route}"))
+            .or(relative)
+    }
+
+    fn named_root_module(&self, route: &str) -> Option<&'a TestModule> {
+        let (root_name, segments) = route.strip_prefix('@')?.split_once('.')?;
+        let (_, root) = self
+            .revision
+            .pinned_named_roots()
+            .find(|(name, _)| *name == root_name)?;
+        let mut candidate = root.to_path_buf();
+        for segment in segments.split('.') {
+            if !is_lower_identifier(segment) {
+                return None;
+            }
+            candidate.push(segment);
+        }
+        candidate.set_extension("ash");
+        let target = self.revision.companion_import_target(&candidate)?;
+        if !target.starts_with(root) {
+            return None;
+        }
+        self.modules.iter().find_map(|(canonical, module)| {
+            matches!(canonical, CanonicalModuleId::CanonicalPath(path) if path.as_path() == target)
+                .then_some(module)
+        })
+    }
+
+    fn import(&self, route: &str) -> String {
+        let mut used = self.used.borrow_mut();
+        let ordinal = used.len();
+        used.entry(route.to_owned())
+            .or_insert_with(|| format!("SpecModule{ordinal}"))
+            .clone()
+    }
+
+    fn prefix(&self) -> String {
+        let mut prefix = String::new();
+        for (route, alias) in self.used.borrow().iter() {
+            prefix.push_str(&format!("import {route} as {alias}\n"));
+        }
+        prefix
+    }
+
+    fn owner(&self, id: ModuleId) -> Option<(&CanonicalModuleId, &TestModule)> {
+        self.modules
+            .iter()
+            .find_map(|(canonical, module)| (module.module == id).then_some((canonical, module)))
+    }
+
+    fn named_term(
+        &self,
+        qualified: &str,
+    ) -> io::Result<(String, BinderId, Option<&'a ContractSignature>)> {
+        let (route, name) = qualified
+            .rsplit_once('.')
+            .ok_or_else(|| invalid("property names require a module route and declared name"))?;
+        if !identifier(name) {
+            return Err(invalid("invalid property declaration or subject name"));
+        }
+        let module = self
+            .modules
+            .iter()
+            .find_map(|(canonical, module)| {
+                (source_route(canonical, &self.from).as_deref() == Some(route)).then_some(module)
+            })
+            .or_else(|| self.named_root_module(route))
+            .ok_or_else(|| invalid("property module is outside the visible pinned graph"))?;
+        let (binder, contract) = module
+            .terms
+            .get(name)
+            .ok_or_else(|| invalid("property declaration or subject is unavailable"))?;
+        Ok((
+            format!("{}.{name}", self.import(route)),
+            *binder,
+            contract.as_deref(),
+        ))
+    }
+}
+
+impl OracleNames for Routes<'_> {
+    fn operation(&self, id: BinderId) -> Option<String> {
+        let (owner, module) = self.owner(id.module()?)?;
+        let name = module
+            .terms
+            .iter()
+            .filter_map(|(name, (binder, _))| (*binder == id).then_some(name))
+            .min()?;
+        let alias = self.import(&self.module_route(owner)?);
+        Some(format!("{alias}.{name}"))
+    }
+
+    fn nominal(&self, id: NominalTypeId) -> Option<String> {
+        let (owner, module) = self.owner(id.module())?;
+        let name = module
+            .nominals
+            .iter()
+            .filter_map(|(name, candidate)| (*candidate == id).then_some(name))
+            .min()?;
+        let alias = self.import(&self.module_route(owner)?);
+        Some(format!("{alias}.{name}"))
+    }
+
+    fn constructor(&self, id: ConstructorId) -> Option<String> {
+        let (owner, module) = self.owner(id.owner().module())?;
+        let name = module
+            .constructors
+            .iter()
+            .filter_map(|(name, candidate)| (*candidate == id).then_some(name))
+            .min()?;
+        let alias = self.import(&self.module_route(owner)?);
+        Some(format!("{alias}.{name}"))
+    }
+}
+
+fn constructor_identity(modules: &Modules, id: ConstructorId) -> Option<(String, String, String)> {
+    let (canonical, owner) = modules
+        .iter()
+        .find(|(_, module)| module.module == id.owner().module())?;
+    let nominal = owner
+        .nominals
+        .iter()
+        .filter_map(|(name, candidate)| (*candidate == id.owner()).then_some(name))
+        .min()?;
+    let name = owner
+        .constructors
+        .iter()
+        .filter_map(|(name, candidate)| (*candidate == id).then_some(name))
+        .min()?;
+    Some((canonical.to_string(), nominal.clone(), name.clone()))
+}
+
+fn check_input(
+    original: &Modules,
+    generated: &Modules,
+    input: &CaseValue,
+    sort: &Sort,
+) -> io::Result<TestDatum> {
+    check_input_in_family(original, generated, input, sort, sort)
+}
+
+fn check_input_in_family(
+    original: &Modules,
+    generated: &Modules,
+    input: &CaseValue,
+    sort: &Sort,
+    root: &Sort,
+) -> io::Result<TestDatum> {
+    if let Sort::Reference(instance) = sort {
+        let family = root
+            .find_data(instance)
+            .ok_or_else(|| invalid("property input has no resolved recursive family"))?;
+        return check_input_in_family(original, generated, input, family, root);
+    }
+    match (input, sort) {
+        (CaseValue::Unit, Sort::Unit) => Ok(TestDatum::Unit),
+        (CaseValue::Bool { value }, Sort::Bool) => Ok(TestDatum::Bool(*value)),
+        (CaseValue::Int { value }, Sort::Int) => {
+            let value: num_bigint::BigInt = value
+                .parse()
+                .map_err(|_| invalid("invalid typed integer case"))?;
+            let (sign, bytes) = value.to_bytes_le();
+            Ok(TestDatum::Int(Integer::from_sign_magnitude(
+                sign == num_bigint::Sign::Minus,
+                &bytes,
+            )))
+        }
+        (CaseValue::Tuple { fields }, Sort::Tuple(sorts)) if fields.len() == sorts.len() => {
+            let fields = fields
+                .iter()
+                .zip(sorts)
+                .map(|(field, sort)| check_input_in_family(original, generated, field, sort, root))
+                .collect::<io::Result<_>>()?;
+            Ok(TestDatum::Tuple(fields))
+        }
+        (
+            CaseValue::Constructor {
+                module,
+                nominal,
+                name,
+                payload,
+            },
+            Sort::Data(_, members),
+        ) => {
+            let (_, payload_sort) = members
+                .iter()
+                .find(|(id, _)| {
+                    constructor_identity(original, *id).is_some_and(|identity| {
+                        (&identity.0, &identity.1, &identity.2) == (module, nominal, name)
+                    })
+                })
+                .ok_or_else(|| {
+                    invalid("typed case constructor identity is unavailable or has the wrong sort")
+                })?;
+            let generated_id = generated
+                .iter()
+                .find_map(|(canonical, scope)| {
+                    (canonical.to_string() == *module)
+                        .then_some(scope)
+                        .and_then(|scope| {
+                            let owner = scope.nominals.get(nominal)?;
+                            scope
+                                .constructors
+                                .get(name)
+                                .copied()
+                                .filter(|id| id.owner() == *owner)
+                        })
+                })
+                .ok_or_else(|| {
+                    invalid("typed case constructor is unavailable in the executable entry")
+                })?;
+            let payload = match (payload, payload_sort) {
+                (Some(payload), Some(sort)) => Some(Box::new(check_input_in_family(
+                    original, generated, payload, sort, root,
+                )?)),
+                (None, None) => None,
+                _ => return Err(invalid("typed case constructor payload has the wrong sort")),
+            };
+            Ok(TestDatum::Constructor(generated_id, payload))
+        }
+        _ => Err(invalid(
+            "typed property input does not match the admitted case sort",
+        )),
+    }
+}
+
+fn output(datum: TestDatum, modules: &Modules) -> Result<CaseValue, CaseFailure> {
+    Ok(match datum {
+        TestDatum::Unit => CaseValue::Unit,
+        TestDatum::Bool(value) => CaseValue::Bool { value },
+        TestDatum::Int(value) => CaseValue::Int {
+            value: value.to_string(),
+        },
+        TestDatum::Tuple(fields) => CaseValue::Tuple {
+            fields: fields
+                .into_iter()
+                .map(|field| output(field, modules))
+                .collect::<Result<_, _>>()?,
+        },
+        TestDatum::Constructor(id, payload) => {
+            let (module, nominal, name) = constructor_identity(modules, id).ok_or_else(|| {
+                CaseFailure::Oracle("result constructor is unavailable to the oracle".into())
+            })?;
+            let payload = payload
+                .map(|value| output(*value, modules).map(Box::new))
+                .transpose()?;
+            CaseValue::Constructor {
+                module,
+                nominal,
+                name,
+                payload,
+            }
+        }
+    })
+}
+
+fn runtime_failure(failure: RuntimeFailure, oracle: bool) -> CaseFailure {
+    match failure.reason_code() {
+        "runtime.work-budget-exhausted" => {
+            let stage = if oracle { "oracle" } else { "subject" };
+            CaseFailure::Exhausted(format!("{stage} evaluation exhausted ({failure})"))
+        }
+        "runtime.cancelled" => CaseFailure::Cancelled(failure.to_string()),
+        _ if oracle => CaseFailure::Oracle(failure.to_string()),
+        _ => CaseFailure::Program(failure.to_string()),
+    }
+}
+
+struct CaseEntry {
+    program: CompiledProgram,
+    discard: ConstructorId,
+    observed: ConstructorId,
+    subject_codes: HashSet<NodeId>,
+    result_binders: HashSet<BinderId>,
+}
+
+fn validated_stage_nodes<F: CoreOperationFamily>(
+    nodes: &[CoreTypedExpr<F>],
+    bindings: HashSet<Span>,
+) -> io::Result<(HashSet<NodeId>, HashSet<BinderId>)> {
+    let mut budget = TypeWorkBudget::default();
+    let mut subjects = HashSet::new();
+    let mut results = HashSet::new();
+    if bindings.is_empty() {
+        return Ok((subjects, results));
+    }
+    let mut matched = HashSet::new();
+    for node in nodes {
+        budget
+            .charge(1)
+            .map_err(|()| invalid("property phase discovery exhausted"))?;
+        let Some(PureExprKind::Computation(PureComputation::Bind(binding))) = F::pure(&node.kind)
+        else {
+            continue;
+        };
+        let span = binding.binder().origin().primary_span();
+        if !bindings.contains(&span) {
+            continue;
+        }
+        if !matched.insert(span)
+            || !subjects.insert(binding.initializer())
+            || !results.insert(binding.binder().id())
+        {
+            return Err(invalid(
+                "validated case entry has overlapping subject bindings",
+            ));
+        }
+    }
+    if matched.len() != bindings.len() {
+        return Err(invalid("validated case entry is missing a subject binding"));
+    }
+    Ok((subjects, results))
+}
+
+fn subject_bindings(
+    program: &CompiledProgram,
+    generated: &str,
+    ranges: &[ByteRange],
+) -> io::Result<HashSet<Span>> {
+    let source = program
+        .provenance
+        .files
+        .iter()
+        .find_map(|(_, source)| (source.text() == generated).then_some(source.as_ref()))
+        .ok_or_else(|| invalid("generated case source is unavailable"))?;
+    ranges
+        .iter()
+        .map(|range| source.span(*range).map_err(io::Error::other))
+        .collect()
+}
+
+impl CaseEntry {
+    fn new(program: CompiledProgram, generated: &str, bindings: &[ByteRange]) -> io::Result<Self> {
+        if program
+            .source_native_entry(&mut TypeWorkBudget::default())
+            .map_err(io::Error::other)?
+            .is_some()
+        {
+            return Err(invalid("property execution cannot admit a native provider"));
+        }
+        let outcome = program
+            .ty()
+            .function_view()
+            .filter(|view| view.effects().is_none() && view.authority().is_none())
+            .and_then(|view| view.value().outer_nominal())
+            .ok_or_else(|| invalid("prepared property does not expose a pure case callable"))?;
+        let entry = program
+            .test_contracts
+            .iter()
+            .find_map(|(_, module)| {
+                let discard = *module.constructors.get("SpecDiscard")?;
+                let observed = *module.constructors.get("SpecObserved")?;
+                (discard.owner() == outcome && observed.owner() == outcome)
+                    .then_some((discard, observed))
+            })
+            .ok_or_else(|| invalid("prepared property outcome constructors are unavailable"))?;
+        let binders = subject_bindings(&program, generated, bindings)?;
+        let (subject_codes, result_binders) = match &program.core {
+            CompiledCore::Pure(program) => validated_stage_nodes::<
+                crate::core::dialect::PureOperationFamily,
+            >(program.nodes(), binders)?,
+            CompiledCore::Effect(program, _) => validated_stage_nodes::<
+                crate::core::EffectOperationFamily,
+            >(program.nodes(), binders)?,
+        };
+        Ok(Self {
+            program,
+            discard: entry.0,
+            observed: entry.1,
+            subject_codes,
+            result_binders,
+        })
+    }
+
+    fn observe(
+        &self,
+        input: &TestDatum,
+        work_limit: usize,
+        cancel: &AtomicBool,
+    ) -> Result<CaseObservation, CaseFailure> {
+        let stages = TestStages {
+            subjects: &self.subject_codes,
+            results: &self.result_binders,
+            in_oracle: Cell::new(true),
+        };
+        let observation = match &self.program.core {
+            CompiledCore::Pure(program) => {
+                eval::evaluate_case_pure(program, input, &stages, work_limit, cancel)
+            }
+            CompiledCore::Effect(program, guards) => {
+                eval::evaluate_case_effect(program, guards, input, &stages, work_limit, cancel)
+            }
+        }
+        .map_err(|failure| runtime_failure(failure, stages.in_oracle.get()))?;
+        let datum = observation
+            .observed_test_datum(work_limit)
+            .map_err(|failure| runtime_failure(failure, true))?;
+        match datum {
+            TestDatum::Constructor(id, None) if id == self.discard => Ok(CaseObservation::Discard),
+            TestDatum::Constructor(id, Some(payload)) if id == self.observed => {
+                let TestDatum::Tuple(fields) = *payload else {
+                    return Err(CaseFailure::Oracle(
+                        "prepared property returned an invalid observation".into(),
+                    ));
+                };
+                let Ok([TestDatum::Bool(holds), result]) = <[TestDatum; 2]>::try_from(fields)
+                else {
+                    return Err(CaseFailure::Oracle(
+                        "prepared property returned an invalid observation".into(),
+                    ));
+                };
+                let result = output(result, &self.program.test_contracts)?;
+                Ok(CaseObservation::Checked { holds, result })
+            }
+            _ => Err(CaseFailure::Oracle(
+                "prepared property returned an invalid observation".into(),
+            )),
+        }
+    }
+}
+
+struct PreparedOracle<'a> {
+    prefix: String,
+    oracle: ContractOracle<'a>,
+}
+
+fn prepare_oracle<'a>(
+    prepared: &'a PreparedTest,
+    request: &PropertyRequest,
+) -> io::Result<PreparedOracle<'a>> {
+    let PropertySelection::Contract { declaration } = &request.property else {
+        return Err(invalid(
+            "a prepared law instance is required for law testing",
+        ));
+    };
+    let original = prepared.original_entry_path()?;
+    let parent = original
+        .parent()
+        .ok_or_else(|| invalid("entry has no source directory"))?;
+    let routes = Routes::new(
+        prepared,
+        &prepared.program.test_contracts,
+        parent.to_path_buf(),
+    );
+    let original_module = CanonicalModuleId::CanonicalPath(original);
+    let route = source_route(&original_module, &routes.from)
+        .ok_or_else(|| invalid("entry filename cannot be imported by the property companion"))?;
+    routes.import(&route);
+    let (_, declaration, contract) = routes.named_term(declaration)?;
+    let contract =
+        contract.ok_or_else(|| invalid("property declaration has no checked contract"))?;
+    let subject = request
+        .subject
+        .as_deref()
+        .ok_or_else(|| invalid("contract property requires a subject"))?;
+    let (subject, binder, _) = routes.named_term(subject)?;
+    let guarded_subject = if binder == declaration {
+        let source = prepared
+            .program
+            .provenance
+            .files
+            .iter()
+            .find_map(|(id, source)| (Some(*id) == binder.module()).then_some(source.as_ref()))
+            .ok_or_else(|| invalid("checked guard is missing the exact subject source"))?;
+        Some((source, binder))
+    } else {
+        None
+    };
+    let oracle = emit_contract_oracle(contract, &subject, guarded_subject, &routes)?;
+    Ok(PreparedOracle {
+        prefix: routes.prefix(),
+        oracle,
+    })
+}
+
+/// Runs an explicitly requested property of the prepared revision.
+///
+/// # Errors
+/// Returns selection, oracle preparation, checked entry, or receipt failures.
+pub fn run_property(
+    prepared: &PreparedTest,
+    request: &PropertyRequest,
+    result_dir: &Path,
+    cancelled: &AtomicBool,
+) -> io::Result<PropertyReport> {
+    if let PropertySelection::Law { instance } = &request.property {
+        let (specialization, law) = prepared.check_law_instance(instance)?;
+        let original = prepared.original_entry_path()?;
+        let parent = original
+            .parent()
+            .ok_or_else(|| invalid("entry has no source directory"))?;
+        let routes = Routes::new(
+            prepared,
+            &specialization.test_contracts,
+            parent.to_path_buf(),
+        );
+        let original = CanonicalModuleId::CanonicalPath(original);
+        routes.import(&source_route(&original, &routes.from).ok_or_else(|| {
+            invalid("entry filename cannot be imported by the property companion")
+        })?);
+        if let Some(subject) = &request.subject {
+            let (_, binder, _) = routes.named_term(subject)?;
+            if !law.uses_operation(binder) {
+                return Err(invalid(
+                    "law subject differs from the operations in its instance",
+                ));
+            }
+        }
+        let oracle = emit_law_oracle(&law, &routes)?;
+        return run_oracle(
+            prepared,
+            request,
+            result_dir,
+            cancelled,
+            PreparedOracle {
+                prefix: routes.prefix(),
+                oracle,
+            },
+            &specialization.test_contracts,
+        );
+    }
+    let oracle = prepare_oracle(prepared, request)?;
+    run_oracle(
+        prepared,
+        request,
+        result_dir,
+        cancelled,
+        oracle,
+        &prepared.program.test_contracts,
+    )
+}
+
+fn run_oracle(
+    prepared: &PreparedTest,
+    request: &PropertyRequest,
+    result_dir: &Path,
+    cancelled: &AtomicBool,
+    oracle: PreparedOracle<'_>,
+    original: &Modules,
+) -> io::Result<PropertyReport> {
+    let generated = oracle.oracle.interpreter_entry(&oracle.prefix)?;
+    let oracle_digest = Sha256::digest(generated.source().as_bytes()).into();
+    let bindings = generated.subject_bindings().to_owned();
+    let generated_source = generated.source().to_owned();
+    let program = prepared
+        .compile_property_companion(generated)
+        .map_err(|failure| io::Error::other(format!("{failure} ({})", failure.reason_code())))?;
+    let mut executable = Sha256::new();
+    executable.update(b"Ash property executable graph v1\0");
+    executable.update(prepared.revision().as_bytes());
+    for program in [&prepared.program, &program] {
+        let inputs = program
+            .native_modules
+            .as_ref()
+            .ok_or_else(|| invalid("property compilation omitted its verified inputs"))?;
+        executable.update((inputs.modules.len() as u64).to_le_bytes());
+        for module in &inputs.modules {
+            let identity = module.summary.canonical_id().canonical_bytes();
+            executable.update((identity.len() as u64).to_le_bytes());
+            executable.update(identity);
+            executable.update(module.artifact_hash);
+        }
+    }
+    let basis = PropertyBasis {
+        executable: executable.finalize().into(),
+        oracle: oracle_digest,
+    };
+    let entry = CaseEntry::new(program, &generated_source, &bindings)?;
+    run_cases(request, result_dir, &basis, cancelled, |input| {
+        let input = check_input(
+            original,
+            &entry.program.test_contracts,
+            input,
+            oracle.oracle.case_sort(),
+        )
+        .map_err(|error| CaseFailure::Oracle(error.to_string()))?;
+        entry.observe(&input, request.work_limit, cancelled)
+    })
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+mod tests {
+    use std::{
+        collections::BTreeMap,
+        fs,
+        path::PathBuf,
+        process::Command,
+        sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    };
+
+    use sha2::{Digest, Sha256};
+
+    use super::{CaseEntry, check_input, prepare_oracle, run_property};
+    use crate::{
+        build::{BuildBackend, BuildConfiguration, build_compiled_path},
+        contract::test_oracle::integer_source,
+        driver::{
+            execute,
+            services::{CompilerServices, Fill, SkeletonRequest, Status},
+            spec_property::{
+                CaseObservation, CaseValue, Counterexample, PropertyRequest,
+                replay_generated_attempts,
+            },
+            synthesis::AssumptionPolicy,
+        },
+    };
+
+    const PROVIDER: &str = r#"import @builtin.integer as I
+pub split : Int -> I.SplitResult ensures match result {
+    I.Parts((q, r)) => arg = I.add((I.mul((256, q)), r)) and 0 <= q and 0 <= r and r < 256
+    I.Negative => arg < 0
+}
+split input = I.split_base256(input)
+pub faulty : Int -> I.SplitResult
+faulty input = I.Parts((0, 0))
+"#;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "ash-contract-parity-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("provider.ash"), PROVIDER).unwrap();
+            fs::write(
+                dir.join("entry.ash"),
+                "import provider as P\nmain : Unit -> Int\nmain () = 257\n",
+            )
+            .unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn request(subject: &str) -> PropertyRequest {
+        serde_json::from_value(serde_json::json!({
+            "property": {"kind": "contract", "declaration": "provider.split"},
+            "subject": subject,
+            "generator": {"kind": "integer_range", "minimum": "1", "maximum": "511"},
+            "shrinker": "structural",
+            "seed": "9f26531f2a76e85b",
+            "cases": 8,
+            "shrink_steps": 32
+        }))
+        .unwrap()
+    }
+
+    #[derive(serde::Deserialize)]
+    struct ClientCases {
+        workspace: PathBuf,
+        assumption_policy: AssumptionPolicy,
+        source_digests: BTreeMap<String, String>,
+        fill: Fill,
+        correct: PropertyRequest,
+        faulty: PropertyRequest,
+        counterexample: Counterexample,
+    }
+
+    impl ClientCases {
+        fn check_sources(&self) {
+            for name in ["entry.ash", "provider.ash", "trust.ash"] {
+                let source = fs::read_to_string(self.workspace.join(name)).unwrap();
+                let digest = format!("{:x}", Sha256::digest(source.as_bytes()));
+                assert_eq!(digest, self.source_digests[name], "source changed: {name}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the qualified LLVM toolchain"]
+    fn split_property_uses_the_same_concrete_cases_in_core_and_standalone_elf() {
+        let fixture = Fixture::new();
+        let client_cases: Option<ClientCases> = std::env::var_os("ASH_STAGE0_PROPERTY_MANIFEST")
+            .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap());
+        let cache_dir = fixture.0.join("cache");
+        let mut open = SkeletonRequest::new("entry.ash".into());
+        let workspace = if let Some(client) = &client_cases {
+            client.check_sources();
+            open.assumption_policy = client.assumption_policy;
+            open.selections.push(client.fill.clone());
+            &client.workspace
+        } else {
+            &fixture.0
+        };
+        let mut service =
+            CompilerServices::new(workspace.clone(), Vec::new(), Some(cache_dir.clone())).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let opened = service.check_skeleton(open, &cancelled);
+        assert_eq!(opened.status, Status::Checked, "{:#?}", opened.diagnostics);
+        let (_, prepared) = service.prepare_spec_test(&opened.revision.unwrap(), None, &cancelled);
+        let prepared = prepared.unwrap();
+        let (correct, faulty) = if let Some(client) = &client_cases {
+            (client.correct.clone(), client.faulty.clone())
+        } else {
+            let mut correct = request("provider.split");
+            correct.boundary = ["-1", "0", "511", "170141183460469231731687303715884105728"]
+                .into_iter()
+                .map(|value| CaseValue::Int {
+                    value: value.into(),
+                })
+                .collect();
+            (correct, request("provider.faulty"))
+        };
+        let bad = run_property(&prepared, &faulty, &fixture.0.join("results"), &cancelled).unwrap();
+        let counterexample = bad.counterexample.unwrap();
+        if let Some(client) = &client_cases {
+            assert_eq!(counterexample.original, client.counterexample.original);
+            assert_eq!(
+                counterexample.smallest_found,
+                client.counterexample.smallest_found
+            );
+            assert_eq!(
+                counterexample.original_result,
+                client.counterexample.original_result
+            );
+        }
+        let generated = replay_generated_attempts(&correct).unwrap();
+        let successful = correct
+            .boundary
+            .iter()
+            .chain(&generated)
+            .map(|input| (&correct, input, true));
+        let failed = [&counterexample.original, &counterexample.smallest_found]
+            .into_iter()
+            .map(|input| (&faulty, input, false));
+        for (request, input, holds) in successful.chain(failed) {
+            let CaseValue::Int { value } = input else {
+                panic!("split input must retain its mathematical Int")
+            };
+            let oracle = prepare_oracle(&prepared, request).unwrap();
+            let generated = oracle.oracle.interpreter_entry(&oracle.prefix).unwrap();
+            let bindings = generated.subject_bindings().to_owned();
+            let generated_source = generated.source().to_owned();
+            let case_entry = CaseEntry::new(
+                prepared.compile_property_companion(generated).unwrap(),
+                &generated_source,
+                &bindings,
+            )
+            .unwrap();
+            let typed = check_input(
+                &prepared.program.test_contracts,
+                &case_entry.program.test_contracts,
+                input,
+                oracle.oracle.case_sort(),
+            )
+            .unwrap();
+            let CaseObservation::Checked { holds: actual, .. } = case_entry
+                .observe(&typed, request.work_limit, &cancelled)
+                .unwrap_or_else(|failure| panic!("{}", failure.into_diagnostic()))
+            else {
+                panic!("split input was discarded")
+            };
+            assert_eq!(actual, holds);
+
+            let generated = oracle
+                .oracle
+                .concrete_entry(&oracle.prefix, &integer_source(value))
+                .unwrap();
+            let program = prepared.compile_property_companion(generated).unwrap();
+            let core = execute(&program).unwrap();
+            assert!(
+                core.value_display()
+                    .starts_with(&format!("SpecObserved({holds}, "))
+            );
+            let output = fixture.0.join("program");
+            let mut config = BuildConfiguration::new(output.clone());
+            config.backend = BuildBackend::Standalone;
+            config.cache_dir = Some(cache_dir.clone());
+            build_compiled_path(Ok(program), config).unwrap();
+            let native = Command::new(output).output().unwrap();
+            assert!(
+                native.status.success(),
+                "{}",
+                String::from_utf8_lossy(&native.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(native.stdout).unwrap(),
+                format!("{} : {}\n", core.value_display(), core.type_display()),
+                "split case {value}",
+            );
+            println!(
+                "{value}: {} : {}",
+                core.value_display(),
+                core.type_display()
+            );
+        }
+        if let Some(client) = &client_cases {
+            client.check_sources();
+        }
+    }
+}

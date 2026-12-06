@@ -31,6 +31,9 @@ module_declaration ::=
   | foreign_library_declaration
   | foreign_abstract_declaration
   | syntax_declaration
+  | law_declaration
+  | law_proof
+  | assumed_law
   | global_definition ;
 
 import_declaration ::=
@@ -154,8 +157,9 @@ interface_declaration ::=
   [ "pub" ] "interface" upper_identifier interface_parameters
   [ interface_determination ] [ interface_implications ]
   "{" line_end
-  interface_method { line_end interface_method } [ line_end ]
+  interface_member { line_end interface_member } [ line_end ]
   "}" ;
+interface_member ::= interface_method | interface_law ;
 interface_parameters ::= "<" type_parameter { "," type_parameter } ">" ;
 interface_determination ::=
   "where" determination_side "->" determination_side ;
@@ -165,6 +169,7 @@ determination_side ::=
   upper_identifier
   | "(" upper_identifier { "," upper_identifier } ")" ;
 interface_method ::= identifier [ type_parameters ] ":" type ;
+interface_law ::= "law" law_instance ;
 
 effect_declaration ::=
   [ "pub" ] "effect" upper_identifier [ type_parameters ]
@@ -183,7 +188,8 @@ global_definition ::= equational_global | inline_operational_global ;
 equational_global ::=
   [ "pub" ] global_signature line_end equation { line_end equation } ;
 global_signature ::= identifier [ type_parameters ]
-  ":" type [ where_clause ] [ [ line_end ] fixed_effect_clause ] ;
+  ":" type [ where_clause ] [ requires_clause ] [ ensures_clause ]
+  [ [ line_end ] fixed_effect_clause ] ;
 fixed_effect_clause ::= "using" "(" fixed_effect_slot { "," fixed_effect_slot } ")"
   "answering" type ;
 fixed_effect_slot ::= effect_instance ":" type ;
@@ -191,7 +197,31 @@ equation ::= identifier pattern { pattern } "=" expression ;
 inline_operational_global ::=
   [ "pub" ] "fn" identifier [ type_parameters ]
   "(" typed_pattern { "," typed_pattern } ")"
-  "->" computation_type [ where_clause ] block ;
+  "->" computation_type [ where_clause ] [ requires_clause ]
+  [ ensures_clause ] block ;
+
+requires_clause ::= "requires" proposition ;
+ensures_clause ::= "ensures" proposition [ "by" "unsafe" "assume" ] ;
+proposition ::= disjunction [ "implies" proposition ] ;
+disjunction ::= conjunction { "or" conjunction } ;
+conjunction ::= proposition_operand { "and" proposition_operand } ;
+proposition_operand ::= "not" proposition_operand
+  | "forall" "(" logical_binder { "," logical_binder } ")" "." proposition
+  | "match" expression "{" line_end
+    proposition_arm { line_end proposition_arm } [ line_end ] "}"
+  | expression [ ( "=" | "<" | "<=" ) expression ] ;
+proposition_arm ::= pattern "=>" proposition ;
+logical_binder ::= identifier ":" type ;
+
+law_declaration ::= [ "pub" ] "law" upper_identifier [ type_parameters ]
+  [ "(" [ logical_binder { "," logical_binder } ] ")" ] "=" proposition ;
+law_proof ::= [ "pub" ] "prove" identifier "=" law_instance
+  [ "using" proof_reference { "," proof_reference } ] ;
+assumed_law ::= [ "pub" ] "unsafe" "assume" identifier "=" law_instance ;
+law_instance ::= law_reference [ "<" type { "," type } ">" ]
+  [ "(" [ expression { "," expression } ] ")" ] ;
+law_reference ::= [ upper_identifier "." ] upper_identifier ;
+proof_reference ::= [ upper_identifier "." ] identifier ;
 
 where_clause ::= "where" constraint { "," constraint } ;
 constraint ::= interface_application ;
@@ -206,7 +236,9 @@ local_declaration ::=
     local_binding
   | recursive_binding_group
   | local_newtype_declaration
-  | local_evidence_declaration ;
+  | local_evidence_declaration
+  | block_assumption ;
+block_assumption ::= "unsafe" "assume" proposition ;
 local_newtype_declaration ::=
   "newtype" upper_identifier [ type_parameters ] "="
   upper_identifier "(" type ")" ;
@@ -336,6 +368,8 @@ boolean ::= "true" | "false" ;
 unit ::= "(" ")" ;
 line_end ::= /logical-newline-in-module-or-block-context/ ;
 ```
+
+An interface body contains at least one method declaration.
 
 The spellings `index`, `event` and `unit` are contextual in an index
 declaration. `Trace` and `Dimension` are contextual kind names. Index
@@ -508,6 +542,10 @@ contains ordered local declarations and one result expression. An ordinary
 `let` is sequential. A `let rec` declaration is one simultaneous group; each
 following `and` member occupies another logical line.
 
+A block assumption writes `unsafe assume` followed by a proposition on
+a declaration line. See the [static block assumption rules](static-semantics.md#block-assumptions)
+for admitted callable bodies and scope.
+
 A local evidence declaration writes `with` and one complete interface
 application, followed by implementation equations. It is private and sequential:
 it has no `pub`, head parameter list, or `where` clause, and cannot occur at
@@ -665,6 +703,20 @@ fn same_operational(pair : (A, A)) -> Bool where Equal<A> {
 main : Unit -> (Bool, Bool)
 main () = (same_equational (1, 1), same_operational (1, 1))
 ```
+
+A contract can follow the type and ordinary `where` clause in either global
+presentation. The precondition uses `arg` for the whole argument. The
+postcondition also uses `result` for the normal result. `not`, `and`, `or`,
+and `implies` bind from strongest to weakest. See
+[the static contract rules](static-semantics.md#callable-contracts) for the
+admitted terms and comparisons.
+
+A module can declare a named proposition with `law` and name an instance
+with `prove` or `unsafe assume`. A law may take type parameters and
+typed value or operation parameters. `forall` introduces its own ordered
+data binders and extends through the proposition following the period.
+The `using` list names earlier established premises. See
+[Propositions and laws](static-semantics.md#propositions-and-laws).
 
 An equational clause has a positive pattern count, and every contiguous clause
 for one name has the same count. Each pattern consumes one arrow layer, so

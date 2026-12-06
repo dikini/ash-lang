@@ -5,6 +5,7 @@
 - Related: [DN-0072](DN-0072-stage-0-native-executable-requirements.md),
   [DN-0077](DN-0077-standalone-llvm-core-parity.md),
   [DN-0080](DN-0080-late-stage-0-readiness.md),
+  [CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md),
   [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md)
 
 > This note records an exploratory design.
@@ -74,7 +75,7 @@ profile advertised for Stage-0.
 | --- | --- |
 | Static and module | Kind/row checking, nominal identity and local escape, Trace and Dimension, index-free keys, interface evidence, value use, lexical support, Scope phases and selected hole replay. Exercise positive, negative, cold and warm cases. [Effect rows](../../tests/effect_rows.rs) · [Algebraic indices](../../tests/algebraic_indices.rs) · [CLI and hole cases](../../tests/module_cli.rs) |
 | Linking and execution | Independently validated Core, managed construction and failure, control and native completion, scalar ABI and FFI admission. Compare required call/release order, terminal diagnostic, result publication and exit status where applicable. [Valid corpus](../../tests/corpus.rs) · [Standalone program tests](../../tests/program_build_standalone.rs) · [Scope runtime tests](../../tests/region_scope_runtime.rs) |
-| Contracts and the agent workflow | Run the audit's provider/importer fixture with checked, rejected and assumed candidates. Use the same selection and expected outcome in the offline comparison runner and through the stdio workflow. [DN-0080](DN-0080-late-stage-0-readiness.md#evidence-and-experiments) |
+| Contracts and the agent workflow | Verify the proposed language rules and run the provider/importer fixture with checked, rejected and assumed candidates. Use the same selection and expected outcome in the offline comparison runner and through the stdio workflow. [CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md#required-evidence) · [DN-0080](DN-0080-late-stage-0-readiness.md#evidence-and-experiments) |
 | Property testing | Run the integer-split property on demand with a recorded random seed. Replay that batch and a saved counterexample. Compare the same concrete cases in both execution lanes. [DN-0081](DN-0081-stage-0-laws-and-contracts.md#property-tests) |
 
 Normalize observable program comparisons only where the observation contract

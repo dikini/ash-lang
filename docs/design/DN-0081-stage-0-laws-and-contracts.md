@@ -5,9 +5,13 @@
 - Related: [DN-0059](DN-0059-compositional-contracts-and-evidence.md),
   [DN-0073](DN-0073-refinement-types-and-local-entailment.md),
   [DN-0074](DN-0074-algebraic-indices-laws-and-program-calculation.md),
-  [DN-0080](DN-0080-late-stage-0-readiness.md)
+  [DN-0080](DN-0080-late-stage-0-readiness.md),
+  [CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md)
 
 > This note records an exploratory design.
+
+[CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md) states the
+accepted proposal. The alternatives here explain its design.
 
 ## Question
 
@@ -232,8 +236,31 @@ Record the outcomes and trust dependencies from the delivered checker and its
 normal compilation, test, and cache paths. Retain the counterexamples
 and measurements with the Stage-0 qualification evidence.
 
-## Open questions
+## Delivery findings
 
+Current Ash can construct `let rec ones : Stream = Next(1, ones)`. A
+recursive call on the matched tail receives the same value again.
+CP-0045 now requires checked finiteness at ordinary Ash crossings into
+recursive logical sorts. This gives the proper-subterm rule a finite
+value on which to descend.
+[Recursive group checks](../../spec/static-semantics.md#recursive-block-groups) ·
+[Recursive evaluation](../../spec/dynamic-semantics.md#recursive-bindings) ·
+[CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md#logic)
+
+Sampling a universal binder under negation can misreport a false oracle.
+`not (forall (x : Int). x = 0)` is true even though the body evaluates to
+true at zero. CP-0045 now limits executable specialization to the leading
+universal binders and requires a quantifier-free residual proposition.
+[CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md#publication-erasure-and-test-interpretation)
+
+Re-encoding Core after removing its private audit can leave independently
+valid mandatory sections. Those sections cannot establish the assumption
+inventory of the original source producer. CP-0045 retains this independent
+admission for runtime-only graphs and requires authenticated producer
+provenance for strict or proof-bearing admission.
+[CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md#publication-erasure-and-test-interpretation)
+
+## Open questions
 - Which total user operations and interface-law shapes do the Stage-0
   fixtures need, and which fit an ordinary checked-result API?
 - What contract syntax communicates proposition equality, normal-return

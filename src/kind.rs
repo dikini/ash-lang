@@ -8300,6 +8300,7 @@ mod tests {
         span: Span,
     ) -> ResolvedDefinition {
         ResolvedDefinition {
+            contract: None,
             kind: ResolvedDefinitionKind::Equational(ResolvedEquationalGlobal {
                 interface: ResolvedExternalInterface {
                     fixed_effects: None,
@@ -9758,10 +9759,12 @@ mod tests {
         let expression = ResolvedExpr {
             diagnostic: None,
             kind: ResolvedExprKind::Block(ResolvedBlock {
+                assumptions: Vec::new(),
                 declarations: Vec::new(),
                 result: Box::new(ResolvedExpr {
                     diagnostic: None,
                     kind: ResolvedExprKind::Block(ResolvedBlock {
+                        assumptions: Vec::new(),
                         declarations: Vec::new(),
                         result: Box::new(unit_expression(span)),
                         span,

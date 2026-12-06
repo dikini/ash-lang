@@ -587,6 +587,7 @@ fn starts_module_declaration(parser: &Parser<'_>) -> bool {
         || foreign::starts_library(parser)
         || starts_effect_declaration(parser)
         || starts_index_declaration(parser)
+        || starts_law_declaration(parser)
         || parser.at(&TokenKind::Type)
         || parser.at(&TokenKind::Newtype)
         || parser.at(&TokenKind::Interface)
@@ -646,6 +647,8 @@ fn module_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
     } else if starts_index_declaration(parser) {
         index_declaration(parser);
         TypeParametersOutcome::Complete
+    } else if starts_law_declaration(parser) {
+        law_declaration(parser)
     } else if starts_newtype_declaration(parser) {
         newtype_declaration(parser, true)
     } else if parser.at(&TokenKind::Type)
@@ -666,6 +669,111 @@ fn module_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
     } else {
         global_definition(parser)
     }
+}
+
+fn starts_law_declaration(parser: &Parser<'_>) -> bool {
+    let offset = usize::from(parser.at(&TokenKind::Pub));
+    match (parser.nth(offset), parser.nth(offset + 1)) {
+        (Some(TokenKind::Identifier(keyword)), Some(TokenKind::UpperIdentifier(_))) => {
+            keyword == "law"
+        }
+        (Some(TokenKind::Identifier(keyword)), Some(TokenKind::Identifier(next))) => {
+            keyword == "prove" || keyword == "unsafe" && next == "assume"
+        }
+        _ => false,
+    }
+}
+
+fn law_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
+    let law = matches!(parser.nth(usize::from(parser.at(&TokenKind::Pub))), Some(TokenKind::Identifier(keyword)) if keyword == "law");
+    parser.start(if law {
+        NodeKind::LawDeclaration
+    } else {
+        NodeKind::LawProof
+    });
+    if parser.at(&TokenKind::Pub) {
+        let _ = parser.bump();
+    }
+    let assume = contextual_word(parser, "unsafe");
+    let _ = parser.bump();
+    if law {
+        expect_upper_identifier(parser);
+        if parser.at(&TokenKind::Less) {
+            let outcome = type_parameters(parser, TypeParameterOwnerBoundary::EquationalGlobal);
+            if outcome.stops_declaration() {
+                parser.finish();
+                return outcome;
+            }
+        }
+        if parser.at(&TokenKind::LeftParen) {
+            let _ = parser.bump();
+            if !parser.at(&TokenKind::RightParen) {
+                logical_binder(parser);
+                while parser.at(&TokenKind::Comma) {
+                    let _ = parser.bump();
+                    logical_binder(parser);
+                }
+            }
+            let _ = parser.expect(&TokenKind::RightParen, ExpectedForm::RightParen);
+        }
+        let _ = parser.expect(&TokenKind::Equal, ExpectedForm::Equal);
+        proposition(parser);
+    } else {
+        if assume {
+            let _ = parser.bump();
+        }
+        binder(parser);
+        let _ = parser.expect(&TokenKind::Equal, ExpectedForm::Equal);
+        law_instance(parser);
+        if !assume && parser.at(&TokenKind::Using) {
+            let _ = parser.bump();
+            loop {
+                parser.start(NodeKind::LawPremise);
+                if parser.at_upper_identifier() && parser.nth(1) == Some(&TokenKind::Dot) {
+                    qualified_name(parser, false);
+                } else {
+                    expect_lower_identifier(parser);
+                }
+                parser.finish();
+                if !parser.at(&TokenKind::Comma) {
+                    break;
+                }
+                let _ = parser.bump();
+            }
+        }
+    }
+    parser.finish();
+    TypeParametersOutcome::Complete
+}
+
+fn law_instance(parser: &mut Parser<'_>) {
+    parser.start(NodeKind::LawInstance);
+    if parser.at_upper_identifier() && parser.nth(1) == Some(&TokenKind::Dot) {
+        qualified_name(parser, true);
+    } else {
+        expect_upper_identifier(parser);
+    }
+    if parser.at(&TokenKind::Less) {
+        let _ = parser.bump();
+        type_expression(parser);
+        while parser.at(&TokenKind::Comma) {
+            let _ = parser.bump();
+            type_expression(parser);
+        }
+        let _ = parser.expect(&TokenKind::Greater, ExpectedForm::Greater);
+    }
+    if parser.at(&TokenKind::LeftParen) {
+        let _ = parser.bump();
+        if !parser.at(&TokenKind::RightParen) {
+            logical_term(parser);
+            while parser.at(&TokenKind::Comma) {
+                let _ = parser.bump();
+                logical_term(parser);
+            }
+        }
+        let _ = parser.expect(&TokenKind::RightParen, ExpectedForm::RightParen);
+    }
+    parser.finish();
 }
 
 fn starts_index_declaration(parser: &Parser<'_>) -> bool {
@@ -2131,7 +2239,14 @@ fn interface_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
 
     let mut has_body_line = false;
     loop {
-        if matches!(parser.current(), Some(TokenKind::Identifier(_))) {
+        if contextual_word(parser, "law")
+            && matches!(parser.nth(1), Some(TokenKind::UpperIdentifier(_)))
+        {
+            parser.start(NodeKind::InterfaceLaw);
+            let _ = parser.bump();
+            law_instance(parser);
+            parser.finish();
+        } else if matches!(parser.current(), Some(TokenKind::Identifier(_))) {
             has_body_line = true;
             interface_method(parser);
         } else if matches!(
@@ -2290,6 +2405,7 @@ fn where_clause(parser: &mut Parser<'_>, boundary: HeaderRecoveryBoundary) {
     interface_application_list(parser);
     if parser.pending_recovery_count() == recovery_start
         && !at_header_boundary(parser, boundary)
+        && !starts_contract_clause(parser)
         && !matches!(
             parser.current(),
             Some(TokenKind::LineEnd | TokenKind::EndOfFile) | None
@@ -2666,6 +2782,7 @@ fn equational_global(parser: &mut Parser<'_>) -> TypeParametersOutcome {
     if parser.at(&TokenKind::Where) {
         where_clause(parser, HeaderRecoveryBoundary::LineEnd);
     }
+    contract_clauses(parser);
     if parser.at(&TokenKind::Using)
         || parser.at(&TokenKind::LineEnd) && parser.nth(1) == Some(&TokenKind::Using)
     {
@@ -2850,6 +2967,7 @@ fn inline_operational_global(parser: &mut Parser<'_>) -> TypeParametersOutcome {
             ),
         );
     }
+    contract_clauses(parser);
     parser.finish();
     if !declaration_body_starts(
         parser,
@@ -2862,6 +2980,169 @@ fn inline_operational_global(parser: &mut Parser<'_>) -> TypeParametersOutcome {
     block(parser);
     parser.finish();
     TypeParametersOutcome::Complete
+}
+
+fn starts_contract_clause(parser: &Parser<'_>) -> bool {
+    contextual_word(parser, "requires") || contextual_word(parser, "ensures")
+}
+
+fn contract_clauses(parser: &mut Parser<'_>) {
+    if contextual_word(parser, "requires") {
+        parser.start(NodeKind::RequiresClause);
+        let _ = parser.bump();
+        proposition(parser);
+        parser.finish();
+    }
+    if contextual_word(parser, "ensures") {
+        parser.start(NodeKind::EnsuresClause);
+        let _ = parser.bump();
+        proposition(parser);
+        if contextual_word(parser, "by") {
+            let _ = parser.bump();
+            for word in ["unsafe", "assume"] {
+                if contextual_word(parser, word) {
+                    let _ = parser.bump();
+                } else {
+                    parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
+                    break;
+                }
+            }
+        }
+        parser.finish();
+    }
+}
+
+fn proposition(parser: &mut Parser<'_>) {
+    if !parser.enter_structure() {
+        parser.consume_rest();
+        return;
+    }
+    let start = parser.event_position();
+    proposition_disjunction(parser);
+    if contextual_word(parser, "implies") {
+        let _ = parser.insert_start(start, NodeKind::PropositionImplies);
+        let _ = parser.bump();
+        proposition(parser);
+        parser.finish();
+    }
+    parser.leave_structure();
+}
+
+fn proposition_disjunction(parser: &mut Parser<'_>) {
+    let start = parser.event_position();
+    proposition_conjunction(parser);
+    if contextual_word(parser, "or") {
+        let _ = parser.insert_start(start, NodeKind::PropositionOr);
+        while contextual_word(parser, "or") {
+            let _ = parser.bump();
+            proposition_conjunction(parser);
+        }
+        parser.finish();
+    }
+}
+
+fn proposition_conjunction(parser: &mut Parser<'_>) {
+    let start = parser.event_position();
+    proposition_operand(parser);
+    if parser.at(&TokenKind::And) {
+        let _ = parser.insert_start(start, NodeKind::PropositionAnd);
+        while parser.at(&TokenKind::And) {
+            let _ = parser.bump();
+            proposition_operand(parser);
+        }
+        parser.finish();
+    }
+}
+
+fn proposition_operand(parser: &mut Parser<'_>) {
+    if contextual_word(parser, "forall") {
+        parser.start(NodeKind::PropositionForall);
+        let _ = parser.bump();
+        let _ = parser.expect(&TokenKind::LeftParen, ExpectedForm::LeftParen);
+        logical_binder(parser);
+        while parser.at(&TokenKind::Comma) {
+            let _ = parser.bump();
+            logical_binder(parser);
+        }
+        let _ = parser.expect(&TokenKind::RightParen, ExpectedForm::RightParen);
+        let _ = parser.expect(&TokenKind::Dot, ExpectedForm::Identifier);
+        proposition(parser);
+        parser.finish();
+        return;
+    }
+    if contextual_word(parser, "not") {
+        parser.start(NodeKind::PropositionNot);
+        let _ = parser.bump();
+        if parser.enter_structure() {
+            proposition_operand(parser);
+            parser.leave_structure();
+        } else {
+            parser.consume_rest();
+        }
+        parser.finish();
+        return;
+    }
+    if parser.at(&TokenKind::Match) {
+        parser.start(NodeKind::PropositionMatch);
+        let _ = parser.bump();
+        logical_term(parser);
+        let _ = parser.expect(&TokenKind::LeftBrace, ExpectedForm::LeftBrace);
+        let _ = parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd);
+        if matches!(
+            parser.current(),
+            Some(TokenKind::RightBrace | TokenKind::EndOfFile) | None
+        ) {
+            parser.report(ParseReason::ExpectedForm, ExpectedForm::Pattern);
+        }
+        while !matches!(
+            parser.current(),
+            Some(TokenKind::RightBrace | TokenKind::EndOfFile) | None
+        ) {
+            parser.start(NodeKind::PropositionArm);
+            pattern(parser);
+            let _ = parser.expect(&TokenKind::FatArrow, ExpectedForm::FatArrow);
+            proposition(parser);
+            parser.finish();
+            if !parser.at(&TokenKind::LineEnd) {
+                break;
+            }
+            let _ = parser.bump();
+        }
+        let _ = parser.expect(&TokenKind::RightBrace, ExpectedForm::RightBrace);
+        parser.finish();
+        return;
+    }
+    parser.start(NodeKind::PropositionAtom);
+    logical_term(parser);
+    if parser.at(&TokenKind::Equal) || parser.at(&TokenKind::Less) {
+        let at_less = parser.at(&TokenKind::Less);
+        let _ = parser.bump();
+        if at_less && parser.at(&TokenKind::Equal) {
+            let _ = parser.bump();
+        }
+        logical_term(parser);
+    }
+    parser.finish();
+}
+
+fn logical_binder(parser: &mut Parser<'_>) {
+    parser.start(NodeKind::TypedBinder);
+    binder(parser);
+    let _ = parser.expect(&TokenKind::Colon, ExpectedForm::Colon);
+    type_expression(parser);
+    parser.finish();
+}
+
+fn logical_term(parser: &mut Parser<'_>) {
+    let checkpoint = parser.syntax_stops.len();
+    for word in ["ensures", "or", "implies", "by"] {
+        if !push_structured_stop(parser, &TokenKind::Identifier(word.to_owned()), word) {
+            parser.syntax_stops.truncate(checkpoint);
+            return;
+        }
+    }
+    expression(parser);
+    parser.syntax_stops.truncate(checkpoint);
 }
 
 pub(super) fn expression(parser: &mut Parser<'_>) {
@@ -3682,6 +3963,15 @@ fn block(parser: &mut Parser<'_>) {
             let _ = parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd);
         } else if parser.at(&TokenKind::With) && !starts_imported_with(parser) {
             lexical_evidence_declaration(parser);
+            let _ = parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd);
+        } else if contextual_word(parser, "unsafe")
+            && matches!(parser.nth(1), Some(TokenKind::Identifier(word)) if word == "assume")
+        {
+            parser.start(NodeKind::BlockAssumption);
+            let _ = parser.bump();
+            let _ = parser.bump();
+            proposition(parser);
+            parser.finish();
             let _ = parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd);
         } else if parser.at(&TokenKind::And) {
             rejected_stray_and(parser);

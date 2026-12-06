@@ -816,6 +816,30 @@ main () = Token.equal(Token.make(42), Token.make(42))
 This program observes `true : Bool`. The importer cannot construct or pattern
 match `Token.Token`; the implementation body remains in the defining module.
 
+## Propositions and laws
+
+A law name resolves in the law namespace. A proof name and the name of an
+explicitly assumed instance resolve in the premise namespace. Specialization
+resolves the law name, type arguments, and value and operation terms in their
+ordinary scopes. An operation argument denotes the resolved callable and
+selected evidence for that occurrence.
+
+A law's header binds its types and parameters in the proposition.
+A law instance in an interface clause uses the interface's type parameters
+and resolves a method argument to its declared method identity. During
+implementation checking, the corresponding ordinarily checked method body
+supplies the operation for that identity.
+A `forall` binder is visible in the proposition following its period.
+A logical match arm binds its pattern names only in that arm.
+A callable precondition binds `arg`. Its postcondition binds `arg` and
+`result`. These names denote the whole argument and whole normal result,
+even when ordinary definitions use patterns that split the argument.
+
+In a block assumption, the proposition resolves ordinary names in scope at
+that declaration. Bindings introduced earlier in the block are visible.
+The statement introduces a defining assumption identity for proof provenance
+and has no source-visible name.
+
 ## Global scope
 
 All global function names declared in one module form a simultaneous scope.
