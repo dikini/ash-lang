@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::module::CanonicalModuleId;
+use crate::module::{CanonicalModuleId, revision_inputs::RevisionInputs};
 
 pub(crate) const MAX_CANDIDATES: usize = 16;
 const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
@@ -24,8 +24,44 @@ pub struct SynthesisSession {
     disabled: bool,
     review: bool,
     holes: Vec<HoleInput>,
+    fixed_choices: bool,
+    revision_inputs: Option<Arc<RevisionInputs>>,
+    assumption_policy: AssumptionPolicy,
+    pub(super) test_guard: Option<crate::contract::test_guard::SourceTestGuard>,
+    pub(super) test_law: Option<crate::contract::test_oracle::LawTest>,
+    assumption_notices: RefCell<Vec<AssumptionNotice>>,
+    checked_modules: RefCell<Vec<(PathBuf, [u8; 32])>>,
     reports: ReviewSink,
     seen: RefCell<Vec<Vec<u32>>>,
+}
+
+/// Admission policy for assumptions established by checked source.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssumptionPolicy {
+    /// Allow and report assumptions.
+    #[default]
+    Allow,
+    /// Deny entry admission when an assumption is present.
+    Deny,
+}
+
+/// A checked assumption and its provenance.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AssumptionNotice {
+    /// Diagnostic code.
+    pub code: String,
+    /// Defining identity.
+    pub identity: String,
+    /// Display text.
+    pub display: String,
+    /// Defining source path when available.
+    pub file: Option<String>,
+    /// Byte offset in the defining source.
+    pub offset: Option<u32>,
+    /// Import route from the entry.
+    #[serde(default)]
+    pub route: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -109,12 +145,12 @@ impl TryFrom<ReplayChoice> for HoleInput {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HoleInput {
-    file: PathBuf,
-    label: String,
-    offset: Option<u32>,
+    pub(crate) file: PathBuf,
+    pub(crate) label: String,
+    pub(crate) offset: Option<u32>,
     #[serde(default)]
     pub(crate) candidates: Vec<String>,
     pub(crate) selected: Option<String>,
@@ -154,6 +190,49 @@ pub struct HoleBinding {
     pub copy: Option<bool>,
     pub drop: Option<bool>,
     pub retained_support: Option<String>,
+    /// Value-use requirement for this hole when its surrounding demand is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub residual_use: Option<HoleResidualUse>,
+    /// Checked facts that make this binding relevant to inspection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relevance: Vec<HoleBindingRelevance>,
+}
+
+/// Why a visible binding is retained or ranked in an inspection.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoleBindingRelevance {
+    /// The binding's type limits copying or dropping. Use at this site is open.
+    RestrictedUse,
+    /// The resolved contract mentions this binding or its whole formal argument.
+    Proposition,
+    /// The binding retains a concrete lexical Scope.
+    ScopedSupport,
+    /// Its value type equals the zonked expected value type.
+    ExpectedValue,
+    /// Its callable codomain equals that type. Calling it still needs checking.
+    CallableResult,
+}
+
+/// Remaining uses on each normal path through the hole.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoleResidualUse {
+    /// The fill still owes one use on each normal path.
+    ExactlyOnce,
+    /// The fill can omit the binding or use it once on a path.
+    AtMostOnce,
+    /// The prefix has spent the available use.
+    NoFurtherUse,
+}
+
+/// The known entering phase of a resolved Scope at this cut.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HoleScopePhase {
+    /// The Scope identity used in retained support and callable types.
+    pub scope: String,
+    /// `Unissued`, `Live`, or `Closed`.
+    pub phase: String,
 }
 
 /// An exact evidence application active at the hole.
@@ -163,15 +242,65 @@ pub struct HoleEvidence {
     pub arguments: Vec<String>,
 }
 
+/// An input proposition from a checked callee, open at the argument hole.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HoleCallPrecondition {
+    /// Defining source file of the callee and its precondition.
+    pub file: String,
+    /// Byte range of the defining callee in that file.
+    pub callee_range: [u32; 2],
+    /// Byte range of the precondition in that file.
+    pub precondition_range: [u32; 2],
+    /// The checked proposition's source text, with `arg` denoting the hole.
+    pub precondition: String,
+    /// Byte range of the application in the hole's file.
+    pub call_range: [u32; 2],
+    /// Byte range of the whole call argument in the hole's file.
+    pub argument_range: [u32; 2],
+}
+
+/// One well-formed explicit assumption active on the checked path to the hole.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HoleScopedAssumption {
+    /// Defining assumption identity, also used in completed-check notices.
+    pub identity: String,
+    /// Byte range of the assumed proposition in the hole's file.
+    pub proposition_range: [u32; 2],
+    /// Source text of the explicitly assumed proposition.
+    pub proposition: String,
+}
+
 /// Enclosing checks that still apply after selecting an expression.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HoleObligations {
     pub owner: Option<String>,
     pub authority: String,
+    /// Entering Scope phases established for this cut. Omitted phases are unknown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope_phases: Vec<HoleScopePhase>,
+    /// Pairs of Scope identities known to be apart at this cut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope_apartness: Vec<[String; 2]>,
     pub checks: Vec<String>,
     /// Normalized index equations still live in the enclosing definition.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub index_equations: Vec<String>,
+    /// Bounds of the resolved definition owning this request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_range: Option<[u32; 2]>,
+    /// Preconditions in scope for the surrounding definition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_premises: Vec<String>,
+    /// Postconditions checked on the enclosing normal return.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contract_goals: Vec<String>,
+    /// Checked input proposition to discharge when this hole fills a whole argument.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_call_precondition: Option<Box<HoleCallPrecondition>>,
+    /// Explicit assumptions at a checked terminal cut. Empty means the scope
+    /// was checked and contained none. An omitted field means unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_scoped_assumptions: Option<Vec<HoleScopedAssumption>>,
 }
 
 /// Offer candidate expressions after the checker has established the request.
@@ -233,6 +362,9 @@ pub struct CandidateReport {
     pub expression: String,
     pub status: CandidateStatus,
     pub diagnostic: Option<String>,
+    /// Stable reason from the candidate's owning parser or resolver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic_code: Option<String>,
 }
 
 /// Outcomes are scoped to this request and its checking context.
@@ -317,9 +449,98 @@ impl SynthesisSession {
             disabled,
             review,
             holes,
-            reports: ReviewSink::default(),
-            seen: RefCell::default(),
+            ..Self::default()
         })
+    }
+
+    pub(crate) fn for_revision(
+        holes: Vec<HoleInput>,
+        inputs: Arc<RevisionInputs>,
+        review: bool,
+        policy: AssumptionPolicy,
+    ) -> Self {
+        Self {
+            holes,
+            review,
+            fixed_choices: true,
+            revision_inputs: Some(inputs),
+            assumption_policy: policy,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn test_guard_for(
+        &self,
+        loaded: &crate::module::LoadedModule,
+    ) -> Option<crate::contract::test_guard::TestGuard> {
+        self.test_guard
+            .as_ref()?
+            .for_source(loaded.canonical_path(), loaded.source())
+    }
+
+    pub(crate) fn test_law_for(
+        &self,
+        loaded: &crate::module::LoadedModule,
+    ) -> Option<crate::contract::test_oracle::LawTest> {
+        self.test_law
+            .as_ref()?
+            .for_source(loaded.canonical_path(), loaded.source())
+    }
+
+    pub(crate) const fn revision_inputs(&self) -> Option<&Arc<RevisionInputs>> {
+        self.revision_inputs.as_ref()
+    }
+
+    pub(crate) const fn fixed_choices(&self) -> bool {
+        self.fixed_choices
+    }
+
+    /// Sets the assumption admission policy for this checking request.
+    #[must_use]
+    pub const fn with_assumption_policy(mut self, policy: AssumptionPolicy) -> Self {
+        self.assumption_policy = policy;
+        self
+    }
+
+    /// Returns the assumption admission policy.
+    #[must_use]
+    pub const fn assumption_policy(&self) -> AssumptionPolicy {
+        self.assumption_policy
+    }
+
+    /// Returns notices established by completed source or module checks.
+    #[must_use]
+    pub fn assumption_notices(&self) -> Vec<AssumptionNotice> {
+        self.assumption_notices.borrow().clone()
+    }
+
+    pub(crate) fn record_assumption_notice(&self, notice: AssumptionNotice) {
+        let mut notices = self.assumption_notices.borrow_mut();
+        if let Some(previous) = notices
+            .iter_mut()
+            .find(|old| old.identity == notice.identity)
+        {
+            *previous = notice;
+        } else {
+            notices.push(notice);
+        }
+    }
+
+    pub(crate) fn checked_modules(&self) -> Vec<(PathBuf, [u8; 32])> {
+        self.checked_modules.borrow().clone()
+    }
+
+    pub(crate) fn record_checked_module(&self, module: &CanonicalModuleId, artifact: [u8; 32]) {
+        if self.fixed_choices
+            && let CanonicalModuleId::CanonicalPath(path) = module
+        {
+            let mut modules = self.checked_modules.borrow_mut();
+            if let Some((_, retained)) = modules.iter_mut().find(|(file, _)| file == path) {
+                *retained = artifact;
+            } else {
+                modules.push((path.clone(), artifact));
+            }
+        }
     }
 
     /// Returns review records collected by the compilation.
@@ -337,6 +558,8 @@ impl SynthesisSession {
     }
 
     pub(crate) fn start_compilation(&self) {
+        self.assumption_notices.borrow_mut().clear();
+        self.checked_modules.borrow_mut().clear();
         self.reports
             .0
             .lock()
@@ -402,7 +625,11 @@ impl SynthesisSession {
         Ok(())
     }
 
-    pub(crate) fn cache_input(&self, module: &CanonicalModuleId) -> Option<[u8; 32]> {
+    pub(crate) fn cache_input(
+        &self,
+        module: &CanonicalModuleId,
+        may_have_holes: bool,
+    ) -> Option<[u8; 32]> {
         let CanonicalModuleId::CanonicalPath(path) = module else {
             return None;
         };
@@ -411,12 +638,15 @@ impl SynthesisSession {
             .iter()
             .filter(|hole| &hole.file == path)
             .collect();
-        if holes.is_empty() && !self.disabled {
+        if holes.is_empty() && !self.disabled && !(self.fixed_choices && may_have_holes) {
             return None;
         }
         holes.sort_by_key(|hole| (&hole.label, hole.offset));
         let mut hash = Sha256::new();
         hash.update([u8::from(self.disabled)]);
+        if self.fixed_choices {
+            hash.update(b"Ash fixed synthesis choices v1\0");
+        }
         for hole in holes {
             hash.update((hole.label.len() as u64).to_le_bytes());
             hash.update(hole.label.as_bytes());

@@ -367,9 +367,13 @@ fn encode_fragment_footer<F: crate::core::dialect::CoreOperationFamily>(
         enc.body.write_u32(site.completion.value());
     }
 
-    enc.body.write_len(fragment.resolved_binders.len())?;
-    for &b in &fragment.resolved_binders {
-        enc.write_binder_id(b)?;
+    // The verified binder inventory is a set. Use a fixed order on the
+    // wire so equivalent fresh producer checks yield the same Core bytes.
+    let mut resolved_binders = fragment.resolved_binders.to_vec();
+    resolved_binders.sort_unstable();
+    enc.body.write_len(resolved_binders.len())?;
+    for binder in resolved_binders {
+        enc.write_binder_id(binder)?;
     }
     enc.body.write_len(fragment.generated_binders.len())?;
     for &b in &fragment.generated_binders {

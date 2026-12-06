@@ -2,10 +2,10 @@
 //! compilation pipeline (`AD-0019` / `TASK-0078`).
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     error::Error,
     fmt,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use sha2::{Digest, Sha256};
@@ -24,7 +24,7 @@ use crate::{
         module_container::{
             ContainerError, DecodedProvenanceSection, DecodedSyntaxSection, EncodeModuleInput,
             LocalProducerSyntax, ModuleContainerReader, ModuleRemapper, SectionTag,
-            encode_verified_effect_module,
+            SourceCheckedConsumerReceipt, encode_verified_effect_module,
         },
         validate::{ValidatedMacroEntry, validate_effect_module_with_work},
         verified_module::{
@@ -35,7 +35,7 @@ use crate::{
     interface::InterfaceConstraintBudget,
     module::{
         CanonicalModuleId, DiscoverPrebuiltError, HeaderGraph, ModuleDependency, ModuleId,
-        discover_headers, discover_headers_with_prebuilt,
+        discover_headers_with_prebuilt,
     },
     pattern::UsefulnessBudget,
     resolve::{DependencyExports, ResolveModuleError},
@@ -105,6 +105,8 @@ pub struct IncrementalCacheStats {
     pub producer_body_visits: usize,
     /// Canonical identities of modules satisfied via cache hit.
     pub hit_modules: Vec<CanonicalModuleId>,
+    /// Source-checked producers whose stored private audit and Core matched.
+    pub source_reauthenticated_modules: Vec<CanonicalModuleId>,
     /// Canonical identities of modules compiled from source.
     pub checked_modules: Vec<CanonicalModuleId>,
     /// Per-module `(used_work, S_M + B_imports)` checking samples.
@@ -115,6 +117,41 @@ pub struct IncrementalCacheStats {
     pub decode_samples: Vec<(usize, usize)>,
     /// Fast-path link `(used_work, B_summaries)` sample.
     pub link_sample: Option<(usize, usize)>,
+}
+
+const MAX_CONSUMER_RECEIPTS: usize = 128;
+static CONSUMER_RECEIPTS: Mutex<VecDeque<(ModuleCacheKey, SourceCheckedConsumerReceipt)>> =
+    Mutex::new(VecDeque::new());
+
+fn read_private_cache_entry(
+    cache: &ModuleCache,
+    key: &ModuleCacheKey,
+    ordinary: bool,
+    contract_consumer: bool,
+) -> Option<(Vec<u8>, Option<SourceCheckedConsumerReceipt>)> {
+    if ordinary {
+        return Some((cache.read_entry(key)?, None));
+    }
+    if !contract_consumer {
+        return None;
+    }
+    let receipt = CONSUMER_RECEIPTS
+        .lock()
+        .ok()?
+        .iter()
+        .find_map(|(retained_key, receipt)| (retained_key == key).then_some(*receipt))?;
+    let bytes = cache.read_for_source_comparison(key, receipt.length())?;
+    Some((bytes, Some(receipt)))
+}
+
+fn retain_consumer_receipt(key: ModuleCacheKey, receipt: SourceCheckedConsumerReceipt) {
+    if let Ok(mut receipts) = CONSUMER_RECEIPTS.lock() {
+        receipts.retain(|(previous, _)| *previous != key);
+        if receipts.len() == MAX_CONSUMER_RECEIPTS {
+            receipts.pop_front();
+        }
+        receipts.push_back((key, receipt));
+    }
 }
 
 struct ModuleSlot {
@@ -128,6 +165,9 @@ struct ModuleSlot {
     summary_bytes: usize,
     exported_syntax_names: Box<[String]>,
     artifact_hash: [u8; 32],
+    contract_profile: bool,
+    public_contracts: Option<[u8; 32]>,
+    incomplete_interface_law_premises: bool,
     source: Option<Arc<SourceFile>>,
     prebuilt_syntax_source: Option<Arc<SourceFile>>,
     container_bytes: Arc<[u8]>,
@@ -323,6 +363,23 @@ pub(crate) fn compile_path_incremental_with_stats(
     )
 }
 
+#[cfg(test)]
+pub(crate) fn compile_path_incremental_with_policy_stats(
+    configuration: RunConfiguration,
+    synthesis: &super::synthesis::SynthesisSession,
+    stats: &mut IncrementalCacheStats,
+) -> Result<CompiledProgram, PrebuiltCompileError> {
+    synthesis.start_compilation();
+    compile_path_incremental_internal(
+        configuration,
+        ProvenanceRetention::Retain,
+        None,
+        Some(stats),
+        None,
+        Some(synthesis),
+    )
+}
+
 enum AttemptError {
     Compile(PrebuiltCompileError),
     CorruptPrivateEntry(ModuleCacheKey),
@@ -370,6 +427,9 @@ fn compile_path_incremental_internal(
                 if !quarantined_keys.insert(key) {
                     return Err(PrebuiltCompileError::Compile(internal_file_failure()));
                 }
+                if let Some(synthesis) = synthesis {
+                    synthesis.start_compilation();
+                }
             }
         }
     }
@@ -404,11 +464,25 @@ fn compile_path_incremental_once(
                     ),
                 })?
         }
-        None => discover_headers(&configuration.entry, &configuration.roots).map_err(|diag| {
+        None => super::discover_synthesis_headers(configuration, synthesis).map_err(|diag| {
             AttemptError::Compile(PrebuiltCompileError::Compile(FileFailure::Graph(diag)))
         })?,
     };
 
+    // Contract judgments erase from Core. The graph needs source-checked
+    // producers, with same-process receipts for eligible unchanged consumers.
+    let source_backed_contracts = graph.requires_source_backed_contract_check();
+    let source_checked_consumer_reuse = source_backed_contracts
+        && cache.is_some()
+        && diagnostic_ceiling.is_none()
+        && !synthesis
+            .is_some_and(|session| session.test_guard.is_some() || session.test_law.is_some())
+        && graph.permits_source_checked_consumer_reuse();
+    let declaration_syntax_exports = if cache.is_some() && !source_backed_contracts {
+        graph.declaration_syntax_exports()
+    } else {
+        HashMap::new()
+    };
     let entry_id = graph.entry_id();
     let mut remapper = ModuleRemapper::new();
     let mut module_identities: HashMap<ModuleId, CanonicalModuleId> = HashMap::new();
@@ -448,18 +522,22 @@ fn compile_path_incremental_once(
             let mut dep_edges_canonical: Vec<(bool, CanonicalModuleId)> = Vec::new();
             let mut dep_semantic_hashes: Vec<(CanonicalModuleId, [u8; 32])> = Vec::new();
             let mut dep_summary_bytes_list: Vec<usize> = Vec::new();
+            let mut contract_dependency = false;
+            let mut incomplete_interface_law_premises = false;
             let mut dep_seen = HashSet::new();
             for dep in &meta.dependencies {
                 let &dep_idx = slot_by_module
                     .get(&dep.target())
                     .ok_or_else(|| PrebuiltCompileError::Compile(internal_file_failure()))?;
                 let dep_slot = &slots[dep_idx];
+                contract_dependency |= dep_slot.contract_profile;
+                incomplete_interface_law_premises |= dep_slot.incomplete_interface_law_premises;
                 dep_edges_canonical
                     .push((dep.is_compiler_private(), dep_slot.canonical_id.clone()));
                 if dep_seen.insert(dep.target()) {
                     dep_semantic_hashes.push((
                         dep_slot.canonical_id.clone(),
-                        dep_slot.summary.semantic_hash(),
+                        premise_hash(dep_slot.summary.semantic_hash(), dep_slot.public_contracts),
                     ));
                     dep_summary_bytes_list.push(dep_slot.summary_bytes);
                 }
@@ -475,6 +553,18 @@ fn compile_path_incremental_once(
             let imports =
                 producer_syntax.map_or(meta.imports.as_slice(), |syntax| syntax.imports.as_slice());
             let syntax_requests = collect_syntax_import_requests(imports, &meta.dependencies);
+            // A declaration expansion may introduce contracts absent from the
+            // written invocation. Use the defining source's tokens when
+            // available. A source-absent owner requires rechecking each
+            // consumer that selects its syntax.
+            let requires_source_expansion = syntax_requests.iter().any(|(owner, names)| {
+                slot_by_module
+                    .get(owner)
+                    .is_some_and(|&index| slots[index].is_prebuilt)
+                    || declaration_syntax_exports
+                        .get(owner)
+                        .is_some_and(|exports| names.iter().any(|name| exports.contains(name)))
+            });
             let selected_syntax_hashes = compute_selected_syntax_hashes(
                 &syntax_requests,
                 &mut slots,
@@ -798,6 +888,9 @@ fn compile_path_incremental_once(
                     summary_bytes: decoded.encoded_bytes,
                     exported_syntax_names: decoded.exported_syntax_names,
                     artifact_hash: reader.header().artifact_hash,
+                    contract_profile: false,
+                    public_contracts: None,
+                    incomplete_interface_law_premises: false,
                     source: None,
                     prebuilt_syntax_source: producer_syntax
                         .and_then(|syntax| syntax.syntax_source.clone()),
@@ -824,16 +917,33 @@ fn compile_path_incremental_once(
                 selected_syntax_hashes: &selected_syntax_hashes,
             });
             let cache_key = synthesis
-                .and_then(|session| session.cache_input(&meta.canonical_id))
+                .and_then(|session| {
+                    session.cache_input(&meta.canonical_id, meta.may_have_source_holes)
+                })
                 .map_or(cache_key, |input| cache_key.with_synthesis_input(input));
 
             // ---------------------------------------------------------------
             // 3. Try the private incremental cache with a summary-only read.
             // ---------------------------------------------------------------
+            // An omitted digest for an unsupported interface recipe is not
+            // empty proof input. Every downstream consumer must check source.
+            let contract_consumer_candidate = source_checked_consumer_reuse
+                && contract_dependency
+                && !incomplete_interface_law_premises
+                && !meta.may_have_source_holes
+                && syntax_requests.is_empty();
             if let Some(cache) = cache.as_ref()
-                && !synthesis.is_some_and(super::synthesis::SynthesisSession::review)
+                && !requires_source_expansion
+                && !synthesis.is_some_and(|session| {
+                    session.review() && (!session.fixed_choices() || meta.may_have_source_holes)
+                })
                 && !quarantined_keys.contains(&cache_key)
-                && let Some(raw_bytes) = cache.read_entry(&cache_key)
+                && let Some((raw_bytes, consumer_receipt)) = read_private_cache_entry(
+                    cache,
+                    &cache_key,
+                    !source_backed_contracts && !contract_dependency,
+                    contract_consumer_candidate,
+                )
             {
                 let decoded_hit = (|| {
                     let (selections, envelope_key) = if meta.may_have_source_holes {
@@ -851,6 +961,7 @@ fn compile_path_incremental_once(
                         &raw_bytes,
                         &meta.canonical_id,
                         &envelope_key,
+                        consumer_receipt.as_ref(),
                         &mut remapper,
                         stats.as_deref_mut(),
                         diagnostic_ceiling,
@@ -932,6 +1043,9 @@ fn compile_path_incremental_once(
                             );
                             slot_by_module.insert(mod_id, slots.len());
                             syntax_terms_vec.push(SyntaxOwnerBindings::empty(mod_id));
+                            if let Some(session) = synthesis {
+                                session.record_checked_module(&meta.canonical_id, artifact_hash);
+                            }
                             slots.push(ModuleSlot {
                                 module_id: mod_id,
                                 canonical_id,
@@ -943,6 +1057,9 @@ fn compile_path_incremental_once(
                                 summary_bytes: decoded.encoded_bytes,
                                 exported_syntax_names: decoded.exported_syntax_names,
                                 artifact_hash,
+                                contract_profile: consumer_receipt.is_some(),
+                                public_contracts: None,
+                                incomplete_interface_law_premises: false,
                                 source: source_opt,
                                 prebuilt_syntax_source: None,
                                 container_bytes: raw_bytes.into(),
@@ -1873,7 +1990,25 @@ fn compile_path_incremental_once(
                 PrebuiltCompileError::Compile(FileFailure::from(PipelineFailure::Validation(err)))
             })?;
             if let Some(session) = synthesis {
+                if let Some(test) = session.test_law_for(module) {
+                    test.authenticate_checked_source(
+                        module,
+                        &checked_arc,
+                        &module_identities,
+                        &mut checking_type_work,
+                    )
+                    .map_err(|failure| {
+                        PrebuiltCompileError::Compile(FileFailure::SynthesisInput(
+                            failure.to_string(),
+                        ))
+                    })?;
+                }
                 session.record(&checked_arc.synthesis);
+                crate::contract::record_assumptions(
+                    &checked_arc,
+                    module_source_arc.display_path(),
+                    session,
+                );
             }
 
             if let Some(stats) = stats.as_deref_mut() {
@@ -1894,11 +2029,51 @@ fn compile_path_incremental_once(
             } else {
                 cache_key
             };
-            let mut container = encode_verified_effect_module(&EncodeModuleInput {
+            let contract_profile = contract_dependency
+                || crate::contract::has_block_assumptions(&checked_arc)
+                || !checked_arc.contracts.is_empty()
+                || !checked_arc.exports().contracts.is_empty()
+                || !module.surface().logic_declarations.is_empty()
+                || !checked_arc.exports().interface_laws.is_empty()
+                || !checked_arc.exports().interface_law_witnesses.is_empty()
+                || !checked_arc.exports().law_methods.is_empty()
+                || module
+                    .surface()
+                    .interfaces
+                    .iter()
+                    .any(|interface| !interface.laws.is_empty());
+            let audit = contract_profile
+                .then(|| {
+                    crate::contract::audit::checked(
+                        &checked_arc,
+                        &meta.canonical_id,
+                        &module_identities,
+                        module_source_arc.as_ref(),
+                        meta.source_hash,
+                        &source_identities,
+                    )
+                })
+                .transpose()
+                .map_err(|error| {
+                    let failure = if error == ContainerError::ResourceExhausted {
+                        FileFailure::from(PipelineFailure::Typing(TypeError::Internal(
+                            ElaborationFailure::TypeResourceExhausted,
+                        )))
+                    } else {
+                        internal_file_failure()
+                    };
+                    PrebuiltCompileError::Compile(failure)
+                })?;
+            incomplete_interface_law_premises |= audit
+                .as_ref()
+                .is_some_and(|audit| audit.incomplete_interface_law_premises);
+            let public_contracts = audit.as_ref().and_then(|audit| audit.public_semantics);
+            let mut container = encode_verified_effect_module(EncodeModuleInput {
                 selected_syntax_hashes: &selected_syntax_hashes,
                 checked_slot_modules: &checked_slot_modules,
                 verified: &verified,
                 cache_input_key: cache.as_ref().map(|_| *envelope_key.as_bytes()),
+                contract_audit: audit.map(|audit| audit.bytes),
                 export_summary: Some(checked_arc.exports()),
                 source: Some(module_source_arc.as_ref()),
                 loaded_module: module,
@@ -1910,8 +2085,29 @@ fn compile_path_incremental_once(
             })
             .map_err(|_| PrebuiltCompileError::Compile(internal_file_failure()))?;
 
+            let mut authenticated_hit = None;
             if let Some(cache) = cache.as_ref() {
-                let ready = !meta.may_have_source_holes
+                if contract_profile
+                    && !quarantined_keys.contains(&cache_key)
+                    && let Some(bytes) =
+                        cache.read_for_source_comparison(&cache_key, container.as_bytes().len())
+                {
+                    if bytes == container.as_bytes() {
+                        authenticated_hit = Some(bytes);
+                        if let Some(stats) = stats.as_deref_mut() {
+                            stats
+                                .source_reauthenticated_modules
+                                .push(meta.canonical_id.clone());
+                        }
+                    } else {
+                        cache.quarantine_corrupt(&cache_key);
+                        if let Some(stats) = stats.as_deref_mut() {
+                            stats.corrupt_quarantined += 1;
+                        }
+                    }
+                }
+                let ready = authenticated_hit.is_some()
+                    || !meta.may_have_source_holes
                     || cache
                         .publish_synthesis(
                             &cache_key,
@@ -1919,11 +2115,26 @@ fn compile_path_incremental_once(
                             &checked_arc.synthesis,
                         )
                         .is_ok();
-                if ready {
-                    let _ = cache.publish(&cache_key, container.as_bytes());
+                let stored = authenticated_hit.is_some()
+                    || (ready && cache.publish(&cache_key, container.as_bytes()).is_ok());
+                if stored
+                    && contract_consumer_candidate
+                    && public_contracts.is_none()
+                    && !incomplete_interface_law_premises
+                    && crate::contract::can_reuse_consumer_summary(&checked_arc)
+                    && module.surface().logic_declarations.is_empty()
+                    && syntax_declarations.is_empty()
+                    && selected.is_empty()
+                    && checked_arc.synthesis.is_empty()
+                    && let Some(receipt) = container.source_checked_consumer_receipt()
+                {
+                    retain_consumer_receipt(cache_key, receipt);
                 }
             }
-            if let Some(artifacts) = producer_artifacts.as_deref_mut() {
+            if let Some(artifacts) = producer_artifacts.as_deref_mut()
+                && !source_backed_contracts
+                && !contract_profile
+            {
                 container.producer_syntax = Some(Arc::new(LocalProducerSyntax {
                     source_id: module_source_arc.id(),
                     syntax_source: (!verified.fragment().quote_sites.is_empty()
@@ -1967,6 +2178,9 @@ fn compile_path_incremental_once(
             };
 
             let summary = Arc::clone(verified.summary());
+            if let Some(session) = synthesis {
+                session.record_checked_module(&meta.canonical_id, artifact_hash);
+            }
             slot_by_module.insert(meta.id, slots.len());
             syntax_terms_vec.push(syntax_terms);
             slots.push(ModuleSlot {
@@ -1975,14 +2189,19 @@ fn compile_path_incremental_once(
                 source_id: module_source_arc.id(),
                 is_prebuilt: false,
                 independent: false,
-                cache_key: None,
+                cache_key: authenticated_hit.as_ref().map(|_| cache_key),
                 summary,
                 summary_bytes,
                 exported_syntax_names,
                 artifact_hash,
+                contract_profile,
+                public_contracts,
+                incomplete_interface_law_premises,
                 source: Some(module_source_arc),
                 prebuilt_syntax_source: None,
-                container_bytes: container.into_bytes(),
+                container_bytes: authenticated_hit
+                    .as_deref()
+                    .map_or_else(|| container.into_bytes(), Arc::from),
                 staged_imports: Vec::new(),
                 staged_dependencies: Vec::new(),
                 syntax_section,
@@ -1990,7 +2209,7 @@ fn compile_path_incremental_once(
                 syntax_imports_resolved: true,
                 checked_module: Some(Arc::clone(&checked_arc)),
                 summary_view: checked_arc,
-                verified_module: Some(verified),
+                verified_module: authenticated_hit.is_none().then_some(verified),
             });
         }
 
@@ -2000,6 +2219,30 @@ fn compile_path_incremental_once(
         let &entry_idx = slot_by_module
             .get(&entry_id)
             .ok_or_else(|| PrebuiltCompileError::Compile(internal_file_failure()))?;
+        crate::contract::check_assumption_policy(
+            entry_id,
+            slots
+                .iter()
+                .map(|slot| (slot.summary_view.as_ref(), slot.canonical_id.to_string())),
+            synthesis,
+        )
+        .map_err(|error| {
+            PrebuiltCompileError::Compile(FileFailure::from(PipelineFailure::Typing(error)))
+        })?;
+
+        if slots.iter().any(|slot| slot.contract_profile)
+            && let Some(runtime_only) = slots.iter().find(|slot| slot.independent)
+        {
+            return Err(
+                PrebuiltCompileError::Prebuilt(PrebuiltModuleError::Corrupt {
+                    canonical_id: runtime_only.canonical_id.clone(),
+                    error: ContainerError::IndependentProfile(
+                        "contract graphs require authenticated producer provenance",
+                    ),
+                })
+                .into(),
+            );
+        }
 
         // Validate full entry contract even when the entry module itself was a cache hit.
         if slots[entry_idx].checked_module.is_none() {
@@ -2126,6 +2369,19 @@ fn compile_path_incremental_once(
             type_display,
             compilation_work,
             provenance,
+            test_contracts: if slots.iter().any(|slot| slot.contract_profile) {
+                slots
+                    .iter()
+                    .map(|slot| {
+                        (
+                            slot.canonical_id.clone(),
+                            crate::contract::TestModule::from_exports(slot.summary_view.exports()),
+                        )
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             native_modules: match retention {
                 ProvenanceRetention::Retain => Some(super::NativeModuleInputs {
                     entry: entry_id,
@@ -2568,10 +2824,23 @@ fn ensure_slot_syntax_and_imports_decoded(
     Ok(())
 }
 
+fn premise_hash(ordinary: [u8; 32], contract: Option<[u8; 32]>) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+
+    contract.map_or(ordinary, |contract| {
+        let mut hash = Sha256::new();
+        hash.update(b"Ash dependency premises with contracts v1");
+        hash.update(ordinary);
+        hash.update(contract);
+        hash.finalize().into()
+    })
+}
+
 fn try_decode_cached_summary(
     raw_bytes: &[u8],
     expected_canonical: &CanonicalModuleId,
     expected_cache_key: &ModuleCacheKey,
+    source_checked_consumer: Option<&SourceCheckedConsumerReceipt>,
     remapper: &mut ModuleRemapper,
     stats: Option<&mut IncrementalCacheStats>,
     diagnostic_ceiling: Option<usize>,
@@ -2596,7 +2865,11 @@ fn try_decode_cached_summary(
         Some(ceiling) => TypeWorkBudget::with_limit(ceiling),
         None => section_decode_work(summary_len).map_err(|()| ContainerError::ResourceExhausted)?,
     };
-    let decoded = reader.read_summary_with_budget(remapper, &mut work)?;
+    let decoded = if let Some(receipt) = source_checked_consumer {
+        reader.read_source_checked_consumer_summary(receipt, remapper, &mut work)?
+    } else {
+        reader.read_summary_with_budget(remapper, &mut work)?
+    };
     if let Some(stats) = stats {
         stats.decode_samples.push((work.used(), summary_len));
     }
@@ -3610,6 +3883,12 @@ fn validate_entry_contract(
             )))
         })?;
     let main_span = main.origin.primary_span();
+    if let Some(contract) = entry.contracts.get(&main.binder) {
+        contract
+            .check_entry(main_span)
+            .map_err(crate::contract::Error::into_type)
+            .map_err(PipelineFailure::Typing)?;
+    }
     if !main.scheme.type_parameters.is_empty() {
         return Err(entry_failure(EntryReason::MainPolymorphic, main_span));
     }

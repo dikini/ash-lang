@@ -154,9 +154,12 @@ impl Default for UsefulnessBudget {
 }
 
 impl UsefulnessBudget {
-    #[cfg(test)]
     pub(crate) const fn with_limit(limit: usize) -> Self {
         Self { remaining: limit }
+    }
+
+    pub(crate) const fn remaining(&self) -> usize {
+        self.remaining
     }
 
     fn charge(&mut self, amount: usize) -> Result<(), UsefulnessError> {
@@ -238,11 +241,21 @@ pub fn missing_witness_for_types_with_budget(
     registry: &ResolvedRegistry,
     budget: &mut UsefulnessBudget,
 ) -> Result<Option<Vec<WitnessPattern>>, UsefulnessError> {
-    budget.charge(matrix.len().saturating_add(types.len()))?;
+    budget.charge(matrix.len())?;
     let matrix = shape_matrix(matrix, budget)?;
+    missing_witness_for_shapes_with_budget(&matrix, types, registry, budget)
+}
+
+pub(crate) fn missing_witness_for_shapes_with_budget(
+    matrix: &[Vec<WitnessPattern>],
+    types: &[Type],
+    registry: &ResolvedRegistry,
+    budget: &mut UsefulnessBudget,
+) -> Result<Option<Vec<WitnessPattern>>, UsefulnessError> {
+    budget.charge(types.len())?;
     let candidate = vec![WitnessPattern::Wildcard; types.len()];
     usefulness_shapes(
-        &matrix,
+        matrix,
         &candidate,
         types,
         registry,

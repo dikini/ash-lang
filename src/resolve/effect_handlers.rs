@@ -2138,6 +2138,7 @@ fn function(parameter: ResolvedPatternKind, body: ResolvedExpr, span: Span) -> R
                 diagnostic: None,
             },
             body: ResolvedBlock {
+                assumptions: Vec::new(),
                 declarations: Vec::new(),
                 result: Box::new(body),
                 span,
@@ -2168,6 +2169,7 @@ fn block(
     span: Span,
 ) -> ResolvedExpr {
     block_expression(ResolvedBlock {
+        assumptions: Vec::new(),
         declarations,
         result: Box::new(result),
         span,

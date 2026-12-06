@@ -48,7 +48,7 @@ use crate::{
 };
 
 /// Current format version recorded on [`CheckingBasis`].
-pub const VERIFIED_MODULE_FORMAT_VERSION: u32 = 6;
+pub const VERIFIED_MODULE_FORMAT_VERSION: u32 = 7;
 
 /// Core dialect under which a verified module was checked.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

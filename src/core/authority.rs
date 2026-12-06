@@ -163,6 +163,11 @@ impl PhaseContext {
         Ok(())
     }
 
+    /// Canonical distinct pairs established in this context.
+    pub(crate) fn apartness(&self) -> &[(ScopeAtom, ScopeAtom)] {
+        &self.apart
+    }
+
     pub(crate) fn require_live(
         &self,
         support: &ScopeSupport,

@@ -1,6 +1,15 @@
 //! Loop-driven control transitions for validated Ash Core families.
 
-use std::{error::Error, fmt, sync::Arc};
+use std::{
+    cell::Cell,
+    collections::HashSet,
+    error::Error,
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use triomphe::Arc as EnvironmentArc;
 
@@ -24,6 +33,8 @@ use managed_values::{prepare_bytes, publish_byte_result, split_integer, store_in
 mod managed_tests;
 #[path = "syntax.rs"]
 mod syntax;
+#[path = "test_cases.rs"]
+mod test_cases;
 
 #[cfg(test)]
 #[path = "machine_test_hooks.rs"]
@@ -673,7 +684,43 @@ struct AllocationFrameObservations {
     logical_completions_max: usize,
 }
 
+/// A finite datum whose constructor coordinates belong to the compiled case entry.
+pub(crate) enum TestDatum {
+    Unit,
+    Bool(bool),
+    Int(crate::integer::Integer),
+    Tuple(Vec<Self>),
+    Constructor(crate::types::ConstructorId, Option<Box<Self>>),
+}
+
+/// The independently validated case binding delimits the subject call and
+/// the oracle that consumes its normal result.
+pub(crate) struct TestStages<'a> {
+    pub(crate) subjects: &'a HashSet<NodeId>,
+    pub(crate) results: &'a HashSet<BinderId>,
+    pub(crate) in_oracle: Cell<bool>,
+}
+
+impl TestStages<'_> {
+    fn enter(&self, node: NodeId) {
+        if self.subjects.contains(&node) {
+            self.in_oracle.set(false);
+        }
+    }
+}
+
 impl Evaluation {
+    pub(crate) fn observed_test_datum(
+        &self,
+        work_limit: usize,
+    ) -> Result<TestDatum, RuntimeFailure> {
+        test_cases::observe(
+            &self.value,
+            &self.heap,
+            &mut TypeWorkBudget::with_limit(work_limit),
+        )
+    }
+
     pub(crate) fn into_observation_parts(self) -> (Value, ObservedHeapOwner) {
         (self.value, self.heap)
     }
@@ -1047,6 +1094,9 @@ impl Drop for TransformerDropObserver {
 /// The retained explicit evaluator machine shared by pure and effect Core.
 pub struct Machine<'runtime> {
     syntax_host: Option<syntax::SyntaxHost<'runtime>>,
+    test_cancellation: Option<&'runtime AtomicBool>,
+    test_argument: Option<&'runtime TestDatum>,
+    test_stages: Option<&'runtime TestStages<'runtime>>,
     quote_guards: Arc<[NodeId]>,
     source_bindings: Option<&'runtime crate::foreign::source_bindings::SourceNativeBindings>,
     program: ExecutableProgram,
@@ -1078,6 +1128,9 @@ impl<'runtime> Machine<'runtime> {
     fn new(program: &ValidatedProgram) -> Self {
         Self {
             syntax_host: None,
+            test_cancellation: None,
+            test_argument: None,
+            test_stages: None,
             quote_guards: Arc::from([]),
             source_bindings: None,
             program: ExecutableProgram::Pure(program.shared()),
@@ -1120,6 +1173,9 @@ impl<'runtime> Machine<'runtime> {
     ) -> Self {
         Self {
             syntax_host: None,
+            test_cancellation: None,
+            test_argument: None,
+            test_stages: None,
             quote_guards: Arc::from([]),
             source_bindings: None,
             program: ExecutableProgram::Effect(program),
@@ -1150,6 +1206,18 @@ impl<'runtime> Machine<'runtime> {
             #[cfg(test)]
             transformer_drop_observer: None,
         }
+    }
+
+    fn run_test(
+        mut self,
+        work_limit: usize,
+        cancelled: &'runtime AtomicBool,
+    ) -> Result<Evaluation, RuntimeFailure> {
+        self.test_cancellation = Some(cancelled);
+        self.instantiation_work = TypeWorkBudget::with_limit(work_limit);
+        self.record_trace = false;
+        self.effect_trace = None;
+        self.run()
     }
 
     fn run(mut self) -> Result<Evaluation, RuntimeFailure> {
@@ -1194,6 +1262,24 @@ impl<'runtime> Machine<'runtime> {
         }
         loop {
             disposal::check()?;
+            if let Some(cancelled) = self.test_cancellation {
+                if let (Some(stages), Some(Control::Evaluate(node, _))) =
+                    (self.test_stages, &self.control)
+                {
+                    stages.enter(*node);
+                }
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err(RuntimeFailure::Report(super::RuntimeFailureReport {
+                        primary: super::RuntimeFailureSummary {
+                            reason: "runtime.cancelled",
+                            resource: None,
+                        },
+                        teardown: None,
+                        cleanup: super::CleanupStatus::Unknown,
+                    }));
+                }
+                charge_runtime_work(&mut self.instantiation_work, 1, RuntimePhase::Evaluation)?;
+            }
             if let Some(host) = &mut self.syntax_host {
                 host.steps_left = host
                     .steps_left
@@ -1272,6 +1358,7 @@ impl<'runtime> Machine<'runtime> {
                                 else {
                                     return Err(RuntimeFailure::InvalidControlState);
                                 };
+                                self.check_test_result_binding(binder, &value)?;
                                 let environment = environment.extend(binder, value)?;
                                 disposal::check()?;
                                 Some(Control::Evaluate(body, environment))
@@ -1443,6 +1530,17 @@ impl<'runtime> Machine<'runtime> {
                 }
                 Control::Return(value) => {
                     let Some(frame) = self.frames.pop() else {
+                        if let Some(datum) = self.test_argument.take() {
+                            let argument = test_cases::materialize(
+                                datum,
+                                &mut self.heap,
+                                &mut self.instantiation_work,
+                            )?;
+                            let call =
+                                return_application_argument(value, argument, &mut self.heap)?;
+                            self.apply(call);
+                            continue;
+                        }
                         charge_runtime_work(
                             &mut self.instantiation_work,
                             1,
@@ -1639,6 +1737,9 @@ impl<'runtime> Machine<'runtime> {
                 host.snapshot_advance_guard(guard);
             }
             return Err(failure);
+        }
+        if let Frame::Bind { binder, .. } = &frame {
+            self.check_test_result_binding(*binder, &value)?;
         }
         match frame {
             Frame::CallBranch { arms, environment } => {
@@ -1840,6 +1941,21 @@ impl<'runtime> Machine<'runtime> {
         Ok(())
     }
 
+    #[inline]
+    fn check_test_result_binding(
+        &mut self,
+        binder: BinderId,
+        value: &Value,
+    ) -> Result<(), RuntimeFailure> {
+        if let Some(stages) = self.test_stages
+            && stages.results.contains(&binder)
+        {
+            stages.in_oracle.set(true);
+            test_cases::check_finite_result(value, &self.heap, &mut self.instantiation_work)?;
+        }
+        Ok(())
+    }
+
     fn finish_activation(&mut self, result: Value) -> Result<(), RuntimeFailure> {
         match self.frames.last() {
             Some(Frame::Bind { .. }) => {
@@ -1851,6 +1967,7 @@ impl<'runtime> Machine<'runtime> {
                 else {
                     return Err(RuntimeFailure::InvalidControlState);
                 };
+                self.check_test_result_binding(binder, &result)?;
                 let next = return_binding(binder, body, environment, result)?;
                 disposal::check()?;
                 self.apply(next);
@@ -1902,7 +2019,7 @@ impl<'runtime> Machine<'runtime> {
             (values.as_slice(), plan.binders())
         {
             small_pair = Some([(*left_id, *left), (*right_id, *right)]);
-            if !self.record_trace {
+            if !self.record_trace && self.test_cancellation.is_none() {
                 let key_matches = matches!(
                     &self.integer_worker,
                     Some((cached_body, cached_parameter, _))
@@ -4045,6 +4162,53 @@ pub fn evaluate(program: &ValidatedProgram) -> Result<Evaluation, RuntimeFailure
 /// Evaluates one compiler-validated effect Core program.
 pub fn evaluate_effect(program: &ValidatedEffectProgram) -> Result<Evaluation, RuntimeFailure> {
     Machine::new_effect(program).run()
+}
+
+pub(crate) fn evaluate_case_pure(
+    program: &ValidatedProgram,
+    argument: &TestDatum,
+    stages: &TestStages<'_>,
+    work_limit: usize,
+    cancelled: &AtomicBool,
+) -> Result<Evaluation, RuntimeFailure> {
+    let mut machine = Machine::new(program);
+    machine.test_argument = Some(argument);
+    machine.test_stages = Some(stages);
+    machine.run_test(work_limit, cancelled)
+}
+
+pub(crate) fn evaluate_case_effect(
+    program: &ValidatedEffectProgram,
+    quote_guards: &Arc<[NodeId]>,
+    argument: &TestDatum,
+    stages: &TestStages<'_>,
+    work_limit: usize,
+    cancelled: &AtomicBool,
+) -> Result<Evaluation, RuntimeFailure> {
+    let mut machine = Machine::new_effect(program);
+    machine.test_argument = Some(argument);
+    machine.test_stages = Some(stages);
+    machine.quote_guards = Arc::clone(quote_guards);
+    machine.run_test(work_limit, cancelled)
+}
+
+pub(crate) fn evaluate_test_pure(
+    program: &ValidatedProgram,
+    work_limit: usize,
+    cancelled: &AtomicBool,
+) -> Result<Evaluation, RuntimeFailure> {
+    Machine::new(program).run_test(work_limit, cancelled)
+}
+
+pub(crate) fn evaluate_test_effect(
+    program: &ValidatedEffectProgram,
+    quote_guards: &Arc<[NodeId]>,
+    work_limit: usize,
+    cancelled: &AtomicBool,
+) -> Result<Evaluation, RuntimeFailure> {
+    let mut machine = Machine::new_effect(program);
+    machine.quote_guards = Arc::clone(quote_guards);
+    machine.run_test(work_limit, cancelled)
 }
 
 pub(crate) fn evaluate_effect_with_quote_guards(

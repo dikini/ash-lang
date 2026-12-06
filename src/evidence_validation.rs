@@ -1599,8 +1599,12 @@ fn copy_dependency_catalog_declarations(
     let mut methods = Vec::new();
     let mut owners = Vec::new();
     let mut domains = Vec::new();
-    let module = inputs.module();
-    for dependency in module.module.imported_lowerings() {
+    let module = inputs.module().module;
+    let imported = module.imported_facts();
+    // Lowerings keep defining metadata transitively for linking. A producer
+    // needs lookup rows only for the checked interfaces available in its own
+    // import closure, including hidden and hygienic interface facts.
+    for dependency in module.imported_lowerings() {
         let catalog = dependency
             .catalog()
             .ok_or_else(|| invalid_root(inputs.span()))?;
@@ -1621,12 +1625,18 @@ fn copy_dependency_catalog_declarations(
             .try_reserve(catalog.domains().len())
             .map_err(|_| resource(inputs.span()))?;
         for method in catalog.methods() {
-            if method.id.interface().module() == dependency.module() {
+            let interface = method.id.interface();
+            if interface.module() == dependency.module() && imported.interface(interface).is_some()
+            {
                 methods.push(copy_catalog_method(method, type_work, inputs.span())?);
             }
         }
         for owner in catalog.implementation_owners() {
-            if owner.implementation.implementation().module() == dependency.module() {
+            if owner.implementation.implementation().module() == dependency.module()
+                && imported
+                    .interface(owner.implementation.method().interface())
+                    .is_some()
+            {
                 owners.push(copy_catalog_implementation_owner(
                     owner,
                     type_work,
@@ -1635,7 +1645,9 @@ fn copy_dependency_catalog_declarations(
             }
         }
         for domain in catalog.domains() {
-            if evidence_owner_module(domain.owner) == Some(dependency.module()) {
+            if evidence_owner_module(domain.owner) == Some(dependency.module())
+                && imported.interface(domain.method.interface()).is_some()
+            {
                 domains.push(copy_catalog_domain(domain, type_work, inputs.span())?);
             }
         }

@@ -27,3 +27,5 @@ Use [the template](template.md) and allocate the next `AD-NNNN` ID.
 - [AD-0018: Standalone LLVM builds](AD-0018-standalone-llvm-builds.md)
 - [AD-0019: Verified Core modules and incremental cache](AD-0019-verified-core-modules-and-incremental-cache.md)
 - [AD-0020: Incremental standalone native modules](AD-0020-incremental-standalone-native-modules.md)
+- [AD-0021: Revision-bound compiler services](AD-0021-revision-bound-compiler-services.md)
+- [AD-0022: On-demand property testing](AD-0022-on-demand-property-testing.md)

@@ -1,5 +1,9 @@
 //! Canonical source loading for passive module graphs.
 
+pub(crate) mod revision_inputs;
+
+use revision_inputs::RevisionInputs;
+
 #[cfg(test)]
 #[path = "module_staged_tests.rs"]
 mod staged_tests;
@@ -25,7 +29,7 @@ use crate::{
     source::{ByteRange, DeclarationProvenance, SourceError, SourceFile, SourceId, Span},
     surface::{
         SurfaceImport, SurfaceImportItem, SurfaceImportSelection, SurfaceModule, SurfaceModulePath,
-        SurfaceName,
+        SurfaceName, SurfaceSyntaxCategory,
     },
     syntax_resource::SyntaxBudget,
 };
@@ -43,6 +47,10 @@ pub const MODULE_PENDING_LIMIT: usize = 16_384;
 
 const PRELUDE_PATH: &str = "@ash.prelude";
 const PRELUDE_SOURCE: &str = include_str!("prelude.ash");
+
+pub(crate) fn is_canonical_prelude_source(source: &SourceFile) -> bool {
+    source.display_path() == PRELUDE_PATH && source.text() == PRELUDE_SOURCE
+}
 
 const COMPILER_SYNTAX_SOURCE: &str = include_str!("compiler_syntax.ash");
 const MACHINE_SOURCE: &str = include_str!("machine_scalar.ash");
@@ -2048,6 +2056,7 @@ impl StagedModuleLoan<'_> {
             canonical_path: self.canonical_path.to_path_buf(),
             source,
             surface: SurfaceModule {
+                logic_declarations: Vec::new(),
                 imports: self.imports.to_vec(),
                 syntax_declarations: Vec::new(),
                 declaration_order: vec![SurfaceDeclarationIndex::Global(0)],
@@ -2361,6 +2370,57 @@ pub(crate) enum DiscoverPrebuiltError {
 }
 
 impl HeaderGraph {
+    pub(crate) fn declaration_syntax_exports(&self) -> HashMap<ModuleId, HashSet<String>> {
+        self.pending
+            .iter()
+            .filter_map(|module| {
+                let exports: HashSet<_> = match &module.surface.body {
+                    ModuleBody::Header(checkpoint) => checkpoint
+                        .declaration_syntax_exports()
+                        .map(str::to_owned)
+                        .collect(),
+                    ModuleBody::Parsed(surface) => surface
+                        .syntax_declarations
+                        .iter()
+                        .filter(|declaration| {
+                            declaration.category != SurfaceSyntaxCategory::Expression
+                        })
+                        .map(|declaration| declaration.name.text.clone())
+                        .collect(),
+                };
+                (!exports.is_empty()).then_some((module.id, exports))
+            })
+            .collect()
+    }
+
+    pub(crate) fn requires_source_backed_contract_check(&self) -> bool {
+        self.pending.iter().any(|module| {
+            // Contextual words are recognized at token boundaries regardless
+            // of the written whitespace. Overapproximate comments and strings.
+            module
+                .source
+                .text()
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|word| matches!(word, "requires" | "ensures" | "assume" | "law" | "prove"))
+        })
+    }
+
+    /// Reuse currently has complete premise keys for callable contracts only.
+    /// Keep a potentially law-bearing expansion on the source checking path.
+    pub(crate) fn permits_source_checked_consumer_reuse(&self) -> bool {
+        self.pending.iter().all(|module| {
+            module.prebuilt_bytes.is_none()
+                && !module.surface.needs_quote_dependency
+                && !module.surface.needs_generator_dependency
+                && !module.surface.syntax_import_quote_dependency
+                && !module
+                    .source
+                    .text()
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|word| matches!(word, "law" | "syntax"))
+        })
+    }
+
     pub(crate) fn syntax_budget(&mut self) -> &mut SyntaxBudget {
         &mut self.syntax_budget
     }
@@ -2631,6 +2691,7 @@ struct GraphBudget {
     syntax_work: SyntaxBudget,
     mode: BodyMode,
     limits: GraphLimits,
+    revision_inputs: Option<std::sync::Arc<RevisionInputs>>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2746,6 +2807,22 @@ pub(crate) fn discover_headers(
     discover_graph(entry, roots, BodyMode::Header)
 }
 
+pub(crate) fn discover_headers_with_inputs(
+    entry: &Path,
+    roots: &ModuleRoots,
+    inputs: &std::sync::Arc<RevisionInputs>,
+) -> Result<HeaderGraph, GraphDiagnostic> {
+    discover_graph_with_budget(
+        entry,
+        roots,
+        GraphBudget {
+            mode: BodyMode::Header,
+            revision_inputs: Some(std::sync::Arc::clone(inputs)),
+            ..GraphBudget::default()
+        },
+    )
+}
+
 pub(crate) fn discover_headers_with_prebuilt(
     entry: &Path,
     roots: &ModuleRoots,
@@ -2800,11 +2877,14 @@ fn discover_graph_with_budget_and_prebuilt(
     let mut staged = Vec::new();
     let mut prebuilt_error: Option<crate::build::module_cache::PrebuiltModuleError> = None;
     let result: Result<HeaderGraph, LoadGraphError> = (|| {
-        let canonical_entry = fs::canonicalize(entry).map_err(|error| LoadGraphError::Read {
-            path: entry.to_path_buf(),
-            kind: error.kind(),
-            import_span: None,
-        })?;
+        let canonical_entry =
+            canonical_source(entry, budget.revision_inputs.as_deref()).map_err(|error| {
+                LoadGraphError::Read {
+                    path: entry.to_path_buf(),
+                    kind: error.kind(),
+                    import_span: None,
+                }
+            })?;
         let entry_root = canonical_entry
             .parent()
             .map(Path::to_path_buf)
@@ -3057,6 +3137,7 @@ fn discover_graph_with_budget_and_prebuilt(
                         &import,
                         roots,
                         prebuilt,
+                        budget.revision_inputs.as_deref(),
                     )?;
                     (
                         CanonicalModuleId::CanonicalPath(target_path),
@@ -3534,9 +3615,13 @@ fn admit_module_with_prebuilt(
             &mut budget.syntax_work,
             budget.mode,
         )?,
-        CanonicalModuleId::CanonicalPath(path) => {
-            load_surface_module(path, import_span, &mut budget.syntax_work, budget.mode)?
-        }
+        CanonicalModuleId::CanonicalPath(path) => load_surface_module(
+            path,
+            import_span,
+            &mut budget.syntax_work,
+            budget.mode,
+            budget.revision_inputs.as_deref(),
+        )?,
         CanonicalModuleId::Builtin(_) => {
             unreachable!("builtin modules are admitted through dedicated builtin loaders")
         }
@@ -3574,12 +3659,15 @@ fn load_surface_module(
     import_span: Option<Span>,
     syntax_budget: &mut SyntaxBudget,
     mode: BodyMode,
+    inputs: Option<&RevisionInputs>,
 ) -> Result<(SourceFile, StagedSyntax), LoadGraphError> {
-    let bytes = fs::read(path).map_err(|error| LoadGraphError::Read {
-        path: path.to_path_buf(),
-        kind: error.kind(),
-        import_span,
-    })?;
+    let bytes = inputs
+        .map_or_else(|| fs::read(path), |inputs| inputs.read(path))
+        .map_err(|error| LoadGraphError::Read {
+            path: path.to_path_buf(),
+            kind: error.kind(),
+            import_span,
+        })?;
     let text = String::from_utf8(bytes).map_err(|_| LoadGraphError::InvalidUtf8 {
         path: path.to_path_buf(),
         import_span,
@@ -3820,15 +3908,16 @@ fn resolve_import(
     import: &SurfaceImport,
     roots: &ModuleRoots,
 ) -> Result<(PathBuf, ImportOwners, bool), LoadGraphError> {
-    resolve_import_with_prebuilt(module, import, roots, None)
+    resolve_import_with_prebuilt(module, import, roots, None, None)
 }
 
 fn canonical_import_target_with_prebuilt(
     candidate: PathBuf,
     import_span: Span,
     prebuilt: Option<&crate::build::module_cache::PrebuiltModuleProvider>,
+    inputs: Option<&RevisionInputs>,
 ) -> Result<PathBuf, LoadGraphError> {
-    match canonical_import_target(candidate.clone(), import_span) {
+    match canonical_import_target(candidate.clone(), import_span, inputs) {
         Ok(path) => Ok(path),
         Err(err) if prebuilt.is_some() => {
             if let (Some(parent), Some(file_name)) = (candidate.parent(), candidate.file_name())
@@ -3847,6 +3936,7 @@ fn resolve_import_with_prebuilt(
     import: &SurfaceImport,
     roots: &ModuleRoots,
     prebuilt: Option<&crate::build::module_cache::PrebuiltModuleProvider>,
+    inputs: Option<&RevisionInputs>,
 ) -> Result<(PathBuf, ImportOwners, bool), LoadGraphError> {
     match &import.path {
         SurfaceModulePath::Relative(segments) => {
@@ -3867,7 +3957,7 @@ fn resolve_import_with_prebuilt(
                         )
                     })?;
             let canonical =
-                canonical_import_target_with_prebuilt(candidate, import.span, prebuilt)?;
+                canonical_import_target_with_prebuilt(candidate, import.span, prebuilt, inputs)?;
             for owner in &module.owners.ordered {
                 require_within_owner(&canonical, owner, import.span)?;
             }
@@ -3888,7 +3978,7 @@ fn resolve_import_with_prebuilt(
                         )
                     })?;
             let canonical =
-                canonical_import_target_with_prebuilt(candidate, import.span, prebuilt)?;
+                canonical_import_target_with_prebuilt(candidate, import.span, prebuilt, inputs)?;
             require_within_owner(&canonical, owner, import.span)?;
             Ok((canonical, ImportOwners::Absolute(owner.clone()), false))
         }
@@ -3923,11 +4013,19 @@ fn target_path<'a>(base: &Path, segments: impl IntoIterator<Item = &'a str>) -> 
     saw_segment.then_some(target)
 }
 
+fn canonical_source(path: &Path, inputs: Option<&RevisionInputs>) -> io::Result<PathBuf> {
+    inputs.map_or_else(
+        || fs::canonicalize(path),
+        |inputs| inputs.canonicalize(path),
+    )
+}
+
 fn canonical_import_target(
     candidate: PathBuf,
     import_span: Span,
+    inputs: Option<&RevisionInputs>,
 ) -> Result<PathBuf, LoadGraphError> {
-    match fs::canonicalize(&candidate) {
+    match canonical_source(&candidate, inputs) {
         Ok(canonical) => Ok(canonical),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             Err(ModuleFailure::source(ModuleReason::NotFound, import_span, Some(candidate)).into())
@@ -4044,7 +4142,7 @@ fn import_segment_count(import: &SurfaceImport) -> usize {
     }
 }
 
-fn is_lower_identifier(name: &str) -> bool {
+pub(crate) fn is_lower_identifier(name: &str) -> bool {
     if is_reserved_word(name) {
         return false;
     }
@@ -4866,6 +4964,7 @@ mod tests {
             canonical_path: PathBuf::from(name),
             source: std::sync::Arc::new(source),
             surface: SurfaceModule {
+                logic_declarations: Vec::new(),
                 imports: Vec::new(),
                 syntax_declarations: Vec::new(),
                 declaration_order: Vec::new(),

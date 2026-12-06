@@ -20,6 +20,7 @@ mod calibration_features;
 
 mod compiler_syntax;
 pub mod compiler_work;
+mod contract;
 pub mod core;
 pub mod diagnostic;
 pub mod driver;

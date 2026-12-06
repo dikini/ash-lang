@@ -4,10 +4,13 @@ mod construction;
 #[cfg(test)]
 mod deferred_restriction_tests;
 mod foreign_callable;
+mod hole_projection;
 #[cfg(test)]
 mod scope_inference_tests;
 mod scoped_native;
 mod support_projection;
+
+mod block_assumptions;
 
 use std::{
     cell::RefCell,
@@ -85,6 +88,18 @@ pub enum TypeReason {
     SynthesisDisabled,
     /// The bounded request did not yield an admitted candidate.
     SynthesisUnresolved,
+    /// The proposition or its callable is outside the logical fragment.
+    ContractFragment,
+    /// The caller has not established a precondition.
+    ContractPrecondition,
+    /// The definition has not established a postcondition.
+    ContractPostcondition,
+    /// A named law specialization remains open.
+    LawOpen,
+    /// Strict entry admission found an explicit assumption.
+    ContractAssumed,
+    /// Logical checking exceeded its work limit.
+    ContractExhausted,
     /// An index equation prevents a source hole from receiving a closed type.
     OpenIndexHole,
     /// A declared value-copy/drop or capture contract was violated.
@@ -395,6 +410,18 @@ impl TypeReason {
         let (message, relationship, fact) = match self {
             Self::SynthesisDisabled => (Message::synthesis_disabled(), "hole", None),
             Self::SynthesisUnresolved => (Message::synthesis_unresolved(), "hole", None),
+            Self::ContractFragment => (Message::contract_fragment(), "contract_fragment", None),
+            Self::ContractPrecondition => (Message::contract_precondition(), "argument", None),
+            Self::ContractPostcondition => {
+                (Message::contract_postcondition(), "normal_return", None)
+            }
+            Self::LawOpen => (Message::contract_law_open(), "law_instance", None),
+            Self::ContractExhausted => (
+                Message::contract_work_exhausted(),
+                "contract_obligation",
+                None,
+            ),
+            Self::ContractAssumed => (Message::contract_assumed(), "assumption_origin", None),
             Self::OpenIndexHole => (
                 Message::synthesis_open_index(expected?),
                 "hole",
@@ -496,6 +523,9 @@ impl TypeReason {
     ) -> Option<(crate::message::Message<'static>, &'static str)> {
         use crate::message::Message;
         Some(match (self, index) {
+            (Self::ContractAssumed, _) => {
+                (Message::contract_assumption_import(), "assumption_import")
+            }
             (Self::EffectRowExclusion, 0) => {
                 (Message::effect_row_exclusion_contract(), "expected_type")
             }
@@ -598,6 +628,12 @@ impl fmt::Display for TypeReason {
         match self {
             Self::SynthesisDisabled => formatter.write_str("synthesis.disabled"),
             Self::SynthesisUnresolved => formatter.write_str("synthesis.unresolved"),
+            Self::ContractFragment => formatter.write_str("contract.fragment"),
+            Self::ContractPrecondition => formatter.write_str("contract.precondition"),
+            Self::ContractPostcondition => formatter.write_str("contract.postcondition"),
+            Self::LawOpen => formatter.write_str("contract.law-open"),
+            Self::ContractAssumed => formatter.write_str("contract.assumed"),
+            Self::ContractExhausted => formatter.write_str("contract.work-exhausted"),
             Self::OperatorOperand => formatter.write_str("type.operator-operand"),
             Self::ValueUsage => formatter.write_str("type.value-usage"),
             Self::FunctionNeedsContext => formatter.write_str("type.function-needs-context"),
@@ -3365,6 +3401,7 @@ pub struct CoreElaborator<F: CoreLoweringFamily> {
     expected_effect_rows: Vec<EffectRow>,
     expected_scheme_rows: Vec<HashMap<TypeVariableId, EffectRow>>,
     hole_probe: Option<Box<SynthesisProbe>>,
+    block_assumption_contexts: crate::contract::BlockAssumptionContexts,
 
     fragment_identities:
         HashMap<crate::module::ModuleId, crate::core::transform::FragmentIdentities>,
@@ -3971,6 +4008,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             expected_effect_rows: Vec::new(),
             expected_scheme_rows: Vec::new(),
             hole_probe: None,
+            block_assumption_contexts: Default::default(),
 
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
@@ -4157,6 +4195,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             expected_effect_rows: Vec::new(),
             expected_scheme_rows: Vec::new(),
             hole_probe: None,
+            block_assumption_contexts: Default::default(),
 
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
@@ -4522,6 +4561,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             expected_effect_rows: Vec::new(),
             expected_scheme_rows: Vec::new(),
             hole_probe: None,
+            block_assumption_contexts: Default::default(),
 
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
@@ -5431,6 +5471,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             expected_effect_rows: Vec::new(),
             expected_scheme_rows: Vec::new(),
             hole_probe: None,
+            block_assumption_contexts: Default::default(),
 
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
@@ -5904,6 +5945,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             kind: ResolvedExprKind::Unit,
             span: module.span(),
         };
+        self.check_law_method_arguments(module)?;
         self.elaborate_result(&result, &mut context)?;
         self.close_index_restrictions(module, checked_schemes)?;
         let publication = self.prepare_evidence_publication()?;
@@ -8346,19 +8388,156 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         result
     }
 
+    fn check_law_method_arguments(&mut self, module: &ResolvedModule) -> Result<(), TypeError> {
+        fn scalar(ty: &Type) -> bool {
+            matches!(ty, Type::Unit | Type::Bool | Type::Int)
+        }
+
+        let mut marker = None;
+        for proof in &module.laws.proofs {
+            self.type_work
+                .charge(proof.arguments.len().saturating_add(1))
+                .map_err(|()| type_resource())?;
+            if !proof.arguments.iter().any(|actual| {
+                matches!(
+                    &actual.kind,
+                    ResolvedExprKind::Occurrence(occurrence)
+                        if matches!(occurrence.term, crate::resolved::ResolvedTermName::Method(_))
+                )
+            }) {
+                continue;
+            }
+            self.type_work
+                .charge(module.laws.declarations.len())
+                .map_err(|()| type_resource())?;
+            let Some(law) = module
+                .laws
+                .declarations
+                .iter()
+                .find(|law| law.binder == proof.law)
+                .map(Arc::as_ref)
+                .or_else(|| {
+                    module
+                        .laws
+                        .imported_declarations
+                        .get(&proof.law)
+                        .map(|law| law.source.as_ref())
+                })
+            else {
+                continue;
+            };
+            self.type_work
+                .charge(proof.types.len())
+                .map_err(|()| type_resource())?;
+            if law.types.len() != proof.types.len()
+                || law.parameters.len() != proof.arguments.len()
+                || law
+                    .types
+                    .iter()
+                    .any(|formal| !matches!(formal.kind, Kind::Type))
+                || !proof.types.iter().all(|ty| scalar(&ty.ty))
+            {
+                continue;
+            }
+            let mut types = HashMap::new();
+            types
+                .try_reserve(proof.types.len())
+                .map_err(|_| type_resource())?;
+            for (formal, actual) in law.types.iter().zip(&proof.types) {
+                types.insert(formal.id, self.clone_type(&actual.ty)?);
+            }
+            for ((_, annotation), actual) in law.parameters.iter().zip(&proof.arguments) {
+                let ResolvedExprKind::Occurrence(occurrence) = &actual.kind else {
+                    continue;
+                };
+                let crate::resolved::ResolvedTermName::Method(method) = occurrence.term else {
+                    continue;
+                };
+                let expected =
+                    IterativeTypeOwner::new(crate::types::substitute_type_variables_with(
+                        &annotation.ty,
+                        &types,
+                        |units| self.type_work.charge(units).map_err(|()| type_resource()),
+                        type_resource,
+                    )?);
+                let Some(view) = expected
+                    .function_view()
+                    .filter(|view| view.effects().is_none() && view.authority().is_none())
+                else {
+                    continue;
+                };
+                let registry = &self.registry;
+                let admitted_leaf = |ty: &Type| match ty {
+                    Type::Nominal(id) if !id.is_lexical() => {
+                        registry
+                            .nominal_parameters(*id)
+                            .is_some_and(<[_]>::is_empty)
+                            && registry.nominal(*id).is_some_and(|nominal| {
+                                nominal.declaration_kind == ResolvedNominalDeclarationKind::Data
+                                    && nominal.usage == crate::types::ValueUsage::Unrestricted
+                            })
+                    }
+                    _ => scalar(ty),
+                };
+                let mut admitted = true;
+                for ty in [view.domain(), view.value()] {
+                    if let Type::Tuple(fields) = ty {
+                        self.type_work
+                            .charge(fields.len())
+                            .map_err(|()| type_resource())?;
+                        admitted &= fields.iter().all(admitted_leaf);
+                    } else {
+                        admitted &= admitted_leaf(ty);
+                    }
+                }
+                if admitted {
+                    if marker.is_none() {
+                        marker = Some(self.evidence_marker()?.obligations);
+                    }
+                    self.synthesize_method_occurrence(
+                        method,
+                        occurrence,
+                        actual.span,
+                        None,
+                        Some(&expected),
+                    )?;
+                }
+            }
+        }
+        if let Some(marker) = marker {
+            self.close_evidence_obligations(marker)?;
+        }
+        Ok(())
+    }
+
     fn synthesize_method_occurrence(
         &mut self,
         method: MethodId,
         occurrence: &crate::resolved::ResolvedOccurrence,
         span: Span,
         cause: Option<SynthesisCause>,
-    ) -> Result<TypedNode, TypeError> {
+        proof_type: Option<&Type>,
+    ) -> Result<Option<TypedNode>, TypeError> {
         if self.purpose != ElaborationPurpose::ModuleCheck || occurrence.evidence.len() != 1 {
             return Err(invalid_state());
         }
         let mut selector = self.selection.take().ok_or_else(invalid_state)?;
         let result = (|| {
             let method_fact = selector.method(method).ok_or_else(invalid_state)?;
+            if proof_type.is_some() {
+                self.type_work
+                    .charge(method_fact.interface_parameters().len())
+                    .map_err(|()| type_resource())?;
+                if occurrence.effect_method.is_some()
+                    || !method_fact.type_parameters().is_empty()
+                    || method_fact
+                        .interface_parameters()
+                        .iter()
+                        .any(|(_, kind)| !matches!(kind, Kind::Type))
+                {
+                    return Ok(None);
+                }
+            }
             let interface = method_fact.interface();
             let (fact_parameters, scheme_parameters) = retain_method_occurrence_parameters(
                 method_fact.interface_parameters(),
@@ -8381,6 +8560,20 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             )?;
             let ty = IterativeTypeOwner::new(ty);
             let arguments = OwnedTypeBuffer(arguments);
+            if let Some(expected) = proof_type {
+                self.unify(&ty, expected).map_err(|error| match error {
+                    UnificationFailure::Resource => type_resource(),
+                    UnificationFailure::Kind { context, span } => {
+                        TypeError::Internal(ElaborationFailure::Kind { context, span })
+                    }
+                    UnificationFailure::Invariant => invalid_state(),
+                    _ => inference_failure(
+                        TypeReason::ContractFragment,
+                        span,
+                        "the method cannot supply the checked law operation type",
+                    ),
+                })?;
+            }
             let interface_parameter_count = method_fact.interface_parameters().len();
             let interface_type_count = method_fact
                 .interface_parameters()
@@ -8407,11 +8600,29 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     &mut self.type_work,
                 )?,
             );
-            self.retain_index_key(
-                application.arguments(),
-                span,
-                IndexRestrictionTarget::Interface(interface),
-            )?;
+            if proof_type.is_some() {
+                // A proof-only occurrence has no executable body owner.
+                // Its ordinary head is closed and index-free in this slice.
+                for argument in application.arguments() {
+                    let crate::types::KindedArgument::TypeArg(argument) = argument else {
+                        return Ok(None);
+                    };
+                    let argument = IterativeTypeOwner::new(self.zonk(argument)?);
+                    if !matches!(&*argument, Type::Unit | Type::Bool | Type::Int) {
+                        return Err(inference_failure(
+                            TypeReason::ContractFragment,
+                            span,
+                            "a direct law method argument requires a closed scalar application",
+                        ));
+                    }
+                }
+            } else {
+                self.retain_index_key(
+                    application.arguments(),
+                    span,
+                    IndexRestrictionTarget::Interface(interface),
+                )?;
+            }
             for method_argument in method_arguments {
                 let argument = crate::types::IterativeArgumentOwner::new(
                     crate::types::KindedArgument::TypeArg(self.clone_type(method_argument)?),
@@ -8510,6 +8721,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     &mut self.type_work,
                 )
                 .map_err(|failure| selection_failure(failure, Some(span)))?;
+            if proof_type.is_some() {
+                return Ok(None);
+            }
 
             let core_scheme = IterativeTypeOwner::new(Type::Forall(
                 scheme_parameters,
@@ -8572,7 +8786,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 quantified: _,
             } = fact.into_inner();
             discard_type_iteratively(fact_ty);
-            Ok(TypedNode {
+            Ok(Some(TypedNode {
                 diagnostic: None,
                 node,
                 ty: ty.into_inner(),
@@ -8580,7 +8794,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     .builder
                     .clone_node_effects_with_budget(node, &mut self.type_work)?,
                 provenance,
-            })
+            }))
         })();
         self.selection = Some(selector);
         result
@@ -16333,6 +16547,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 });
             }
             match task {
+                ElaborationTask::CaptureBlockAssumption(site) => {
+                    self.capture_block_assumption(site, context)?;
+                }
                 ElaborationTask::FinishBlock {
                     declarations: source_declarations,
                     declaration_start,
@@ -16375,7 +16592,13 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                             .get(&expression.span)
                             .is_some_and(|site| !site.seen)
                     }) {
-                        self.observe_synthesis_request(expression.span, &expected.ty, context)?;
+                        self.observe_synthesis_request(
+                            expression.span,
+                            &expected.ty,
+                            &kind,
+                            context,
+                            &declarations,
+                        )?;
                     }
                     self.step_check_expression(
                         expression,
@@ -17390,12 +17613,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     if self.purpose == ElaborationPurpose::FinalSynthesis {
                         values.push(self.synthesize_lowered_method_occurrence(method, occurrence)?);
                     } else {
-                        values.push(self.synthesize_method_occurrence(
-                            method,
-                            occurrence,
-                            current.span,
-                            cause,
-                        )?);
+                        let node = self
+                            .synthesize_method_occurrence(
+                                method,
+                                occurrence,
+                                current.span,
+                                cause,
+                                None,
+                            )?
+                            .ok_or_else(invalid_state)?;
+                        values.push(node);
                     }
                 }
             },
@@ -17635,6 +17862,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         row: Option<&EffectRow>,
         authority: Option<&crate::types::AuthorityContract>,
         inferred: bool,
+        unit_domain: bool,
     ) -> Result<(), TypeError> {
         if self.hole_probe.is_none() {
             return Ok(());
@@ -17645,6 +17873,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         };
         let computation = SynthesisComputation {
             closed: !inferred && row.tail().is_none(),
+            unit_entry: unit_domain
+                && authority.is_none_or(crate::types::AuthorityContract::is_identity),
             effect_row: row.to_string(),
             authority: authority.map_or_else(
                 || crate::types::AuthorityContract::identity().to_string(),
@@ -17670,15 +17900,23 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         &mut self,
         span: Span,
         expected: &Type,
+        kind: &CheckKind,
         context: &TypeContext,
+        declarations: &ElaboratedDeclarationBuffer,
     ) -> Result<(), TypeError> {
-        use crate::driver::synthesis::{HoleBinding, HoleEvidence, HoleObligations, HoleRequest};
+        use crate::driver::synthesis::{
+            HoleBinding, HoleBindingRelevance as Relevance, HoleEvidence, HoleObligations,
+            HoleRequest,
+        };
 
         let mut probe = self.hole_probe.take().ok_or_else(invalid_state)?;
         let result = (|| {
             let site = probe.sites.get_mut(&span).ok_or_else(invalid_state)?;
             let (expected, unresolved) = self.zonk_with_status(expected)?;
             let expected = IterativeTypeOwner::new(expected);
+            if unresolved || *expected != Type::Unit {
+                site.terminal_assumption_owner = None;
+            }
             let computation = probe.computations.last().ok_or_else(invalid_state)?;
             let open = crate::types::visit_type_structure_with_budget(
                 &expected,
@@ -17763,6 +18001,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     .map(|(left, right)| render_equation(left, right)),
             );
             let mut bindings = Vec::new();
+            // Ranking is optional and cannot change the allowance for inhabited fills.
+            let mut relevance_work = TypeWorkBudget::with_limit(16_384);
             for (name, term) in &site.bindings {
                 self.type_work.charge(1).map_err(|()| type_resource())?;
                 if let ResolvedTermName::Global(binder) = term
@@ -17782,18 +18022,49 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         .registry
                         .retained_support_of_type_with_budget(&ty, &mut self.type_work)
                     {
-                        Ok(support) => Some(support.to_string()),
+                        Ok(support) => Some(support),
                         Err(crate::resolved::ResolvedQualificationFailure::Resource) => {
                             return Err(type_resource());
                         }
                         Err(_) => None,
                     };
+                    let mut relevance = Vec::new();
+                    if permissions.is_some_and(|usage| !usage.allows_copy() || !usage.allows_drop())
+                    {
+                        relevance.push(Relevance::RestrictedUse);
+                    }
+                    if site.proposition_bindings.contains(binder) {
+                        relevance.push(Relevance::Proposition);
+                    }
+                    if support.as_ref().is_some_and(|support| {
+                        support.atoms().iter().any(|atom| {
+                            matches!(
+                                atom,
+                                crate::types::SupportAtom::Scope(crate::types::ScopeAtom::Nominal(
+                                    _
+                                ))
+                            )
+                        })
+                    }) {
+                        relevance.push(Relevance::ScopedSupport);
+                    }
+                    if same_type_with_budget(&ty, &expected, &mut relevance_work).unwrap_or(false) {
+                        relevance.push(Relevance::ExpectedValue);
+                    } else if ty.function_view().is_some_and(|function| {
+                        same_type_with_budget(function.value(), &expected, &mut relevance_work)
+                            .unwrap_or(false)
+                    }) {
+                        relevance.push(Relevance::CallableResult);
+                    }
                     bindings.push(HoleBinding {
                         name: name.clone(),
                         value_type: self.display_hole_type(&ty)?,
                         copy: permissions.map(crate::types::ValueUsage::allows_copy),
                         drop: permissions.map(crate::types::ValueUsage::allows_drop),
-                        retained_support: support,
+                        retained_support: support.as_ref().map(ToString::to_string),
+                        residual_use: permissions
+                            .and_then(|usage| site.tail_cut.residual_use(*binder, usage)),
+                        relevance,
                     });
                 }
             }
@@ -17813,6 +18084,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     });
                 }
             }
+            let mut scope_phases = site.tail_cut.scope_phases();
+            if computation.unit_entry {
+                scope_phases.extend(self.project_scope_prefix(&site.tail_cut, declarations));
+            }
             site.seen = true;
             site.request = Some(HoleRequest {
                 expected_type: self.display_hole_type(&expected)?,
@@ -17822,6 +18097,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 obligations: HoleObligations {
                     owner: owner.map(|owner| format!("{owner:?}")),
                     authority: computation.authority.clone(),
+                    scope_phases,
+                    scope_apartness: site.tail_cut.scope_apartness().into_iter().collect(),
                     checks: [
                         "type",
                         "effect-row",
@@ -17833,6 +18110,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     .map(str::to_owned)
                     .into(),
                     index_equations,
+                    owner_range: site.owner_range,
+                    active_premises: site.active_premises.clone(),
+                    contract_goals: site.contract_goals.clone(),
+                    pending_call_precondition: site
+                        .call_goal
+                        .as_ref()
+                        .and_then(|goal| goal.reached(kind)),
+                    active_scoped_assumptions: None,
                 },
             });
             if site.waiting {
@@ -18416,7 +18701,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 });
             }
 
-            ElaborationTask::FinishBlock { .. } => {
+            ElaborationTask::CaptureBlockAssumption(_) | ElaborationTask::FinishBlock { .. } => {
                 unreachable!("blocks use their separate completion path")
             }
         }
@@ -22700,6 +22985,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 function.effects(),
                 function.authority(),
                 infer_effects,
+                false,
             )?;
         }
         tasks.push(ElaborationTask::FinishFunction {
@@ -23033,6 +23319,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 Some(expected_body_effects),
                 arrow_authorities.last(),
                 false,
+                matches!(domains.as_slice(), [domain] if matches!(domain.ty, Type::Unit)),
             )?;
         }
         let expected = ProvenancedType {
@@ -23418,7 +23705,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         }
         if self.hole_probe.is_some() {
             let function = function_type.ty.function_view().ok_or_else(invalid_state)?;
-            self.push_synthesis_computation(function.effects(), function.authority(), false)?;
+            self.push_synthesis_computation(
+                function.effects(),
+                function.authority(),
+                false,
+                false,
+            )?;
         }
         let body_result = self
             .elaborate_expression_with_context(
@@ -26271,11 +26563,13 @@ struct SynthesisProbe {
     sites: HashMap<Span, SynthesisProbeSite>,
     requested: Option<Span>,
     computations: Vec<SynthesisComputation>,
+    scoped_assumption_probe: Option<Box<crate::contract::ScopedAssumptionProbe>>,
 }
 
 #[derive(Debug)]
 struct SynthesisComputation {
     closed: bool,
+    unit_entry: bool,
     effect_row: String,
     authority: String,
 }
@@ -26286,6 +26580,13 @@ struct SynthesisProbeSite {
     request: Option<crate::driver::synthesis::HoleRequest>,
     waiting: bool,
     seen: bool,
+    owner_range: Option<[u32; 2]>,
+    active_premises: Vec<String>,
+    contract_goals: Vec<String>,
+    call_goal: Option<Box<hole_projection::DirectCallGoal>>,
+    terminal_assumption_owner: Option<BinderId>,
+    proposition_bindings: HashSet<BinderId>,
+    tail_cut: hole_projection::TailCut,
 }
 
 impl SynthesisProbe {
@@ -26383,18 +26684,37 @@ fn check_module_with_synthesis<
     mut resource_failure: Option<&mut Option<crate::syntax_resource::ResourceFailure>>,
     mut escape: Option<(&[BinderId], &mut Vec<CheckedEscapeResult>)>,
 ) -> Result<CheckedModule, TypeError> {
-    let file = resolved
+    let defining_source = resolved
         .retained_defining_sources()
         .iter()
-        .find(|(owner, _)| *owner == resolved.module())
+        .find(|(owner, _)| *owner == resolved.module());
+    let file = defining_source
         .map(|(_, source)| source.display_path().to_owned())
         .unwrap_or_default();
+    let proposition_text = |span: Span| {
+        let (_, source) = defining_source?;
+        if span.source() != source.id() {
+            return None;
+        }
+        let range = span.range();
+        source
+            .text()
+            .get(range.start() as usize..range.end() as usize)
+            .map(str::to_owned)
+    };
     let mut positions = vec![0; holes.len()];
     let mut offers: Vec<Option<Vec<usize>>> = vec![None; holes.len()];
+    let review = holes.iter().any(|site| site.hole.review.is_some());
     let mut probe = Some(Box::new(SynthesisProbe {
         sites: holes
             .iter()
             .map(|site| {
+                let owner = resolved.definitions().iter().find(|definition| {
+                    definition.span.source() == site.span.source()
+                        && definition.span.range().start() <= site.span.range().start()
+                        && definition.span.range().end() >= site.span.range().end()
+                });
+                let contract = owner.and_then(|owner| owner.contract.as_deref());
                 (
                     site.span,
                     SynthesisProbeSite {
@@ -26402,14 +26722,44 @@ fn check_module_with_synthesis<
                         request: None,
                         waiting: true,
                         seen: false,
+                        owner_range: owner
+                            .map(|owner| [owner.span.range().start(), owner.span.range().end()]),
+                        active_premises: contract
+                            .and_then(|contract| contract.clauses.requires.as_ref())
+                            .and_then(|requires| proposition_text(requires.span))
+                            .into_iter()
+                            .collect(),
+                        contract_goals: contract
+                            .and_then(|contract| contract.clauses.ensures.as_ref())
+                            .and_then(|ensures| proposition_text(ensures.span))
+                            .into_iter()
+                            .collect(),
+                        call_goal: owner
+                            .filter(|_| site.hole.review.is_some())
+                            .and_then(|owner| {
+                                hole_projection::imported_call_goal(resolved, owner, site.span)
+                            })
+                            .map(Box::new),
+                        terminal_assumption_owner: owner
+                            .filter(|_| holes.len() == 1 && site.hole.review.is_some())
+                            .and_then(|owner| {
+                                hole_projection::terminal_assumption_owner(owner, site.span)
+                            }),
+                        proposition_bindings: owner.map_or_else(HashSet::new, |owner| {
+                            hole_projection::proposition_bindings(owner, site.span)
+                        }),
+                        tail_cut: owner
+                            .filter(|_| site.hole.review.is_some())
+                            .and_then(|owner| hole_projection::terminal_cut(owner, site.span))
+                            .unwrap_or_default(),
                     },
                 )
             })
             .collect(),
         requested: None,
         computations: Vec::new(),
+        scoped_assumption_probe: None,
     }));
-    let review = holes.iter().any(|site| site.hole.review.is_some());
     let mut candidate_results = holes
         .iter()
         .map(|site| {
@@ -26419,6 +26769,7 @@ fn check_module_with_synthesis<
                 .map(|candidate| crate::driver::synthesis::CandidateReport {
                     expression: candidate.text.clone(),
                     status: crate::driver::synthesis::CandidateStatus::Unchecked,
+                    diagnostic_code: None,
                     diagnostic: None,
                 })
                 .collect::<Vec<_>>()
@@ -26522,10 +26873,18 @@ fn check_module_with_synthesis<
                 crate::driver::synthesis::CandidateReport {
                     expression: candidate.text.clone(),
                     status: crate::driver::synthesis::CandidateStatus::Unchecked,
+                    diagnostic_code: None,
                     diagnostic: None,
                 }
             }));
             if order.is_empty() {
+                if let Some(site) = capture.sites.get_mut(&span)
+                    && let Some(owner) = site.terminal_assumption_owner
+                    && let Some(request) = &mut site.request
+                {
+                    request.obligations.active_scoped_assumptions =
+                        inspect_scoped_assumptions::<F>(resolved, owner, span);
+                }
                 record_failed_holes(&file, &holes, candidate_results, false, None, Some(capture));
                 return Err(inference_failure(
                     TypeReason::SynthesisUnresolved,
@@ -26622,6 +26981,12 @@ fn check_module_with_synthesis<
                                 review_exhausted = true;
                                 break 'review;
                             }
+                            Err(TypeError::Source(error))
+                                if error.reason == TypeReason::ContractExhausted =>
+                            {
+                                review_exhausted = true;
+                                break 'review;
+                            }
                             Err(error) => {
                                 outcome.status =
                                     crate::driver::synthesis::CandidateStatus::Rejected;
@@ -26681,13 +27046,29 @@ fn check_module_with_synthesis<
                 );
                 return Err(error);
             }
+            Err(error) if matches!(&error, TypeError::Source(diagnostic) if diagnostic.reason == TypeReason::ContractExhausted) =>
+            {
+                record_failed_holes(
+                    &file,
+                    &holes,
+                    candidate_results,
+                    true,
+                    Some(&error),
+                    Some(capture),
+                );
+                return Err(error);
+            }
             Err(error) => {
-                if let [only] = candidate_results.as_mut_slice()
-                    && let Some(choice) = installed[0]
-                    && synthesis_error_at(&error, holes[0].span)
+                for ((outcomes, hole), installed) in
+                    candidate_results.iter_mut().zip(&holes).zip(&installed)
                 {
-                    only[choice].status = crate::driver::synthesis::CandidateStatus::Rejected;
-                    only[choice].diagnostic = Some(error.to_string());
+                    if let Some(choice) = *installed
+                        && synthesis_error_at(&error, hole.span)
+                    {
+                        outcomes[choice].status =
+                            crate::driver::synthesis::CandidateStatus::Rejected;
+                        outcomes[choice].diagnostic = Some(error.to_string());
+                    }
                 }
                 failure = Some(error);
             }
@@ -26725,6 +27106,50 @@ fn check_module_with_synthesis<
     Err(failure.unwrap_or_else(invalid_state))
 }
 
+// Inspect the Unit placeholder that is still installed. This attempt neither
+// offers nor selects an expression and keeps the original request intact.
+#[inline(never)]
+fn inspect_scoped_assumptions<
+    F: CoreLoweringFamily + RetainCheckedFragment + CheckedFragmentSource,
+>(
+    module: &mut ResolvedModule,
+    owner: BinderId,
+    span: Span,
+) -> Option<Vec<crate::driver::synthesis::HoleScopedAssumption>> {
+    if !hole_projection::scoped_assumption_recheck_is_read_only(module, owner) {
+        return None;
+    }
+    let mut probe = Some(Box::new(SynthesisProbe {
+        sites: HashMap::new(),
+        requested: None,
+        computations: Vec::new(),
+        scoped_assumption_probe: Some(Box::new(crate::contract::ScopedAssumptionProbe {
+            owner,
+            span,
+            active: None,
+        })),
+    }));
+    const TYPE_WORK: usize = 65_536;
+    const CHECK_WORK: usize = 16_384;
+    check_module_attempt::<F, _>(
+        module,
+        &mut TypeWorkBudget::with_limit(TYPE_WORK),
+        &mut UsefulnessBudget::with_limit(CHECK_WORK),
+        &mut InterfaceConstraintBudget::with_limit(CHECK_WORK),
+        Some(TypeWorkBudget::with_limit(TYPE_WORK)),
+        Some(TypeWorkBudget::with_limit(TYPE_WORK)),
+        None,
+        None,
+        None,
+        Some(&mut probe),
+        false,
+        |_| Ok(()),
+    )
+    .ok()?;
+    let active = probe?.scoped_assumption_probe?.active?;
+    hole_projection::render_scoped_assumptions(module, active)
+}
+
 fn synthesis_error_at(error: &TypeError, span: Span) -> bool {
     let primary = match error {
         TypeError::Source(error) => error.primary.span(),
@@ -26741,7 +27166,7 @@ fn synthesis_error_at(error: &TypeError, span: Span) -> bool {
     }
     // Use checks can attach to the enclosing equation that owns a linear
     // binder. That diagnostic covers this hole even when it starts earlier.
-    matches!(error, TypeError::Source(error) if error.reason == TypeReason::ValueUsage)
+    matches!(error, TypeError::Source(error) if matches!(error.reason, TypeReason::ValueUsage | TypeReason::ContractPostcondition))
         && primary.start() <= hole.start()
         && primary.end() >= hole.end()
 }
@@ -27179,6 +27604,20 @@ fn check_module_attempt<
                 return Err(invalid_state());
             }
         }
+        let (contracts, contract_proofs, law_methods, named_laws) = crate::contract::check_module(
+            resolved,
+            &elaborator.registry,
+            &schemes,
+            &publication,
+            &mut elaborator.type_work,
+            &implementation_facts,
+            &elaborator.block_assumption_contexts,
+            elaborator
+                .hole_probe
+                .as_deref_mut()
+                .and_then(|probe| probe.scoped_assumption_probe.as_deref_mut()),
+        )
+        .map_err(crate::contract::Error::into_type)?;
         let mut exports = ExportSummary::freeze(
             resolved,
             &schemes,
@@ -27189,6 +27628,16 @@ fn check_module_attempt<
             constraint_work,
         )
         .map_err(resolved_build_error)?;
+        exports.retain_contracts(&contracts, &resolved.imported_facts().contracts);
+        exports.retain_interface_laws(
+            &contract_proofs.interface_laws,
+            law_methods,
+            contract_proofs
+                .interface_law_witnesses
+                .iter()
+                .chain(&resolved.laws.imported_interface_law_witnesses),
+        );
+        exports.named_laws = named_laws.map(Arc::from);
         exports
             .retain_local_lowering(local_lowering, &mut elaborator.type_work)
             .map_err(resolved_build_error)?;
@@ -27206,6 +27655,8 @@ fn check_module_attempt<
             globals,
             physical_bindings,
             index_restriction_replay,
+            contracts,
+            contract_proofs,
         ))
     })();
     if let (Some(destination), Some(work)) = (syntax_work, elaborator.quote_syntax_work.take()) {
@@ -27229,6 +27680,8 @@ fn check_module_attempt<
         globals,
         physical_bindings,
         index_restriction_replay,
+        contracts,
+        contract_proofs,
     ) = result?;
     let imported_implementation_count = resolved.imported_facts().implementations().count();
     let local_implementation_count = resolved.implementations().len();
@@ -27324,6 +27777,8 @@ fn check_module_attempt<
             interface_facts,
             implementation_facts,
             exports,
+            contracts,
+            contract_proofs,
             typed_fragment: Some(typed_fragment),
         },
     );
@@ -27409,6 +27864,13 @@ fn replay_module_index_uses<F: CoreLoweringFamily>(
                     request: None,
                     waiting: false,
                     seen: true,
+                    owner_range: None,
+                    active_premises: Vec::new(),
+                    contract_goals: Vec::new(),
+                    call_goal: None,
+                    terminal_assumption_owner: None,
+                    proposition_bindings: HashSet::new(),
+                    tail_cut: hole_projection::TailCut::default(),
                 },
             );
         }
@@ -27416,6 +27878,7 @@ fn replay_module_index_uses<F: CoreLoweringFamily>(
             sites,
             requested: None,
             computations: Vec::new(),
+            scoped_assumption_probe: None,
         }));
     }
     let mut constraints = InterfaceConstraintBudget::default();
@@ -28320,6 +28783,7 @@ enum ElaborationTask<'a> {
     FinishRecursiveGroup {
         group: &'a ResolvedRecursiveGroup,
     },
+    CaptureBlockAssumption(&'a crate::contract::ResolvedBlockAssumption),
     FinishBlock {
         declarations: &'a [ResolvedLocalDeclaration],
         declaration_start: usize,
@@ -30311,7 +30775,8 @@ fn discard_elaboration_task(task: ElaborationTask<'_>) {
     match task {
         ElaborationTask::Equation(_) => {}
 
-        ElaborationTask::RetainLocalNewtype(_)
+        ElaborationTask::CaptureBlockAssumption(_)
+        | ElaborationTask::RetainLocalNewtype(_)
         | ElaborationTask::Synthesize { .. }
         | ElaborationTask::FinishDiagnostic { .. }
         | ElaborationTask::AfterLeft { .. }
@@ -30522,7 +30987,16 @@ fn schedule_block<'a>(
             cause: result_cause,
         });
     }
-    for declaration in block.declarations.iter().rev() {
+    let mut assumptions = block.assumptions.iter().rev().peekable();
+    for (index, declaration) in block.declarations.iter().enumerate().rev() {
+        while assumptions
+            .peek()
+            .is_some_and(|site| site.before == index + 1)
+        {
+            if let Some(site) = assumptions.next() {
+                tasks.push(ElaborationTask::CaptureBlockAssumption(site));
+            }
+        }
         match declaration {
             ResolvedLocalDeclaration::Evidence(source) => {
                 tasks.push(ElaborationTask::Equation(EquationTask::LexicalEvidence(
@@ -30564,6 +31038,12 @@ fn schedule_block<'a>(
                 tasks.push(ElaborationTask::RetainLocalNewtype(*owner));
             }
         }
+    }
+    for site in assumptions {
+        if site.before != 0 {
+            return Err(invalid_state());
+        }
+        tasks.push(ElaborationTask::CaptureBlockAssumption(site));
     }
     Ok(())
 }
@@ -36252,6 +36732,7 @@ mod tests {
                     body = ResolvedExpr {
                         diagnostic: None,
                         kind: ResolvedExprKind::Block(ResolvedBlock {
+                            assumptions: Vec::new(),
                             declarations: Vec::new(),
                             result: Box::new(body),
                             span,

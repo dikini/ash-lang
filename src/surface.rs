@@ -31,6 +31,7 @@ pub struct SurfaceModule {
     pub implementations: Vec<SurfaceImplementation>,
     /// Global definitions in source order.
     pub definitions: Vec<SurfaceDefinition>,
+    pub(crate) logic_declarations: Vec<crate::contract::SurfaceLawDeclaration>,
     /// The complete accepted source span.
     pub span: Span,
 }
@@ -333,6 +334,7 @@ pub struct SurfaceInterfaceDeclaration {
     pub implications: Box<[SurfaceInterfaceApplication]>,
     /// The nonempty ordered method signatures.
     pub methods: Vec<SurfaceInterfaceMethod>,
+    pub(crate) laws: Vec<crate::contract::SurfaceLawInstance>,
     /// The complete interface declaration span.
     pub span: Span,
 }
@@ -389,7 +391,7 @@ pub struct SurfaceInterfaceMethod {
     pub span: Span,
 }
 
-/// One source implementation declaration with flat method equations.
+/// One source implementation declaration with method equations and law assumptions.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SurfaceImplementation {
     /// Whether the anonymous implementation fact is exported.
@@ -402,6 +404,8 @@ pub struct SurfaceImplementation {
     pub prerequisites: Vec<SurfaceRequirement>,
     /// Flat method equations in source order.
     pub equations: Vec<SurfaceEquation>,
+    /// Written law instances with the complete assumption statement spans.
+    pub(crate) law_assumptions: Vec<crate::contract::SurfaceLawInstance>,
     /// The complete implementation declaration span.
     pub span: Span,
 }
@@ -413,6 +417,7 @@ pub struct SurfaceDefinition {
     pub public: bool,
     /// The definition presentation.
     pub kind: SurfaceDefinitionKind,
+    pub(crate) contract: crate::contract::Clauses<crate::contract::SurfaceProposition>,
     /// The complete definition span.
     pub span: Span,
 }
@@ -741,12 +746,19 @@ pub struct ApplicationExpr {
 /// A sequential block expression.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SurfaceBlock {
+    pub(crate) assumptions: Option<Box<crate::contract::SurfaceBlockAssumptions>>,
     /// Ordered local declarations.
     pub declarations: Vec<SurfaceLocalDeclaration>,
     /// The block's required result expression.
     pub result: Box<SurfaceExpr>,
     /// The complete braced span.
     pub span: Span,
+}
+
+impl SurfaceBlock {
+    pub(crate) fn assumptions(&self) -> &[crate::contract::SurfaceBlockAssumption] {
+        self.assumptions.as_deref().map_or(&[], |sites| &sites.0)
+    }
 }
 
 /// The closed Ash local-declaration family.

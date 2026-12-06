@@ -36,7 +36,11 @@ workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
 
-[TASK-0091 (history)](https://github.com/dikini/ash-lang/blob/2b6a97dcd738a33485a4ab0ba34af392c06072d1/docs/tasks/TASK-0091-algebraic-index-checking.md)
+[TASK-0092: Late Stage-0 delivery](TASK-0092-late-stage-0-delivery.md#acceptance-evidence)
+records the workspace gate, Inspector workflow, and paired Core and
+standalone ELF qualification for laws, contracts, and compiler services.
+
+[TASK-0091 (history)](https://github.com/dikini/ash-lang/blob/a73a327a4c038ad23987b798ca752f57bc86a660/docs/tasks/TASK-0091-algebraic-index-checking.md#acceptance-evidence)
 delivered [algebraic index checking](../../spec/static-semantics.md#algebraic-indices)
 under [CP-0044 (history)](https://github.com/dikini/ash-lang/blob/2b6a97dcd738a33485a4ab0ba34af392c06072d1/docs/proposals/CP-0044-algebraic-index-checking.md)
 in [2b6a97dc](https://github.com/dikini/ash-lang/commit/2b6a97dcd738a33485a4ab0ba34af392c06072d1).

@@ -250,6 +250,17 @@ impl ObservedValue {
         self.root
     }
 
+    pub(super) fn raw_value(&self) -> Value {
+        if let Some(negative) = self.integer_sign {
+            Value::PackedInteger {
+                digits: self.root,
+                negative,
+            }
+        } else {
+            Value::Location(self.root)
+        }
+    }
+
     pub(crate) fn new(heap: ObservedHeapOwner, root: Location) -> Self {
         Self {
             heap,

@@ -1,10 +1,10 @@
 //! Arbitrary-precision integers accepted at the Ash language boundary.
 
 use std::fmt;
-use std::ops::{Add, Mul};
+use std::ops::{Add, Mul, Sub};
 
 /// An arbitrary-precision Ash integer.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Integer(num_bigint::BigInt);
 
 /// The source text is not a decimal Ash integer literal.
@@ -158,6 +158,14 @@ impl Mul for &Integer {
 
     fn mul(self, rhs: Self) -> Self::Output {
         Integer(&self.0 * &rhs.0)
+    }
+}
+
+impl Sub for &Integer {
+    type Output = Integer;
+
+    fn sub(self, rhs: Self) -> Self::Output {
+        Integer(&self.0 - &rhs.0)
     }
 }
 

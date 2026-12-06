@@ -16,9 +16,10 @@ pub use machine::{
     evaluate_effect, evaluate_effect_with_source_native_program,
 };
 pub(crate) use machine::{
+    TestDatum, TestStages, evaluate_case_effect, evaluate_case_pure,
     evaluate_effect_with_quote_guards, evaluate_effect_with_source_native_quote_guards,
-    evaluate_generator_transformer, evaluate_transformer_with_context_slot,
-    evaluate_transformer_with_owners,
+    evaluate_generator_transformer, evaluate_test_effect, evaluate_test_pure,
+    evaluate_transformer_with_context_slot, evaluate_transformer_with_owners,
 };
 #[doc(hidden)]
 pub use value::CompilerSyntaxHandle;

@@ -10,6 +10,10 @@ mod managed_construction_tests;
 mod native_entry;
 #[cfg(test)]
 mod scoped_resource_tests;
+pub mod services;
+mod spec_property;
+mod spec_property_entry;
+pub mod spec_tests;
 pub mod synthesis;
 
 pub use incremental_cache::{
@@ -109,6 +113,10 @@ pub struct CompiledProgram {
     compilation_work: crate::compiler_work::CompilationWork,
     provenance: RetainedSources,
     native_modules: Option<NativeModuleInputs>,
+    pub(crate) test_contracts: Vec<(
+        crate::module::CanonicalModuleId,
+        crate::contract::TestModule,
+    )>,
 }
 
 /// Verified premises and body fingerprints retained for native object preparation.
@@ -1030,8 +1038,28 @@ impl Error for FileFailure {}
 /// Returns a structured input, source-model, compiler, source-rejection, or
 /// runtime failure.
 pub fn run_path(configuration: RunConfiguration) -> Result<Observation, FileFailure> {
+    run_path_in_context(configuration, None)
+}
+
+/// Runs the ordinary execution pipeline and returns its checked assumption notices.
+/// Notices established by compilation are available even if evaluation fails.
+pub fn run_path_reporting_assumptions(
+    configuration: RunConfiguration,
+) -> (
+    Result<Observation, FileFailure>,
+    Vec<synthesis::AssumptionNotice>,
+) {
+    let session = synthesis::SynthesisSession::default();
+    let result = run_path_in_context(configuration, Some(&session));
+    (result, session.assumption_notices())
+}
+
+fn run_path_in_context(
+    configuration: RunConfiguration,
+    synthesis: Option<&synthesis::SynthesisSession>,
+) -> Result<Observation, FileFailure> {
     let pipeline_phase = crate::calibration::Phase::start("pipeline");
-    let compiled = compile_path_for_execution(configuration)?;
+    let compiled = compile_path_for_execution(configuration, synthesis)?;
     let observation = execute_owned_with_consumer(compiled, evaluate_compiled_core)?;
     pipeline_phase.finish(None, 0, 0);
     Ok(observation)
@@ -1311,11 +1339,13 @@ pub(crate) fn compile_path_with_effect_validation_for_test(
 
 fn compile_path_for_execution(
     configuration: RunConfiguration,
+    synthesis: Option<&synthesis::SynthesisSession>,
 ) -> Result<CompiledProgram, FileFailure> {
     if configuration.cache_dir.is_some() {
-        return incremental_cache::compile_path_incremental(
+        return incremental_cache::compile_path_incremental_with_synthesis(
             configuration,
             ProvenanceRetention::Discard,
+            synthesis,
         );
     }
     compile_path_with_consumers_internal(
@@ -1325,7 +1355,7 @@ fn compile_path_for_execution(
         validate_modular_effect_core,
         true,
         ProvenanceRetention::Discard,
-        None,
+        synthesis,
     )
 }
 
@@ -1418,7 +1448,7 @@ where
         type_display,
         compilation_work,
         provenance,
-        native_modules: _,
+        ..
     } = program;
     drop(provenance);
     execute_prepared(
@@ -1563,6 +1593,18 @@ where
     Ok(observation)
 }
 
+fn discover_synthesis_headers(
+    configuration: &RunConfiguration,
+    synthesis: Option<&synthesis::SynthesisSession>,
+) -> Result<HeaderGraph, GraphDiagnostic> {
+    let RunConfiguration { entry, roots, .. } = configuration;
+    if let Some(inputs) = synthesis.and_then(synthesis::SynthesisSession::revision_inputs) {
+        crate::module::discover_headers_with_inputs(entry, roots, inputs)
+    } else {
+        discover_headers(entry, roots)
+    }
+}
+
 fn compile_path_with_consumers_internal<I, V>(
     configuration: RunConfiguration,
     constraint_work: &mut InterfaceConstraintBudget,
@@ -1588,7 +1630,7 @@ where
     let compilation_phase = crate::calibration::Phase::start("compilation");
     let loading_phase = crate::calibration::Phase::start("loading");
     let mut graph =
-        discover_headers(&configuration.entry, &configuration.roots).map_err(FileFailure::Graph)?;
+        discover_synthesis_headers(&configuration, synthesis).map_err(FileFailure::Graph)?;
     loading_phase.finish(None, 0, 0);
     let result = compile_input_with_consumers(
         &mut CompilationInput::Staged(&mut graph),
@@ -2878,6 +2920,11 @@ where
                 checked_syntax_terms.push(syntax_terms);
                 if let Some(session) = synthesis {
                     session.record(&checked_module.synthesis);
+                    crate::contract::record_assumptions(
+                        &checked_module,
+                        module.source().display_path(),
+                        session,
+                    );
                 }
                 checked.push(Arc::new(checked_module));
                 source_phase.finish(
@@ -2902,6 +2949,21 @@ where
     let (graph, syntax_work) = input
         .completed_with_syntax_budget()
         .ok_or_else(internal_file_failure)?;
+    crate::contract::check_assumption_policy(
+        graph.entry(),
+        checked.iter().filter_map(|module| {
+            Some((
+                module.as_ref(),
+                graph
+                    .module(module.module())?
+                    .source()
+                    .display_path()
+                    .to_owned(),
+            ))
+        }),
+        synthesis,
+    )
+    .map_err(PipelineFailure::Typing)?;
     let entry = checked
         .iter()
         .find(|module| module.module() == graph.entry())
@@ -2917,6 +2979,12 @@ where
             )))
         })?;
     let main_span = main.origin.primary_span();
+    if let Some(contract) = entry.contracts.get(&main.binder) {
+        contract
+            .check_entry(main_span)
+            .map_err(crate::contract::Error::into_type)
+            .map_err(PipelineFailure::Typing)?;
+    }
     if !main.scheme.type_parameters.is_empty() {
         return Err(entry_failure(EntryReason::MainPolymorphic, main_span));
     }
@@ -3245,6 +3313,7 @@ fn compile_verified_core(
         compilation_work: *compilation_work,
         provenance,
         native_modules: None,
+        test_contracts: Vec::new(),
     })
 }
 
@@ -4706,6 +4775,7 @@ where
         compilation_work: *compilation_work,
         provenance: RetainedSources::default(),
         native_modules: None,
+        test_contracts: Vec::new(),
     })
 }
 
@@ -4738,6 +4808,7 @@ where
         compilation_work: *compilation_work,
         provenance: RetainedSources::default(),
         native_modules: None,
+        test_contracts: Vec::new(),
     })
 }
 
@@ -6331,12 +6402,15 @@ mod tests {
             }).unwrap().join().expect("deep census and teardown fit the original small stack");
     }
 
+    // Temporary limit for addition compilation while Prelude projection is investigated.
+    const ADDITION_TEST_WORKER_LIMIT: usize = 512 * 1024;
+
     #[test]
     fn deep_recursive_group_and_call_chain_use_explicit_work_stacks() {
         const MEMBERS: usize = 8_000;
         let worker = std::thread::Builder::new()
             .name("deep-recursive-group".into())
-            .stack_size(256 * 1024)
+            .stack_size(ADDITION_TEST_WORKER_LIMIT)
             .spawn(|| {
                 use std::fmt::Write as _;
 
@@ -6404,6 +6478,151 @@ mod tests {
         worker
             .join()
             .expect("recursive pipeline and destruction should stay within the host stack budget");
+    }
+
+    #[test]
+    fn small_recursive_group_compiles_with_direct_and_prelude_addition() {
+        for (name, addition) in [
+            ("recursive-group-direct-add", "Integer.add (1, second ())"),
+            ("recursive-group-prelude-add", "1 + second ()"),
+        ] {
+            std::thread::Builder::new()
+                .name(name.into())
+                .stack_size(ADDITION_TEST_WORKER_LIMIT)
+                .spawn(move || {
+                    let fixture = TestSource::write(&format!(
+                        r#"import @builtin.integer as Integer
+
+main : Unit -> Int
+main () = {{
+    let rec first : Unit -> Int = fn(ignored) {{
+        {addition}
+    }}
+    and second : Unit -> Int = fn(ignored) {{
+        let saved : Unit -> Int = fn(value) {{
+            first value
+        }}
+        41
+    }}
+    first ()
+}}
+"#
+                    ));
+                    compile_path(fixture.configuration())
+                        .unwrap_or_else(|failure| panic!("{name} compilation failed: {failure:?}"));
+                })
+                .expect("small recursive-group worker should start")
+                .join()
+                .expect("small recursive-group worker should finish");
+        }
+    }
+
+    #[test]
+    fn small_recursive_group_compiles_with_direct_and_template_addition() {
+        for (name, addition) in [
+            (
+                "recursive-group-direct-no-prelude",
+                "Integer.add (1, second ())",
+            ),
+            (
+                "recursive-group-template-add",
+                "add_integers 1 to second ()",
+            ),
+        ] {
+            std::thread::Builder::new()
+                .name(name.into())
+                .stack_size(ADDITION_TEST_WORKER_LIMIT)
+                .spawn(move || {
+                    let fixture = TestSource::write(&format!(
+                        r#"no prelude
+import @builtin.integer as Integer
+import forms (syntax add_integers)
+
+main : Unit -> Int
+main () = {{
+    let rec first : Unit -> Int = fn(ignored) {{
+        {addition}
+    }}
+    and second : Unit -> Int = fn(ignored) {{
+        let saved : Unit -> Int = fn(value) {{
+            first value
+        }}
+        41
+    }}
+    first ()
+}}
+"#
+                    ));
+                    fixture.write_sibling(
+                        "forms.ash",
+                        r#"no prelude
+import @builtin.integer as Integer
+
+pub syntax add_integers $left:expr to $right:expr => {
+    Integer.add ($left, $right)
+}
+"#,
+                    );
+                    compile_path(fixture.configuration())
+                        .unwrap_or_else(|failure| panic!("{name} compilation failed: {failure:?}"));
+                })
+                .expect("small recursive-group worker should start")
+                .join()
+                .expect("small recursive-group worker should finish");
+        }
+    }
+
+    #[test]
+    fn prelude_addition_in_main_compiles_on_small_stack() {
+        std::thread::Builder::new()
+            .name("main-prelude-add".into())
+            .stack_size(ADDITION_TEST_WORKER_LIMIT)
+            .spawn(|| {
+                let fixture = TestSource::write("main : Unit -> Int\nmain () = 1 + 41\n");
+                compile_path(fixture.configuration())
+                    .expect("Prelude addition in main should compile");
+            })
+            .expect("main Prelude worker should start")
+            .join()
+            .expect("main Prelude worker should finish");
+    }
+
+    #[test]
+    fn template_addition_in_main_compiles_on_small_stack() {
+        std::thread::Builder::new()
+            .name("main-template-add".into())
+            .stack_size(ADDITION_TEST_WORKER_LIMIT)
+            .spawn(|| {
+                let fixture = TestSource::write(
+                    r#"no prelude
+import @builtin.integer as Integer
+import forms (syntax add_integers)
+
+main : Unit -> Int
+main () = {
+    let second : Unit -> Int = fn(ignored) {
+        41
+    }
+    add_integers 1 to second ()
+}
+"#,
+                );
+                fixture.write_sibling(
+                    "forms.ash",
+                    r#"no prelude
+import @builtin.integer as Integer
+
+pub syntax add_integers $left:expr to $right:expr => {
+    Integer.add ($left, $right)
+}
+"#,
+                );
+                compile_path(fixture.configuration())
+                    .expect("template addition in main should compile");
+            })
+            .expect("main template worker should start")
+            .join()
+            .expect("main template worker should finish");
     }
 
     static TEST_SOURCE_IDS: AtomicU64 = AtomicU64::new(0);

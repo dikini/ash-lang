@@ -475,6 +475,11 @@ ordinary Core nodes whose causal source origin identifies the hole. The
 module crosses its ordinary independent validation boundary before
 publication, linking or execution.
 
+When a candidate fills a contracted definition, the check of the substituted
+body must also establish its [contract](static-semantics.md#callable-contracts).
+The proof has no executable Core representation. Source entry admission
+checks the generated call's precondition before execution.
+
 An explicit choice must check in the current context. Otherwise the compiler
 uses the first checking candidate in provider order. A checked choice and
 the corresponding emitted Core are available for review. A source build

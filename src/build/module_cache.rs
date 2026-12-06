@@ -241,6 +241,22 @@ impl ModuleCache {
         fs::read(path).ok()
     }
 
+    /// Reads at most the source-verified artifact size plus one byte.
+    pub(crate) fn read_for_source_comparison(
+        &self,
+        key: &ModuleCacheKey,
+        verified_size: usize,
+    ) -> Option<Vec<u8>> {
+        let path = self.core_entry_path(key);
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .ok()?
+            .take(u64::try_from(verified_size).ok()?.checked_add(1)?)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        Some(bytes)
+    }
+
     /// Discards a corrupt, truncated, or mismatched private cache entry so the
     /// module can be rebuilt cleanly from source without leaving broken bytes
     /// behind.

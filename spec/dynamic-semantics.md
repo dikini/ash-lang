@@ -95,6 +95,15 @@ a terminal runtime failure after operand evaluation and boundary selection,
 before the callback is called. Admission performs no implicit native compilation
 or linking.
 
+## Contract erasure and observations
+
+The executable program erases law proofs, preconditions, postconditions,
+and explicit assumptions. The ordinary evaluation rules govern the
+resulting calls and returns. Static admission establishes the caller's
+precondition and the definition's normal-return obligations before
+execution. An evaluation that fails or diverges produces no normal
+contract result.
+
 ## Managed construction
 
 Ordinary tuple and nominal records, callable and evidence environments, Bytes,

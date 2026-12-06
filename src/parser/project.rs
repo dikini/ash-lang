@@ -327,6 +327,17 @@ pub(crate) fn project_module_retaining_templates(
     project_surface_module(source, root, &ProjectionTokens::source(tokens))
 }
 
+pub(super) fn is_single_law_test_proof(source: &SourceFile, tree: &ConcreteTree) -> bool {
+    let Ok((root, _)) = validated_root(source, tree) else {
+        return false;
+    };
+    let mut declarations = child_nodes(root);
+    declarations.next().is_some_and(|proof| {
+        proof.kind == NodeKind::LawProof
+            && child_nodes(proof).all(|node| node.kind != NodeKind::LawPremise)
+    }) && declarations.next().is_none()
+}
+
 pub(super) fn project_hole_candidate(
     source: &SourceFile,
     wrapper: &SourceFile,
@@ -676,6 +687,8 @@ fn validate_shallow_shape(
                 || shape.peek_node_is(NodeKind::DeclarationFragment)
                 || shape.peek_node_is(NodeKind::EquationalGlobal)
                 || shape.peek_node_is(NodeKind::InlineOperationalGlobal)
+                || shape.peek_node_is(NodeKind::LawDeclaration)
+                || shape.peek_node_is(NodeKind::LawProof)
             {
                 shape.any_node()?;
                 shape.token(&TokenKind::LineEnd)?;
@@ -1296,14 +1309,20 @@ fn validate_shallow_shape(
             }
             shape.token(&TokenKind::LeftBrace)?;
             shape.token(&TokenKind::LineEnd)?;
-            shape.node(NodeKind::InterfaceMethod)?;
-            while shape.peek_token_is(&TokenKind::LineEnd) {
-                shape.token(&TokenKind::LineEnd)?;
-                if shape.peek_node_is(NodeKind::InterfaceMethod) {
-                    shape.node(NodeKind::InterfaceMethod)?;
+            while shape.peek_node_is(NodeKind::InterfaceMethod)
+                || shape.peek_node_is(NodeKind::InterfaceLaw)
+            {
+                shape.any_node()?;
+                if !shape.peek_token_is(&TokenKind::LineEnd) {
+                    break;
                 }
+                shape.token(&TokenKind::LineEnd)?;
             }
             shape.token(&TokenKind::RightBrace)?;
+        }
+        NodeKind::InterfaceLaw => {
+            shape.word("law")?;
+            shape.node(NodeKind::LawInstance)?;
         }
         NodeKind::InterfaceMethod => {
             shape.node(NodeKind::Binder)?;
@@ -1372,18 +1391,21 @@ fn validate_shallow_shape(
             }
             shape.token(&TokenKind::LeftBrace)?;
             shape.token(&TokenKind::LineEnd)?;
-            if shape.peek_node_is(NodeKind::Equation) {
-                shape.node(NodeKind::Equation)?;
-                while shape.peek_token_is(&TokenKind::LineEnd) {
-                    shape.token(&TokenKind::LineEnd)?;
-                    if shape.peek_node_is(NodeKind::Equation) {
-                        shape.node(NodeKind::Equation)?;
-                    } else {
-                        break;
-                    }
+            while shape.peek_node_is(NodeKind::Equation)
+                || shape.peek_node_is(NodeKind::ImplementationLawAssumption)
+            {
+                shape.any_node()?;
+                if !shape.peek_token_is(&TokenKind::LineEnd) {
+                    break;
                 }
+                shape.token(&TokenKind::LineEnd)?;
             }
             shape.token(&TokenKind::RightBrace)?;
+        }
+        NodeKind::ImplementationLawAssumption => {
+            shape.word("unsafe")?;
+            shape.word("assume")?;
+            shape.node(NodeKind::LawInstance)?;
         }
         NodeKind::EquationalGlobal => {
             shape.optional_token(&TokenKind::Pub)?;
@@ -1395,6 +1417,73 @@ fn validate_shallow_shape(
                 shape.node(NodeKind::Equation)?;
             }
         }
+        NodeKind::LawDeclaration => {
+            shape.optional_token(&TokenKind::Pub)?;
+            shape.word("law")?;
+            shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
+            if shape.peek_node_is(NodeKind::TypeParameters) {
+                shape.node(NodeKind::TypeParameters)?;
+            }
+            if shape.peek_token_is(&TokenKind::LeftParen) {
+                shape.token(&TokenKind::LeftParen)?;
+                if shape.peek_node_is(NodeKind::TypedBinder) {
+                    shape.node(NodeKind::TypedBinder)?;
+                    while shape.peek_token_is(&TokenKind::Comma) {
+                        shape.token(&TokenKind::Comma)?;
+                        shape.node(NodeKind::TypedBinder)?;
+                    }
+                }
+                shape.token(&TokenKind::RightParen)?;
+            }
+            shape.token(&TokenKind::Equal)?;
+            shape.proposition()?;
+        }
+        NodeKind::LawProof => {
+            shape.optional_token(&TokenKind::Pub)?;
+            if shape.peek_token_matches(
+                |kind| matches!(kind, TokenKind::Identifier(word) if word == "unsafe"),
+            ) {
+                shape.word("unsafe")?;
+                shape.word("assume")?;
+            } else {
+                shape.word("prove")?;
+            }
+            shape.node(NodeKind::Binder)?;
+            shape.token(&TokenKind::Equal)?;
+            shape.node(NodeKind::LawInstance)?;
+            if shape.peek_token_is(&TokenKind::Using) {
+                shape.token(&TokenKind::Using)?;
+                shape.node(NodeKind::LawPremise)?;
+                while shape.peek_token_is(&TokenKind::Comma) {
+                    shape.token(&TokenKind::Comma)?;
+                    shape.node(NodeKind::LawPremise)?;
+                }
+            }
+        }
+        NodeKind::LawInstance => {
+            shape.law_reference(true)?;
+            if shape.peek_token_is(&TokenKind::Less) {
+                shape.token(&TokenKind::Less)?;
+                shape.node(NodeKind::Type)?;
+                while shape.peek_token_is(&TokenKind::Comma) {
+                    shape.token(&TokenKind::Comma)?;
+                    shape.node(NodeKind::Type)?;
+                }
+                shape.token(&TokenKind::Greater)?;
+            }
+            if shape.peek_token_is(&TokenKind::LeftParen) {
+                shape.token(&TokenKind::LeftParen)?;
+                if !shape.peek_token_is(&TokenKind::RightParen) {
+                    shape.expression()?;
+                    while shape.peek_token_is(&TokenKind::Comma) {
+                        shape.token(&TokenKind::Comma)?;
+                        shape.expression()?;
+                    }
+                }
+                shape.token(&TokenKind::RightParen)?;
+            }
+        }
+        NodeKind::LawPremise => shape.law_reference(false)?,
         NodeKind::ExternalInterface => {
             shape.node(NodeKind::Binder)?;
             if shape.peek_node_is(NodeKind::TypeParameters) {
@@ -1405,6 +1494,7 @@ fn validate_shallow_shape(
             if shape.peek_node_is(NodeKind::WhereClause) {
                 shape.node(NodeKind::WhereClause)?;
             }
+            shape.contract_clauses()?;
             shape.optional_token(&TokenKind::LineEnd)?;
             if shape.peek_node_is(NodeKind::FixedEffectContract) {
                 shape.node(NodeKind::FixedEffectContract)?;
@@ -1468,6 +1558,95 @@ fn validate_shallow_shape(
             if shape.peek_node_is(NodeKind::WhereClause) {
                 shape.node(NodeKind::WhereClause)?;
             }
+            shape.contract_clauses()?;
+        }
+        NodeKind::RequiresClause => {
+            shape.word("requires")?;
+            shape.proposition()?;
+        }
+        NodeKind::EnsuresClause => {
+            shape.word("ensures")?;
+            shape.proposition()?;
+            if shape.peek_token_matches(
+                |kind| matches!(kind, TokenKind::Identifier(word) if word == "by"),
+            ) {
+                shape.word("by")?;
+                shape.word("unsafe")?;
+                shape.word("assume")?;
+            }
+        }
+        NodeKind::PropositionAtom => {
+            shape.expression()?;
+            if shape.peek_token_is(&TokenKind::Equal) {
+                shape.token(&TokenKind::Equal)?;
+                shape.expression()?;
+            } else if shape.peek_token_is(&TokenKind::Less) {
+                shape.token(&TokenKind::Less)?;
+                shape.optional_token(&TokenKind::Equal)?;
+                shape.expression()?;
+            }
+        }
+        NodeKind::PropositionLaw => {
+            shape.word("law")?;
+            shape.node(NodeKind::LawInstance)?;
+        }
+        NodeKind::PropositionAnd | NodeKind::PropositionOr | NodeKind::PropositionImplies => {
+            shape.proposition()?;
+            loop {
+                match node.kind {
+                    NodeKind::PropositionAnd => shape.token(&TokenKind::And)?,
+                    NodeKind::PropositionOr => shape.word("or")?,
+                    _ => shape.word("implies")?,
+                }
+                shape.proposition()?;
+                if shape.position == shape.children.len()
+                    || node.kind == NodeKind::PropositionImplies
+                {
+                    break;
+                }
+            }
+        }
+        NodeKind::PropositionNot => {
+            shape.word("not")?;
+            shape.proposition()?;
+        }
+        NodeKind::PropositionForall => {
+            shape.word("forall")?;
+            shape.token(&TokenKind::LeftParen)?;
+            shape.node(NodeKind::TypedBinder)?;
+            while shape.peek_token_is(&TokenKind::Comma) {
+                shape.token(&TokenKind::Comma)?;
+                shape.node(NodeKind::TypedBinder)?;
+            }
+            shape.token(&TokenKind::RightParen)?;
+            shape.token(&TokenKind::Dot)?;
+            shape.proposition()?;
+        }
+        NodeKind::PropositionMatch => {
+            shape.token(&TokenKind::Match)?;
+            shape.expression()?;
+            shape.token(&TokenKind::LeftBrace)?;
+            shape.token(&TokenKind::LineEnd)?;
+            shape.node(NodeKind::PropositionArm)?;
+            while shape.peek_token_is(&TokenKind::LineEnd) {
+                shape.token(&TokenKind::LineEnd)?;
+                if shape.peek_node_is(NodeKind::PropositionArm) {
+                    shape.node(NodeKind::PropositionArm)?;
+                } else {
+                    break;
+                }
+            }
+            shape.token(&TokenKind::RightBrace)?;
+        }
+        NodeKind::PropositionArm => {
+            shape.node(NodeKind::Pattern)?;
+            shape.token(&TokenKind::FatArrow)?;
+            shape.proposition()?;
+        }
+        NodeKind::BlockAssumption => {
+            shape.word("unsafe")?;
+            shape.word("assume")?;
+            shape.proposition()?;
         }
         NodeKind::Block => {
             shape.token(&TokenKind::LeftBrace)?;
@@ -1476,6 +1655,7 @@ fn validate_shallow_shape(
                 || shape.peek_node_is(NodeKind::RecursiveBindingGroup)
                 || shape.peek_node_is(NodeKind::NewtypeDeclaration)
                 || shape.peek_node_is(NodeKind::LexicalEvidenceDeclaration)
+                || shape.peek_node_is(NodeKind::BlockAssumption)
             {
                 shape.any_node()?;
                 shape.token(&TokenKind::LineEnd)?;
@@ -2155,6 +2335,52 @@ impl<'a> ShapeCursor<'a> {
         Ok(())
     }
 
+    fn law_reference(&mut self, capitalized: bool) -> Result<(), ProjectionError> {
+        if self.peek_node_is(NodeKind::QualifiedName) {
+            self.node(NodeKind::QualifiedName)
+        } else {
+            self.token_matching(|kind| match kind {
+                TokenKind::UpperIdentifier(_) => capitalized,
+                TokenKind::Identifier(_) => !capitalized,
+                _ => false,
+            })
+        }
+    }
+
+    fn contract_clauses(&mut self) -> Result<(), ProjectionError> {
+        for kind in [NodeKind::RequiresClause, NodeKind::EnsuresClause] {
+            if self.peek_node_is(kind) {
+                self.node(kind)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn proposition(&mut self) -> Result<(), ProjectionError> {
+        let Some(ConcreteElement::Node(node)) = self.children.get(self.position) else {
+            return malformed(InternalReason::UnexpectedShape);
+        };
+        if !matches!(
+            node.kind,
+            NodeKind::PropositionAtom
+                | NodeKind::PropositionLaw
+                | NodeKind::PropositionAnd
+                | NodeKind::PropositionOr
+                | NodeKind::PropositionImplies
+                | NodeKind::PropositionNot
+                | NodeKind::PropositionForall
+                | NodeKind::PropositionMatch
+        ) {
+            return malformed(InternalReason::UnexpectedShape);
+        }
+        self.position += 1;
+        Ok(())
+    }
+
+    fn word(&mut self, expected: &str) -> Result<(), ProjectionError> {
+        self.token_matching(|kind| matches!(kind, TokenKind::Identifier(word) if word == expected))
+    }
+
     fn token(&mut self, kind: &TokenKind) -> Result<(), ProjectionError> {
         if !self.peek_token_is(kind) {
             return malformed(InternalReason::UnexpectedShape);
@@ -2226,6 +2452,7 @@ struct ModuleProjection {
     effect_declarations: Vec<crate::surface::SurfaceEffectDeclaration>,
     implementations: Vec<SurfaceImplementation>,
     definitions: Vec<SurfaceDefinition>,
+    logic_declarations: Vec<crate::contract::SurfaceLawDeclaration>,
 }
 
 impl ModuleProjection {
@@ -2265,6 +2492,7 @@ impl ModuleProjection {
             effect_declarations,
             implementations,
             definitions,
+            logic_declarations,
         } = self;
         match child.kind {
             NodeKind::ImportDeclaration => imports.push(project_import(source, child, tokens)?.0),
@@ -2326,6 +2554,9 @@ impl ModuleProjection {
                 declaration_order.push(SurfaceDeclarationIndex::Global(definitions.len()));
                 definitions.push(project_definition(source, child, tokens)?);
             }
+            NodeKind::LawDeclaration | NodeKind::LawProof => {
+                logic_declarations.push(project_law_declaration(source, child, tokens)?);
+            }
             _ => return malformed(InternalReason::UnexpectedShape),
         }
         Ok(())
@@ -2342,6 +2573,7 @@ impl ModuleProjection {
             effect_declarations,
             implementations,
             definitions,
+            logic_declarations,
         } = self;
         SurfaceModule {
             imports,
@@ -2353,6 +2585,7 @@ impl ModuleProjection {
             effect_declarations,
             implementations,
             definitions,
+            logic_declarations,
             span,
         }
     }
@@ -7072,6 +7305,18 @@ fn project_implementation(
         head,
         prerequisites: project_requirements(source, node, tokens)?,
         equations,
+        law_assumptions: child_nodes(node)
+            .filter(|child| child.kind == NodeKind::ImplementationLawAssumption)
+            .map(|child| {
+                let mut instance = project_law_instance(
+                    source,
+                    only_child_of_kind(child, NodeKind::LawInstance)?,
+                    tokens,
+                )?;
+                instance.span = node_span(source, child, tokens)?;
+                Ok(instance)
+            })
+            .collect::<Result<_, ProjectionError>>()?,
         span: node_span(source, node, tokens)?,
     })
 }
@@ -7138,6 +7383,16 @@ fn project_interface_declaration(
         determination,
         implications: implications.into_boxed_slice(),
         methods,
+        laws: child_nodes(node)
+            .filter(|child| child.kind == NodeKind::InterfaceLaw)
+            .map(|child| {
+                project_law_instance(
+                    source,
+                    only_child_of_kind(child, NodeKind::LawInstance)?,
+                    tokens,
+                )
+            })
+            .collect::<Result<_, _>>()?,
         span: node_span(source, node, tokens)?,
     })
 }
@@ -7703,6 +7958,14 @@ fn project_definition(
     tokens: &ProjectionTokens<'_>,
 ) -> Result<SurfaceDefinition, ProjectionError> {
     let public = direct_tokens(node, tokens).any(|token| token.kind == TokenKind::Pub);
+    let contract_header = match node.kind {
+        NodeKind::EquationalGlobal => only_child_of_kind(node, NodeKind::ExternalInterface)?,
+        NodeKind::InlineOperationalGlobal => {
+            only_child_of_kind(node, NodeKind::InlineOperationalHeader)?
+        }
+        _ => return malformed(InternalReason::UnexpectedShape),
+    };
+    let contract = project_contract(source, contract_header, tokens)?;
     let kind = match node.kind {
         NodeKind::EquationalGlobal => {
             let interface = only_child_of_kind(node, NodeKind::ExternalInterface)?;
@@ -7772,6 +8035,209 @@ fn project_definition(
     };
     Ok(SurfaceDefinition {
         public,
+        kind,
+        contract,
+        span: node_span(source, node, tokens)?,
+    })
+}
+
+fn law_name(
+    source: &SourceFile,
+    node: &ConcreteNode,
+    tokens: &ProjectionTokens<'_>,
+) -> Result<SurfaceReference, ProjectionError> {
+    if let Some(qualified) = optional_child_of_kind(node, NodeKind::QualifiedName)? {
+        return project_qualified_name(source, qualified, tokens).map(SurfaceReference::Qualified);
+    }
+    let name = direct_tokens(node, tokens)
+        .find(|token| {
+            matches!(
+                token.kind,
+                TokenKind::Identifier(_) | TokenKind::UpperIdentifier(_)
+            )
+        })
+        .ok_or(ProjectionError::MalformedTree(
+            InternalReason::UnexpectedShape,
+        ))?;
+    surface_name(name).map(SurfaceReference::Unqualified)
+}
+
+fn project_law_declaration(
+    source: &SourceFile,
+    node: &ConcreteNode,
+    tokens: &ProjectionTokens<'_>,
+) -> Result<crate::contract::SurfaceLawDeclaration, ProjectionError> {
+    use crate::contract::SurfaceLawDeclaration;
+    let public = direct_tokens(node, tokens).any(|token| token.kind == TokenKind::Pub);
+    let fail = || ProjectionError::MalformedTree(InternalReason::UnexpectedShape);
+    if node.kind == NodeKind::LawDeclaration {
+        let name = direct_tokens(node, tokens)
+            .find(|token| matches!(token.kind, TokenKind::UpperIdentifier(_)))
+            .ok_or_else(fail)?;
+        let proposition = child_nodes(node).last().ok_or_else(fail)?;
+        let mut parameters = Vec::new();
+        for binder in child_nodes(node).filter(|child| child.kind == NodeKind::TypedBinder) {
+            parameters.push(crate::surface::SurfaceTypedBinder {
+                binder: project_binder(only_child_of_kind(binder, NodeKind::Binder)?, tokens)?,
+                annotation: project_type(
+                    source,
+                    only_child_of_kind(binder, NodeKind::Type)?,
+                    tokens,
+                )?,
+                span: node_span(source, binder, tokens)?,
+            });
+        }
+        return Ok(SurfaceLawDeclaration::Law {
+            public,
+            name: surface_name(name)?,
+            types: project_optional_type_parameters(source, node, tokens)?.unwrap_or_default(),
+            parameters,
+            proposition: Box::new(project_proposition(source, proposition, tokens)?),
+        });
+    }
+    let name = project_binder(only_child_of_kind(node, NodeKind::Binder)?, tokens)?.name;
+    let instance = only_child_of_kind(node, NodeKind::LawInstance)?;
+    let instance = project_law_instance(source, instance, tokens)?;
+    let premises = child_nodes(node)
+        .filter(|child| child.kind == NodeKind::LawPremise)
+        .map(|premise| law_name(source, premise, tokens))
+        .collect::<Result<_, _>>()?;
+    let assumed = direct_tokens(node, tokens)
+        .any(|token| matches!(&token.kind, TokenKind::Identifier(word) if word == "unsafe"));
+    Ok(SurfaceLawDeclaration::Proof {
+        public,
+        name,
+        instance,
+        premises,
+        assumed,
+    })
+}
+
+fn project_law_instance(
+    source: &SourceFile,
+    instance: &ConcreteNode,
+    tokens: &ProjectionTokens<'_>,
+) -> Result<crate::contract::SurfaceLawInstance, ProjectionError> {
+    let law = law_name(source, instance, tokens)?;
+    let types = child_nodes(instance)
+        .filter(|child| child.kind == NodeKind::Type)
+        .map(|child| project_type(source, child, tokens))
+        .collect::<Result<_, _>>()?;
+    let arguments = child_nodes(instance)
+        .filter(|child| is_expression_kind(child.kind))
+        .map(|child| project_expression(source, child, tokens))
+        .collect::<Result<_, _>>()?;
+    Ok(crate::contract::SurfaceLawInstance {
+        law,
+        types,
+        arguments,
+        span: node_span(source, instance, tokens)?,
+    })
+}
+
+fn project_contract(
+    source: &SourceFile,
+    header: &ConcreteNode,
+    tokens: &ProjectionTokens<'_>,
+) -> Result<crate::contract::Clauses<crate::contract::SurfaceProposition>, ProjectionError> {
+    let clause = |kind| optional_child_of_kind(header, kind);
+    let project = |node| project_proposition(source, node, tokens);
+    let requires = clause(NodeKind::RequiresClause)?
+        .and_then(|clause| child_nodes(clause).next())
+        .map(project)
+        .transpose()?;
+    let ensures_clause = clause(NodeKind::EnsuresClause)?;
+    let ensures = ensures_clause
+        .and_then(|clause| child_nodes(clause).next())
+        .map(project)
+        .transpose()?;
+    let assumed = ensures_clause.is_some_and(|clause| {
+        direct_tokens(clause, tokens)
+            .any(|token| matches!(&token.kind, TokenKind::Identifier(word) if word == "assume"))
+    });
+    Ok(crate::contract::Clauses {
+        requires,
+        ensures,
+        assumed,
+    })
+}
+
+fn project_proposition(
+    source: &SourceFile,
+    node: &ConcreteNode,
+    tokens: &ProjectionTokens<'_>,
+) -> Result<crate::contract::SurfaceProposition, ProjectionError> {
+    use crate::contract::{Formula, Proposition, Relation};
+    let fail = || ProjectionError::MalformedTree(InternalReason::UnexpectedShape);
+    let mut children = child_nodes(node);
+    let subject = |node| project_expression(source, node, tokens);
+    let prop = |node| project_proposition(source, node, tokens);
+    let kind = match node.kind {
+        NodeKind::PropositionAtom => {
+            let left = subject(children.next().ok_or_else(fail)?)?;
+            if let Some(right) = children.next() {
+                let mut operators = direct_tokens(node, tokens);
+                let relation = match operators.next().map(|token| token.kind.clone()) {
+                    Some(TokenKind::Equal) => Relation::Equal,
+                    Some(TokenKind::Less) if operators.next().is_some() => Relation::LessEqual,
+                    Some(TokenKind::Less) => Relation::Less,
+                    _ => return Err(fail()),
+                };
+                Formula::Compare(relation, left, subject(right)?)
+            } else {
+                Formula::Boolean(left)
+            }
+        }
+        NodeKind::PropositionLaw => Formula::Law(Box::new(project_law_instance(
+            source,
+            only_child_of_kind(node, NodeKind::LawInstance)?,
+            tokens,
+        )?)),
+        NodeKind::PropositionAnd => Formula::And(children.map(prop).collect::<Result<_, _>>()?),
+        NodeKind::PropositionOr => Formula::Or(children.map(prop).collect::<Result<_, _>>()?),
+        NodeKind::PropositionImplies => Formula::Implies(
+            Box::new(prop(children.next().ok_or_else(fail)?)?),
+            Box::new(prop(children.next().ok_or_else(fail)?)?),
+        ),
+        NodeKind::PropositionNot => {
+            Formula::Not(Box::new(prop(children.next().ok_or_else(fail)?)?))
+        }
+        NodeKind::PropositionForall => {
+            let mut binders = Vec::new();
+            let parent = node;
+            for node in children {
+                if node.kind != NodeKind::TypedBinder {
+                    return Ok(Proposition {
+                        kind: Formula::Forall(binders, Box::new(prop(node)?)),
+                        span: node_span(source, parent, tokens)?,
+                    });
+                }
+                binders.push(crate::surface::SurfaceTypedBinder {
+                    binder: project_binder(only_child_of_kind(node, NodeKind::Binder)?, tokens)?,
+                    annotation: project_type(
+                        source,
+                        only_child_of_kind(node, NodeKind::Type)?,
+                        tokens,
+                    )?,
+                    span: node_span(source, node, tokens)?,
+                });
+            }
+            return Err(fail());
+        }
+        NodeKind::PropositionMatch => {
+            let value = subject(children.next().ok_or_else(fail)?)?;
+            let arms = children
+                .map(|arm| {
+                    let mut items = child_nodes(arm);
+                    let pattern = project_pattern(source, items.next().ok_or_else(fail)?, tokens)?;
+                    Ok((pattern, prop(items.next().ok_or_else(fail)?)?))
+                })
+                .collect::<Result<_, ProjectionError>>()?;
+            Formula::Match(value, arms)
+        }
+        _ => return Err(fail()),
+    };
+    Ok(Proposition {
         kind,
         span: node_span(source, node, tokens)?,
     })
@@ -8433,6 +8899,7 @@ fn make_template_escape_adapter(
     let result = quote_unary_call("Expanded", introduction, span, syntax, tokens)?;
     let block = SurfaceExpr {
         kind: SurfaceExprKind::Block(SurfaceBlock {
+            assumptions: None,
             declarations: vec![SurfaceLocalDeclaration::Binding(Box::new(SurfaceBinding {
                 pattern: SurfacePattern {
                     kind: SurfacePatternKind::Binder(SurfaceBinder {
@@ -8454,6 +8921,7 @@ fn make_template_escape_adapter(
     };
     Ok(SurfaceDefinition {
         public: false,
+        contract: Default::default(),
         kind: SurfaceDefinitionKind::Equational(EquationalGlobal {
             interface: SurfaceExternalInterface {
                 fixed_effects: None,
@@ -11582,8 +12050,21 @@ fn project_expression_with_escape_reads(
                 let mut expressions = projected.split_off(split).into_iter();
                 charge_expression_allocation(declarations.len(), tokens.expression_budget)?;
                 let mut projected_declarations = Vec::with_capacity(declarations.len());
+                let mut assumptions = Vec::new();
                 for declaration in declarations {
                     match declaration {
+                        PendingLocalDeclaration::Assumption(proposition) => {
+                            push_expression_scratch(
+                                &mut assumptions,
+                                tokens.expression_budget,
+                                || {
+                                    Ok(crate::contract::SurfaceBlockAssumption {
+                                        before: projected_declarations.len(),
+                                        proposition,
+                                    })
+                                },
+                            )?;
+                        }
                         PendingLocalDeclaration::Binding(binding) => {
                             let initializer = expressions.next().ok_or(
                                 ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
@@ -11660,9 +12141,18 @@ fn project_expression_with_escape_reads(
                 if expressions.next().is_some() {
                     return malformed(InternalReason::UnexpectedShape);
                 }
+                let assumptions = if assumptions.is_empty() {
+                    None
+                } else {
+                    charge_expression_allocation(1, tokens.expression_budget)?;
+                    Some(Box::new(crate::contract::SurfaceBlockAssumptions(
+                        assumptions,
+                    )))
+                };
                 push_result!(SurfaceExpr {
                     diagnostic: None,
                     kind: SurfaceExprKind::Block(SurfaceBlock {
+                        assumptions,
                         declarations: projected_declarations,
                         result: Box::new(result),
                         span,
@@ -11869,6 +12359,7 @@ enum ExpressionTask<'a> {
 
 #[allow(clippy::large_enum_variant)]
 enum PendingLocalDeclaration {
+    Assumption(Box<crate::contract::SurfaceProposition>),
     Evidence(Box<PendingLexicalEvidence>),
     Binding(Box<PendingBinding>),
     Recursive(PendingRecursiveGroup),
@@ -11881,7 +12372,7 @@ impl PendingLocalDeclaration {
             Self::Binding(_) => 1,
             Self::Recursive(group) => group.members.len(),
             Self::Evidence(source) => source.equations.len(),
-            Self::Newtype(_) => 0,
+            Self::Newtype(_) | Self::Assumption(_) => 0,
         }
     }
 }
@@ -12035,6 +12526,20 @@ fn schedule_block<'a>(
                 PendingLocalDeclaration::Newtype(project_newtype_declaration(
                     source, child, tokens
                 )?,)
+            );
+        } else if child.kind == NodeKind::BlockAssumption {
+            let proposition = child_nodes(child)
+                .next()
+                .ok_or(ProjectionError::MalformedTree(
+                    InternalReason::UnexpectedShape,
+                ))?;
+            push_scratch!(
+                &mut declarations,
+                PendingLocalDeclaration::Assumption(Box::new(project_proposition(
+                    source,
+                    proposition,
+                    tokens,
+                )?)),
             );
         } else if is_expression_kind(child.kind) {
             if result.replace(child).is_some() {
@@ -25292,6 +25797,69 @@ mod tests {
                 InternalReason::DuplicateToken
             ))
         );
+    }
+
+    #[test]
+    fn implementation_law_assumption_projects_the_complete_statement() {
+        const SITE: &str = "unsafe assume Origin.Associative<A, Int>(combine, 17)";
+        let source = SourceFile::new(
+            "implementation-law.ash",
+            format!(
+                "impl Combine<Int> {{\n    combine pair = pair\n    {SITE}\n    unsafe assume Ticket(value) = value\n}}\n"
+            ),
+        )
+        .unwrap();
+        let tree = parse(lex(&source).unwrap());
+        assert!(
+            tree.parse_diagnostics().is_empty(),
+            "{:?}",
+            tree.parse_diagnostics()
+        );
+        let module = project_module(&source, &tree).unwrap();
+        let [implementation] = module.implementations.as_slice() else {
+            panic!("expected one implementation");
+        };
+        assert_eq!(implementation.equations.len(), 2);
+        assert_eq!(implementation.equations[1].name.text, "unsafe");
+        let [instance] = implementation.law_assumptions.as_slice() else {
+            panic!("expected one assumption");
+        };
+        let range = instance.span.range();
+        assert_eq!(instance.span.source(), source.id());
+        assert_eq!(
+            &source.text()[range.start() as usize..range.end() as usize],
+            SITE
+        );
+        assert_eq!(instance.law.qualifier().unwrap().text, "Origin");
+        assert_eq!(instance.law.member().text, "Associative");
+        let [parameter, integer] = instance.types.as_slice() else {
+            panic!("expected the two written types");
+        };
+        assert!(
+            matches!(&parameter.kind, SurfaceTypeKind::Named(name) if name.member().text == "A")
+        );
+        assert!(matches!(integer.kind, SurfaceTypeKind::Int));
+        let [method, value] = instance.arguments.as_slice() else {
+            panic!("expected the two written arguments");
+        };
+        assert!(
+            matches!(&method.kind, SurfaceExprKind::Name(name) if name.member().text == "combine")
+        );
+        assert!(
+            matches!(&value.kind, SurfaceExprKind::Integer(value) if value.to_string() == "17")
+        );
+    }
+
+    #[test]
+    fn implementation_law_assumption_rejects_a_trailing_premise_clause() {
+        let source = SourceFile::new(
+            "implementation-law.ash",
+            "impl Combine<Int> {\n    combine pair = pair\n    unsafe assume Associative<Int>(combine) using named\n}\n",
+        )
+        .unwrap();
+        let tree = parse(lex(&source).unwrap());
+        assert!(!tree.parse_diagnostics().is_empty());
+        assert!(project_module(&source, &tree).is_err());
     }
 
     #[test]

@@ -30,6 +30,11 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
 The [specification](../../spec/README.md) records current Ash.
 
+[CP-0045: First-order laws and contracts](CP-0045-first-order-laws-and-contracts.md)
+records the late Stage-0 transition. [TASK-0092's acceptance evidence](../tasks/TASK-0092-late-stage-0-delivery.md#acceptance-evidence)
+links the verified behavior to the [language rules](../../spec/static-semantics.md)
+and [compiler services](../tools/ash.md).
+
 [Algebraic indices](../../spec/static-semantics.md#algebraic-indices)
 were implemented under [CP-0044 (history)](https://github.com/dikini/ash-lang/blob/2b6a97dcd738a33485a4ab0ba34af392c06072d1/docs/proposals/CP-0044-algebraic-index-checking.md)
 in [2b6a97dc](https://github.com/dikini/ash-lang/commit/2b6a97dcd738a33485a4ab0ba34af392c06072d1). See

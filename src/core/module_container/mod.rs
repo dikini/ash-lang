@@ -94,10 +94,12 @@ pub enum SectionTag {
     CoreIr = 4,
     /// Rebuildable per-module execution metadata.
     ExecMeta = 5,
+    /// Optional source-backed contract audit for a private cache entry.
+    ContractAudit = 6,
 }
 
 impl SectionTag {
-    const ALL: [Self; 5] = [
+    const REQUIRED: [Self; 5] = [
         Self::Summary,
         Self::Syntax,
         Self::Provenance,
@@ -112,6 +114,7 @@ impl SectionTag {
             3 => Some(Self::Provenance),
             4 => Some(Self::CoreIr),
             5 => Some(Self::ExecMeta),
+            6 => Some(Self::ContractAudit),
             _ => None,
         }
     }
@@ -125,6 +128,7 @@ impl SectionTag {
             Self::Provenance => "Provenance",
             Self::CoreIr => "CoreIR",
             Self::ExecMeta => "ExecMeta",
+            Self::ContractAudit => "ContractAudit",
         }
     }
 }
@@ -553,6 +557,22 @@ pub struct ModuleContainer {
     pub(crate) producer_syntax: Option<Arc<LocalProducerSyntax>>,
 }
 
+const MAX_SOURCE_CHECKED_CONSUMER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Process-local receipt for an exact private importer container issued by a
+/// checked source producer. There is no receipt decoder.
+#[derive(Clone, Copy)]
+pub(crate) struct SourceCheckedConsumerReceipt {
+    length: usize,
+    digest: [u8; 32],
+}
+
+impl SourceCheckedConsumerReceipt {
+    pub(crate) const fn length(&self) -> usize {
+        self.length
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct LocalProducerSyntax {
     pub(crate) source_id: SourceId,
@@ -586,6 +606,16 @@ impl ModuleContainer {
     #[must_use]
     pub const fn header(&self) -> &ContainerHeader {
         &self.header
+    }
+
+    pub(crate) fn source_checked_consumer_receipt(&self) -> Option<SourceCheckedConsumerReceipt> {
+        (self.header.cache_input_key.is_some()
+            && self.header.section(SectionTag::ContractAudit).is_some()
+            && self.bytes.len() <= MAX_SOURCE_CHECKED_CONSUMER_BYTES)
+            .then(|| SourceCheckedConsumerReceipt {
+                length: self.bytes.len(),
+                digest: Sha256::digest(&self.bytes).into(),
+            })
     }
 
     /// Borrows a selective reader over the container bytes.
@@ -685,7 +715,8 @@ impl<'a> ModuleContainerReader<'a> {
         };
 
         let section_count = reader.read_u32()? as usize;
-        if section_count != SectionTag::ALL.len() {
+        let required = SectionTag::REQUIRED.len();
+        if !(required..=required + 1).contains(&section_count) {
             return Err(ContainerError::InvalidSectionDirectory);
         }
         work.charge(section_count)
@@ -706,6 +737,11 @@ impl<'a> ModuleContainerReader<'a> {
             seen_mask |= bit;
             let offset = reader.read_u64()?;
             let len = reader.read_u64()?;
+            if tag == SectionTag::ContractAudit
+                && !(1..=crate::contract::audit::MAX_BYTES as u64).contains(&len)
+            {
+                return Err(ContainerError::InvalidSectionDirectory);
+            }
             let sha256 = reader.read_fixed::<32>()?;
             sections.push(SectionEntry {
                 tag,
@@ -713,6 +749,11 @@ impl<'a> ModuleContainerReader<'a> {
                 len,
                 sha256,
             });
+        }
+
+        let required_mask = (1u8 << required) - 1;
+        if seen_mask & required_mask != required_mask {
+            return Err(ContainerError::InvalidSectionDirectory);
         }
 
         let header_end = reader.position() as u64;
@@ -786,7 +827,12 @@ impl<'a> ModuleContainerReader<'a> {
                 "private incremental cache entries",
             ));
         }
-        for tag in SectionTag::ALL {
+        if self.has_contract_audit() {
+            return Err(ContainerError::IndependentProfile(
+                "source-backed contracts",
+            ));
+        }
+        for tag in SectionTag::REQUIRED {
             self.verified_section_bytes(tag)?;
         }
         Ok(())
@@ -921,6 +967,38 @@ impl<'a> ModuleContainerReader<'a> {
         remapper: &mut ModuleRemapper,
         work: &mut TypeWorkBudget,
     ) -> Result<DecodedSummarySection, ContainerError> {
+        if self.has_contract_audit() {
+            return Err(ContainerError::IndependentProfile(
+                "source-backed contracts",
+            ));
+        }
+        self.decode_summary_with_budget(remapper, work)
+    }
+
+    /// The issuer checked the complete source and verified Core, including
+    /// the attached private audit. Only the matching private byte slice can
+    /// use this receipt. Independent admission uses the ordinary reader.
+    pub(crate) fn read_source_checked_consumer_summary(
+        &self,
+        receipt: &SourceCheckedConsumerReceipt,
+        remapper: &mut ModuleRemapper,
+        work: &mut TypeWorkBudget,
+    ) -> Result<DecodedSummarySection, ContainerError> {
+        if self.header.cache_input_key.is_none()
+            || !self.has_contract_audit()
+            || self.bytes.len() != receipt.length
+            || <[u8; 32]>::from(Sha256::digest(self.bytes)) != receipt.digest
+        {
+            return Err(ContainerError::IntegrityMismatch);
+        }
+        self.decode_summary_with_budget(remapper, work)
+    }
+
+    fn decode_summary_with_budget(
+        &self,
+        remapper: &mut ModuleRemapper,
+        work: &mut TypeWorkBudget,
+    ) -> Result<DecodedSummarySection, ContainerError> {
         let slice = self.verified_section_bytes(SectionTag::Summary)?;
         let decoded = summary_codec::decode_summary_section(slice, &self.header, remapper, work)?;
         if decoded.summary.semantic_hash() != self.header.semantic_hash
@@ -935,6 +1013,12 @@ impl<'a> ModuleContainerReader<'a> {
     #[must_use]
     pub fn section_entry(&self, tag: SectionTag) -> Option<&SectionEntry> {
         self.header.sections.iter().find(|entry| entry.tag == tag)
+    }
+
+    /// Reports whether this container requires source-backed contract admission.
+    #[must_use]
+    pub fn has_contract_audit(&self) -> bool {
+        self.section_entry(SectionTag::ContractAudit).is_some()
     }
 
     /// Reports whether the container carries a non-empty [`SectionTag::Syntax`] payload.
@@ -1069,6 +1153,7 @@ pub(crate) struct EncodeModuleInput<'a> {
     pub(crate) checked_slot_modules: &'a [ModuleId],
     pub(crate) verified: &'a VerifiedEffectModule,
     pub(crate) cache_input_key: Option<[u8; 32]>,
+    pub(crate) contract_audit: Option<Vec<u8>>,
     pub(crate) export_summary: Option<&'a ExportSummary>,
     pub(crate) source: Option<&'a SourceFile>,
     pub(crate) loaded_module: &'a crate::module::LoadedModule,
@@ -1083,9 +1168,9 @@ pub(crate) struct EncodeModuleInput<'a> {
     pub(crate) source_identities: &'a HashMap<SourceId, (CanonicalModuleId, u32)>,
 }
 
-/// Encodes one verified Effect Core module into a 5-section [`ModuleContainer`].
+/// Encodes one verified Effect Core module and its optional private audit.
 pub(crate) fn encode_verified_effect_module(
-    input: &EncodeModuleInput<'_>,
+    input: EncodeModuleInput<'_>,
 ) -> Result<ModuleContainer, ContainerError> {
     let exported_syntax_names: Vec<&str> = input
         .syntax_declarations
@@ -1157,7 +1242,7 @@ pub(crate) fn encode_verified_effect_module(
     let exec_meta_bytes =
         core_codec::encode_exec_meta(input.verified.execution_metadata(), input.module_identities)?;
 
-    assemble_container(
+    assemble_container_with_audit(
         CoreDialectKind::Effect,
         input.verified.summary().canonical_id().clone(),
         input.verified.summary().semantic_hash(),
@@ -1169,6 +1254,7 @@ pub(crate) fn encode_verified_effect_module(
             (SectionTag::CoreIr, core_ir_bytes),
             (SectionTag::ExecMeta, exec_meta_bytes),
         ],
+        input.contract_audit,
     )
 }
 
@@ -1219,6 +1305,7 @@ pub(crate) fn encode_verified_pure_module(
     )
 }
 
+#[cfg(test)]
 fn assemble_container(
     dialect: CoreDialectKind,
     canonical_id: CanonicalModuleId,
@@ -1226,6 +1313,25 @@ fn assemble_container(
     cache_input_key: Option<[u8; 32]>,
     payloads: [(SectionTag, Vec<u8>); 5],
 ) -> Result<ModuleContainer, ContainerError> {
+    assemble_container_with_audit(
+        dialect,
+        canonical_id,
+        semantic_hash,
+        cache_input_key,
+        payloads,
+        None,
+    )
+}
+
+fn assemble_container_with_audit(
+    dialect: CoreDialectKind,
+    canonical_id: CanonicalModuleId,
+    semantic_hash: [u8; 32],
+    cache_input_key: Option<[u8; 32]>,
+    payloads: [(SectionTag, Vec<u8>); 5],
+    audit: Option<Vec<u8>>,
+) -> Result<ModuleContainer, ContainerError> {
+    let section_count = payloads.len() + usize::from(audit.is_some());
     let compiler_fingerprint = crate::build::runtime_fingerprint();
     let canonical_bytes = canonical_id.canonical_bytes();
     let canonical_len =
@@ -1240,7 +1346,7 @@ fn assemble_container(
     // Header size: 8 magic + 4 version + 32 compiler_fp + 1 dialect + milestone
     // + 32 semantic_hash + 32 artifact_hash + 4 canonical_len + canonical_bytes.len()
     // + 1 cache key flag + optional 32 cache key bytes
-    // + 4 section_count + 5 * (1 tag + 8 offset + 8 len + 32 sha256)
+    // + 4 section_count + section_count * (1 tag + 8 offset + 8 len + 32 sha256)
     let cache_key_len = cache_input_key.as_ref().map_or(0, |key| key.len());
     let header_len = 8
         + 4
@@ -1254,9 +1360,9 @@ fn assemble_container(
         + 1
         + cache_key_len
         + 4
-        + 5 * (1 + 8 + 8 + 32);
+        + section_count * (1 + 8 + 8 + 32);
     let mut offset = header_len as u64;
-    let mut sections = Vec::with_capacity(5);
+    let mut sections = Vec::with_capacity(section_count);
     for (i, (tag, payload)) in payloads.iter().enumerate() {
         let len = payload.len() as u64;
         sections.push(SectionEntry {
@@ -1264,6 +1370,22 @@ fn assemble_container(
             offset,
             len,
             sha256: hashes[i],
+        });
+        offset = offset
+            .checked_add(len)
+            .ok_or(ContainerError::ResourceExhausted)?;
+    }
+
+    if let Some(audit) = &audit {
+        if audit.is_empty() || audit.len() > crate::contract::audit::MAX_BYTES {
+            return Err(ContainerError::ResourceExhausted);
+        }
+        let len = audit.len() as u64;
+        sections.push(SectionEntry {
+            tag: SectionTag::ContractAudit,
+            offset,
+            len,
+            sha256: Sha256::digest(audit).into(),
         });
         offset = offset
             .checked_add(len)
@@ -1288,7 +1410,7 @@ fn assemble_container(
     if let Some(key) = &cache_input_key {
         writer.write_raw(key);
     }
-    writer.write_u32(5);
+    writer.write_len(section_count)?;
     for entry in &sections {
         writer.write_u8(entry.tag as u8);
         writer.write_u64(entry.offset);
@@ -1297,6 +1419,9 @@ fn assemble_container(
     }
     for (_, payload) in payloads {
         writer.write_raw(&payload);
+    }
+    if let Some(audit) = audit {
+        writer.write_raw(&audit);
     }
     let bytes = writer.into_vec();
     debug_assert_eq!(bytes.len(), total_len);

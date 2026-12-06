@@ -1,3 +1,5 @@
+mod service_cli;
+
 use std::{
     env,
     ffi::OsString,
@@ -11,14 +13,14 @@ use {
     ash::build::BuildBackend,
     ash::build::BuildConfiguration,
     ash::build::NativeLinkInput,
+    ash::build::build_path_with_synthesis,
     ash::build::module_cache::PrebuiltModuleProvider,
-    ash::build::{build_path, build_path_with_synthesis},
     ash::driver::FileFailure,
     ash::driver::Observation,
     ash::driver::PipelineFailure,
     ash::driver::RunConfiguration,
-    ash::driver::run_path,
-    ash::driver::synthesis::SynthesisSession,
+    ash::driver::run_path_reporting_assumptions,
+    ash::driver::synthesis::{AssumptionNotice, AssumptionPolicy, SynthesisSession},
     ash::driver::{
         PrebuiltCompileError, compile_path_with_local_artifacts, compile_path_with_prebuilt_modules,
     },
@@ -29,9 +31,14 @@ use {
 };
 
 fn main() -> ExitCode {
+    let mut arguments = env::args_os().skip(1).peekable();
+    if service_cli::handles(arguments.peek().map(OsString::as_os_str)) {
+        let command = arguments.next().expect("the service command was peeked");
+        return ExitCode::from(service_cli::execute(&command, arguments));
+    }
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
-    ExitCode::from(execute(env::args_os().skip(1), &mut stdout, &mut stderr))
+    ExitCode::from(execute(arguments, &mut stdout, &mut stderr))
 }
 
 fn execute<I, O, E>(arguments: I, stdout: &mut O, stderr: &mut E) -> u8
@@ -40,15 +47,35 @@ where
     O: Write,
     E: Write,
 {
-    execute_with_runner(arguments, stdout, stderr, run_path)
+    execute_with_reported_runner(arguments, stdout, stderr, run_path_reporting_assumptions)
 }
 
+type ReportedRun = (Result<Observation, FileFailure>, Vec<AssumptionNotice>);
+
+#[cfg(test)]
 fn execute_with_runner<I, O, E, R>(arguments: I, stdout: &mut O, stderr: &mut E, runner: R) -> u8
 where
     I: IntoIterator<Item = OsString>,
     O: Write,
     E: Write,
     R: FnOnce(RunConfiguration) -> Result<Observation, FileFailure>,
+{
+    execute_with_reported_runner(arguments, stdout, stderr, |configuration| {
+        (runner(configuration), Vec::new())
+    })
+}
+
+fn execute_with_reported_runner<I, O, E, R>(
+    arguments: I,
+    stdout: &mut O,
+    stderr: &mut E,
+    runner: R,
+) -> u8
+where
+    I: IntoIterator<Item = OsString>,
+    O: Write,
+    E: Write,
+    R: FnOnce(RunConfiguration) -> ReportedRun,
 {
     let selected = ash::diagnostic_options::DiagnosticOptions::parse(
         arguments,
@@ -68,7 +95,7 @@ fn execute_with_diagnostics<O: Write, E: Write, R>(
     runner: R,
 ) -> u8
 where
-    R: FnOnce(RunConfiguration) -> Result<Observation, FileFailure>,
+    R: FnOnce(RunConfiguration) -> ReportedRun,
 {
     use ash::{diagnostic_options::MessageFormat, message::Catalogue, presentation};
     let format = selected.format;
@@ -117,7 +144,7 @@ where
     );
     let run_result = match invocation {
         Invocation::Run(configuration, options) => {
-            if options.is_default() {
+            let (result, notices) = if options.is_default() {
                 runner(configuration)
             } else {
                 let session = match options.session() {
@@ -133,6 +160,10 @@ where
                 };
                 if options.review {
                     let result = ash::driver::compile_path_with_synthesis(configuration, &session);
+                    if write_assumption_notices(stderr, &allowed_notices(&session), format).is_err()
+                    {
+                        return 2;
+                    }
                     if serde_json::to_writer(&mut *stdout, &session.reports()).is_err()
                         || writeln!(stdout).and_then(|()| stdout.flush()).is_err()
                     {
@@ -141,12 +172,17 @@ where
                     }
                     match result {
                         Ok(_) => return 0,
-                        Err(failure) => Err(failure),
+                        Err(failure) => (Err(failure), Vec::new()),
                     }
                 } else {
-                    ash::driver::run_path_with_synthesis(configuration, &session)
+                    let result = ash::driver::run_path_with_synthesis(configuration, &session);
+                    (result, allowed_notices(&session))
                 }
+            };
+            if write_assumption_notices(stderr, &notices, format).is_err() {
+                return 2;
             }
+            result
         }
         Invocation::Build(source, configuration, options) => {
             return execute_build(
@@ -196,7 +232,15 @@ where
                 }
             };
         }
-        Invocation::AdmitCore(source, inputs, receipts) => {
+        Invocation::AdmitCore(source, inputs, receipts, assumption_policy) => {
+            if assumption_policy == AssumptionPolicy::Deny {
+                return report_core_artifact_failure(
+                    stderr,
+                    "strict assumption admission requires authenticated producer provenance",
+                    format,
+                    catalogue.as_ref(),
+                );
+            }
             let mut provider = PrebuiltModuleProvider::new();
             for (module, artifact) in inputs {
                 let identity = match canonical_core_input(&module) {
@@ -308,6 +352,51 @@ fn canonical_core_input(path: &Path) -> io::Result<CanonicalModuleId> {
     Ok(CanonicalModuleId::CanonicalPath(canonical))
 }
 
+fn resource_calibration_requested() -> bool {
+    cfg!(feature = "resource-calibration")
+        && (env::var_os("ASH_CALIBRATION_OBSERVE").is_some()
+            || env::var_os("ASH_CALIBRATION_LIMIT").is_some())
+}
+
+fn allowed_notices(session: &SynthesisSession) -> Vec<AssumptionNotice> {
+    if session.assumption_policy() == AssumptionPolicy::Allow {
+        session.assumption_notices()
+    } else {
+        Vec::new()
+    }
+}
+
+fn write_assumption_notices(
+    writer: &mut impl Write,
+    notices: &[AssumptionNotice],
+    format: ash::diagnostic_options::MessageFormat,
+) -> io::Result<()> {
+    for notice in notices.iter().filter(|notice| !notice.route.is_empty()) {
+        let mut line = Vec::new();
+        if format == ash::diagnostic_options::MessageFormat::Json {
+            serde_json::to_writer(
+                &mut line,
+                &serde_json::json!({
+                    "schema_version": 1,
+                    "severity": "notice",
+                    "reason": notice.code,
+                    "assumption": notice,
+                }),
+            )
+            .map_err(io::Error::other)?;
+            writeln!(line)?;
+        } else {
+            writeln!(line, "notice {}: {}", notice.code, notice.display)?;
+            if let (Some(file), Some(offset)) = (&notice.file, notice.offset) {
+                writeln!(line, "  {file:?} at byte {offset}")?;
+            }
+            writeln!(line, "  import route: {}", notice.route.join(" -> "))?;
+        }
+        write_output_no_retry(writer, &line)?;
+    }
+    Ok(())
+}
+
 fn execute_build(
     source: RunConfiguration,
     configuration: BuildConfiguration,
@@ -317,22 +406,16 @@ fn execute_build(
     catalogue: Option<&ash::message::Catalogue>,
     options: SynthesisOptions,
 ) -> u8 {
-    let result = if options.is_default() {
-        build_path(source, configuration)
-    } else {
-        let session = match options.session() {
-            Ok(session) => session,
-            Err(error) => {
-                return report_synthesis_input_failure(
-                    stderr,
-                    &error.to_string(),
-                    format,
-                    catalogue,
-                );
-            }
-        };
-        build_path_with_synthesis(source, configuration, &session)
+    let session = match options.session() {
+        Ok(session) => session,
+        Err(error) => {
+            return report_synthesis_input_failure(stderr, &error.to_string(), format, catalogue);
+        }
     };
+    let result = build_path_with_synthesis(source, configuration, &session);
+    if write_assumption_notices(stderr, &allowed_notices(&session), format).is_err() {
+        return 2;
+    }
     match result {
         Ok(built) => {
             if writeln!(stdout, "{}", built.executable().display())
@@ -420,7 +503,12 @@ enum Invocation {
     Run(RunConfiguration, SynthesisOptions),
     Build(RunConfiguration, BuildConfiguration, SynthesisOptions),
     ExportCore(RunConfiguration, PathBuf, PathBuf),
-    AdmitCore(RunConfiguration, Vec<(PathBuf, PathBuf)>, Option<PathBuf>),
+    AdmitCore(
+        RunConfiguration,
+        Vec<(PathBuf, PathBuf)>,
+        Option<PathBuf>,
+        AssumptionPolicy,
+    ),
 }
 
 #[derive(Default)]
@@ -428,15 +516,18 @@ struct SynthesisOptions {
     disabled: bool,
     input: Option<PathBuf>,
     review: bool,
+    assumption_policy: Option<AssumptionPolicy>,
 }
 
 impl SynthesisOptions {
     fn is_default(&self) -> bool {
-        !self.disabled && self.input.is_none() && !self.review
+        !self.disabled && self.input.is_none() && !self.review && self.assumption_policy.is_none()
     }
 
     fn session(&self) -> io::Result<SynthesisSession> {
-        SynthesisSession::from_input(self.input.as_deref(), self.disabled, self.review)
+        SynthesisSession::from_input(self.input.as_deref(), self.disabled, self.review).map(
+            |session| session.with_assumption_policy(self.assumption_policy.unwrap_or_default()),
+        )
     }
 }
 
@@ -459,10 +550,7 @@ impl CacheSelection {
                     .filter(|value| !value.is_empty())
                     .map(PathBuf::from);
                 // Calibration measures the source pipeline in both observation modes.
-                if cfg!(feature = "resource-calibration")
-                    && (env::var_os("ASH_CALIBRATION_OBSERVE").is_some()
-                        || env::var_os("ASH_CALIBRATION_LIMIT").is_some())
-                {
+                if resource_calibration_requested() {
                     return configured_directory;
                 }
                 configured_directory
@@ -549,11 +637,13 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
                     NativeLinkInput::SharedProvider { library, path }
                 });
             }
-            Some("--root" | "--cache-dir" | "--synthesis-input") => {
+            Some("--root" | "--cache-dir" | "--synthesis-input" | "--assumption-policy") => {
                 source_arguments.push(argument);
                 source_arguments.push(arguments.next().ok_or(ConfigurationFailure::Usage)?);
             }
-            Some("--no-cache" | "--no-synthesis") => source_arguments.push(argument),
+            Some("--no-cache" | "--no-synthesis" | "--deny-assumed") => {
+                source_arguments.push(argument)
+            }
             _ if argument.as_encoded_bytes().starts_with(b"--") => {
                 return Err(ConfigurationFailure::Usage);
             }
@@ -604,6 +694,11 @@ fn core_artifact_invocation(
             Some("--receipt-dir") if !export && receipt_directory.is_none() => {
                 receipt_directory = Some(path()?);
             }
+            Some("--assumption-policy") if !export => {
+                source.push(argument);
+                source.push(arguments.next().ok_or(ConfigurationFailure::Usage)?);
+            }
+            Some("--deny-assumed") if !export => source.push(argument),
             Some("--root") => {
                 source.push(argument);
                 source.push(path()?.into_os_string());
@@ -617,7 +712,7 @@ fn core_artifact_invocation(
             }
         }
     }
-    let (source, _, _) = source_configuration(source)?;
+    let (source, _, options) = source_configuration(source)?;
     if export {
         Ok(Invocation::ExportCore(
             source,
@@ -627,7 +722,12 @@ fn core_artifact_invocation(
     } else if inputs.is_empty() {
         Err(ConfigurationFailure::Usage)
     } else {
-        Ok(Invocation::AdmitCore(source, inputs, receipt_directory))
+        Ok(Invocation::AdmitCore(
+            source,
+            inputs,
+            receipt_directory,
+            options.assumption_policy.unwrap_or_default(),
+        ))
     }
 }
 
@@ -659,7 +759,14 @@ fn source_configuration(
             Some("--no-cache") if matches!(cache, CacheSelection::Default) => {
                 cache = CacheSelection::Disabled;
             }
+            Some("--assumption-policy") if synthesis.assumption_policy.is_none() => {
+                let policy = arguments.next().ok_or(ConfigurationFailure::Usage)?;
+                synthesis.assumption_policy = Some(parse_assumption_policy(&policy)?);
+            }
             Some("--no-synthesis") if !synthesis.disabled => synthesis.disabled = true,
+            Some("--deny-assumed") if synthesis.assumption_policy.is_none() => {
+                synthesis.assumption_policy = Some(AssumptionPolicy::Deny);
+            }
             Some("--review-synthesis") if !synthesis.review => synthesis.review = true,
             Some("--synthesis-input") if synthesis.input.is_none() => {
                 synthesis.input = Some(PathBuf::from(
@@ -676,6 +783,16 @@ fn source_configuration(
     let entry = entry.ok_or(ConfigurationFailure::Usage)?;
     let roots = ModuleRoots::new(roots).map_err(ConfigurationFailure::Roots)?;
     Ok((RunConfiguration::new(entry, roots), cache, synthesis))
+}
+
+fn parse_assumption_policy(
+    policy: &std::ffi::OsStr,
+) -> Result<AssumptionPolicy, ConfigurationFailure> {
+    match policy.to_str() {
+        Some("allow") => Ok(AssumptionPolicy::Allow),
+        Some("deny") => Ok(AssumptionPolicy::Deny),
+        _ => Err(ConfigurationFailure::Usage),
+    }
 }
 
 #[cfg(unix)]
