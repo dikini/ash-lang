@@ -55,12 +55,33 @@ pub(crate) struct EstablishedProof {
     pub(crate) binder: BinderId,
     law: BinderId,
     sorts: Vec<Sort>,
-    operations: Vec<BinderId>,
+    operations: Vec<ProofOperation>,
     arguments: Vec<(BinderId, logic::Value)>,
     proposition: Arc<logic::CheckedFormula>,
     trust: BTreeSet<BinderId>,
     premise: Option<BinderId>,
     assumed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ProofOperation {
+    body: BinderId,
+    child: Option<BinderId>,
+}
+
+impl EstablishedProof {
+    fn matches_instance(
+        &self,
+        law: BinderId,
+        sorts: &[Sort],
+        operations: &[ProofOperation],
+        arguments: &[(BinderId, logic::Value)],
+    ) -> bool {
+        self.law == law
+            && self.sorts.as_slice() == sorts
+            && self.operations.as_slice() == operations
+            && self.arguments.as_slice() == arguments
+    }
 }
 
 /// A requirement discharged by one exact, independently checked implementation.
@@ -73,11 +94,28 @@ pub(crate) struct InterfaceLawWitness {
     law: BinderId,
     methods: Vec<ImplMethodId>,
     generic_definition: Option<Arc<logic::LogicalDefinition>>,
+    prerequisite: Option<Box<PrerequisiteLawWitness>>,
     sorts: Vec<Sort>,
     arguments: Vec<(BinderId, logic::Value)>,
     proposition: logic::CheckedFormula,
     trust: logic::Assumptions,
     span: Span,
+}
+
+/// A proof usable only with the exact selected prerequisite's law witness.
+#[derive(Debug, Eq, PartialEq)]
+struct PrerequisiteLawWitness {
+    condition: check::GroundLawCondition,
+    total_method: WholeArgumentDelegation,
+}
+
+/// The ordinary method delegates its entire argument to the prerequisite method.
+#[derive(Debug, Eq, PartialEq)]
+struct WholeArgumentDelegation {
+    method: ImplMethodId,
+    binder: BinderId,
+    application: InterfaceApplication,
+    call_span: Span,
 }
 
 #[derive(Debug, Eq, PartialEq)]

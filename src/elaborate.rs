@@ -8466,15 +8466,28 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 else {
                     continue;
                 };
+                let registry = &self.registry;
+                let admitted_leaf = |ty: &Type| match ty {
+                    Type::Nominal(id) if !id.is_lexical() => {
+                        registry
+                            .nominal_parameters(*id)
+                            .is_some_and(<[_]>::is_empty)
+                            && registry.nominal(*id).is_some_and(|nominal| {
+                                nominal.declaration_kind == ResolvedNominalDeclarationKind::Data
+                                    && nominal.usage == crate::types::ValueUsage::Unrestricted
+                            })
+                    }
+                    _ => scalar(ty),
+                };
                 let mut admitted = true;
                 for ty in [view.domain(), view.value()] {
                     if let Type::Tuple(fields) = ty {
                         self.type_work
                             .charge(fields.len())
                             .map_err(|()| type_resource())?;
-                        admitted &= fields.iter().all(scalar);
+                        admitted &= fields.iter().all(admitted_leaf);
                     } else {
-                        admitted &= scalar(ty);
+                        admitted &= admitted_leaf(ty);
                     }
                 }
                 if admitted {

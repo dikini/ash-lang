@@ -341,7 +341,7 @@ def check_connected_cases(workspace, call, test):
     assert result["test"]["status"] == "passed", result
     observed_law = test("law-property", selected["revision"], {
         "kind": "property",
-        "property": {"kind": "law", "instance": "P.Associative<Int>(wrapped)"},
+        "property": {"kind": "law", "instance": "P.Associative<Int>(P.combine)"},
         "generator": {"kind": "samples", "values": [{
             "kind": "tuple", "fields": [integer(8), integer(9), integer(10)],
         }]},
@@ -399,7 +399,6 @@ def main():
         (workspace / f"{module}.ash").write_text(LAW_PROVIDER.replace("BODY", body))
         (workspace / f"{module}_entry.ash").write_text(
             f"import {module} as P\nimport {module} (impl Combine)\n"
-            "pub wrapped : (Int, Int) -> Int\nwrapped pair = P.combine(pair)\n"
             "main : Unit -> Int ensures result = 17\nmain () = P.combine((8, 9))\n"
         )
     results = evidence / "test-results"

@@ -4,7 +4,10 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use sha2::{Digest, Sha256};
@@ -25,6 +28,10 @@ use super::{
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const AST_DEPTH_LIMIT: usize = 96;
 
+mod method;
+pub(super) use method::SelectedLawMethod;
+pub(crate) use method::{GeneratedMethodCall, LawMethodRoute};
+
 pub(super) const LAW_TEST_PROOF: &str = "ashSpecTestObservation";
 
 /// Typed specialization that is available only to the executable test.
@@ -34,11 +41,20 @@ pub(crate) struct LawObservation {
     pub(super) values: Vec<(BinderId, Sort, Term)>,
     pub(super) operations: HashMap<BinderId, (Sort, Sort)>,
     pub(super) concrete_nested_operations: HashSet<BinderId>,
+    pub(super) selected_methods: Vec<SelectedLawMethod>,
+    pub(super) method_routes: Vec<Arc<LawMethodRoute>>,
 }
 
 impl LawObservation {
     pub(crate) fn uses_operation(&self, binder: BinderId) -> bool {
         self.operations.contains_key(&binder)
+    }
+
+    pub(crate) fn uses_method_subject(&self, source_name: &str) -> bool {
+        self.method_routes.iter().any(|route| {
+            source_name.rsplit_once('.')
+                == Some((route.qualification.as_str(), route.name.as_str()))
+        })
     }
 }
 
@@ -48,6 +64,13 @@ pub(crate) struct LawTest {
     path: PathBuf,
     source: [u8; 32],
     result: Arc<Mutex<Option<LawObservation>>>,
+    method_check: Option<Arc<MethodCheck>>,
+}
+
+#[derive(Debug)]
+struct MethodCheck {
+    calls: Vec<GeneratedMethodCall>,
+    complete: AtomicBool,
 }
 
 impl PartialEq for LawTest {
@@ -78,6 +101,7 @@ impl LawTest {
             path,
             source: Sha256::digest(source.as_bytes()).into(),
             result: Arc::new(Mutex::new(None)),
+            method_check: None,
         })
     }
 
@@ -87,16 +111,84 @@ impl LawTest {
             .then(|| self.clone())
     }
 
+    pub(crate) fn expect_methods(
+        path: PathBuf,
+        source: &str,
+        calls: Vec<GeneratedMethodCall>,
+    ) -> Self {
+        Self {
+            path,
+            source: Sha256::digest(source.as_bytes()).into(),
+            result: Arc::new(Mutex::new(None)),
+            method_check: Some(Arc::new(MethodCheck {
+                calls,
+                complete: AtomicBool::new(false),
+            })),
+        }
+    }
+
+    pub(crate) fn methods_checked(&self) -> bool {
+        self.method_check
+            .as_ref()
+            .is_some_and(|check| check.complete.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn authenticate_checked_source(
+        &self,
+        loaded: &crate::module::LoadedModule,
+        checked: &crate::resolved::CheckedModule,
+        identities: &HashMap<crate::module::ModuleId, crate::module::CanonicalModuleId>,
+        work: &mut crate::types::TypeWorkBudget,
+    ) -> io::Result<()> {
+        if let Some(check) = &self.method_check {
+            GeneratedMethodCall::verify_all(&check.calls, loaded, checked, identities, work)?;
+            if check.complete.swap(true, Ordering::AcqRel) {
+                return Err(unsupported("generated method receipt was already checked"));
+            }
+            return Ok(());
+        }
+        let mut result = self.result.lock().expect("law test observation lock");
+        if let Some(observation) = result.as_mut()
+            && !observation.selected_methods.is_empty()
+        {
+            let exhausted = || unsupported("law method route discovery exhausted");
+            work.charge(observation.selected_methods.len())
+                .map_err(|()| exhausted())?;
+            let mut routes = Vec::new();
+            routes
+                .try_reserve_exact(observation.selected_methods.len())
+                .map_err(|_| exhausted())?;
+            for method in std::mem::take(&mut observation.selected_methods) {
+                work.charge(loaded.surface().imports.len().saturating_mul(2))
+                    .map_err(|()| exhausted())?;
+                let types = observation
+                    .operations
+                    .get(&method.operation)
+                    .ok_or_else(|| unsupported("checked law method operation is unavailable"))?;
+                routes.push(Arc::new(LawMethodRoute::from_source(
+                    method, types, loaded, identities, work,
+                )?));
+            }
+            observation.method_routes = routes;
+        }
+        Ok(())
+    }
+
     pub(super) fn record(&self, observation: LawObservation) {
         *self.result.lock().expect("law test observation lock") = Some(observation);
     }
 
     pub(crate) fn take_observation(&self) -> io::Result<LawObservation> {
-        self.result
+        let observation = self
+            .result
             .lock()
             .expect("law test observation lock")
             .take()
-            .ok_or_else(|| unsupported("law test specialization is unavailable"))
+            .ok_or_else(|| unsupported("law test specialization is unavailable"))?;
+        if !observation.selected_methods.is_empty() {
+            return Err(unsupported("checked law method route receipt is missing"));
+        }
+        Ok(observation)
     }
 }
 
@@ -106,6 +198,9 @@ pub(crate) trait OracleNames {
     fn nominal(&self, id: NominalTypeId) -> Option<String>;
     fn constructor(&self, id: ConstructorId) -> Option<String>;
     fn operation(&self, _id: BinderId) -> Option<String> {
+        None
+    }
+    fn method_operation(&self, _method: &LawMethodRoute) -> Option<String> {
         None
     }
 }
@@ -292,6 +387,27 @@ impl Emitter<'_> {
                 let (result, sort) = self.term(result, &scope, depth)?;
                 (format!("{{\n{}\n{result}\n}}", lines.join("\n")), sort)
             }
+            Term::Match(subject, sort, arms) => {
+                self.collect_sorts(sort)?;
+                let (subject, _) = self.term(subject, scope, depth)?;
+                let mut cases = String::new();
+                let mut result = None;
+                for (pattern, arm) in arms {
+                    self.charge(scope.len())?;
+                    for value in scope.values() {
+                        self.charge(value.name.len())?;
+                        value.sort.charge_copy(|work| self.charge(work))?;
+                    }
+                    let mut arm_scope = scope.clone();
+                    let pattern = self.pattern(pattern, sort, &mut arm_scope, depth)?;
+                    let (body, body_sort) = self.term(arm, &arm_scope, depth)?;
+                    result.get_or_insert(body_sort);
+                    self.charge(pattern.len().saturating_add(body.len()).saturating_add(5))?;
+                    cases.push_str(&format!("{pattern} => {body}\n"));
+                }
+                let result = result.ok_or_else(|| unsupported("logical match needs a branch"))?;
+                (format!("match {subject} {{\n{cases}}}"), result)
+            }
             Term::Constructor(id, payload) => {
                 let name = self
                     .names
@@ -341,6 +457,8 @@ impl Emitter<'_> {
                 (format!("SpecInt.split_base256({argument})"), sort)
             }
             Term::Defined(definition, argument) => {
+                self.collect_sorts(&definition.argument_sort)?;
+                self.collect_sorts(&definition.result_sort)?;
                 let (argument, sort) = self.term(argument, scope, depth)?;
                 if self
                     .concrete_nested_operations
@@ -712,6 +830,7 @@ pub(crate) struct ContractOracle<'a> {
     definitions: String,
     guarded_subject: Option<(&'a SourceFile, BinderId)>,
     subject_bindings: Vec<ByteRange>,
+    method_calls: Vec<GeneratedMethodCall>,
 }
 
 #[allow(
@@ -830,6 +949,7 @@ pub(crate) fn emit_contract_oracle<'a>(
         definitions,
         guarded_subject,
         subject_bindings: vec![subject_binding],
+        method_calls: Vec::new(),
     })
 }
 
@@ -856,12 +976,27 @@ pub(crate) fn emit_law_oracle(
     };
     let mut definitions = format!("{NEGATIVE_ONE}\n{ORDER}\n");
     let mut subject_bindings = Vec::new();
+    let mut method_calls = Vec::new();
+    emitter.charge(law.method_routes.len())?;
+    let mut routes_by_operation = HashMap::new();
+    routes_by_operation
+        .try_reserve(law.method_routes.len())
+        .map_err(|_| unsupported("generated law method route capacity exhausted"))?;
+    for route in &law.method_routes {
+        // Repeated references to the same exact monomorphic method share a wrapper.
+        routes_by_operation.entry(route.operation).or_insert(route);
+    }
     let mut operations: Vec<_> = law.operations.iter().collect();
     operations.sort_by_key(|(id, _)| **id);
     for (index, (&operation, (argument, result))) in operations.into_iter().enumerate() {
         emitter.collect_sorts(argument)?;
         emitter.collect_sorts(result)?;
-        let subject = names.operation(operation).ok_or_else(|| {
+        let method = routes_by_operation.get(&operation).copied();
+        let subject = match method {
+            Some(method) => names.method_operation(method),
+            None => names.operation(operation),
+        }
+        .ok_or_else(|| {
             if law.concrete_nested_operations.contains(&operation) {
                 unsupported("a concrete nested law operation requires an exact executable route")
             } else {
@@ -876,9 +1011,16 @@ pub(crate) fn emit_law_oracle(
             "{name} : {argument_type} -> {result_type}\n{name} subjectInput = {{\nlet "
         ));
         let start = definitions.len();
-        definitions.push_str(&format!(
-            "{observed} = {subject}(subjectInput)\n{observed}\n}}\n"
-        ));
+        definitions.push_str(&format!("{observed} = "));
+        let start_call = definitions.len();
+        definitions.push_str(&subject);
+        if let Some(method) = method {
+            method_calls.push(GeneratedMethodCall {
+                range: binding_range(start_call, definitions.len())?,
+                route: Arc::clone(method),
+            });
+        }
+        definitions.push_str(&format!("(subjectInput)\n{observed}\n}}\n"));
         subject_bindings.push(binding_range(start, start + observed.len())?);
         emitter.operations.insert(
             operation,
@@ -940,6 +1082,7 @@ pub(crate) fn emit_law_oracle(
         definitions,
         guarded_subject: None,
         subject_bindings,
+        method_calls,
     })
 }
 
@@ -949,6 +1092,7 @@ pub(crate) struct GeneratedProperty {
     source: String,
     guard: Option<TestGuard>,
     subject_bindings: Vec<ByteRange>,
+    method_calls: Vec<GeneratedMethodCall>,
 }
 
 impl GeneratedProperty {
@@ -960,8 +1104,8 @@ impl GeneratedProperty {
         &self.subject_bindings
     }
 
-    pub(crate) fn into_parts(self) -> (String, Option<TestGuard>) {
-        (self.source, self.guard)
+    pub(crate) fn into_parts(self) -> (String, Option<TestGuard>, Vec<GeneratedMethodCall>) {
+        (self.source, self.guard, self.method_calls)
     }
 }
 
@@ -1005,10 +1149,24 @@ impl ContractOracle<'_> {
                 )
             })
             .collect::<io::Result<_>>()?;
+        let method_calls = self
+            .method_calls
+            .iter()
+            .map(|call| {
+                Ok::<_, io::Error>(GeneratedMethodCall {
+                    range: binding_range(
+                        prefix_length + call.range.start() as usize,
+                        prefix_length + call.range.end() as usize,
+                    )?,
+                    route: Arc::clone(&call.route),
+                })
+            })
+            .collect::<io::Result<_>>()?;
         Ok(GeneratedProperty {
             source,
             guard,
             subject_bindings,
+            method_calls,
         })
     }
 }

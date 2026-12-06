@@ -9,6 +9,7 @@ use std::{
 
 use super::{Error, Formula, Proposition, Relation};
 use crate::{
+    elaborate::TypeReason,
     integer::Integer,
     resolved::BinderId,
     source::Span,
@@ -85,6 +86,30 @@ impl Sort {
         }
     }
 
+    pub(super) fn coverage_type(&self, meter: &mut Meter, at: Span) -> Result<Type, Error> {
+        meter.charge(1, at)?;
+        Ok(match self {
+            Self::Unit => Type::Unit,
+            Self::Bool => Type::Bool,
+            Self::Int => Type::Int,
+            Self::Parameter(parameter) => Type::Variable(*parameter),
+            Self::Tuple(fields) => {
+                meter.charge(fields.len(), at)?;
+                Type::Tuple(
+                    fields
+                        .iter()
+                        .map(|field| field.coverage_type(meter, at))
+                        .collect::<Result<_, _>>()?,
+                )
+            }
+            Self::Data(data, _) | Self::Reference(data) => {
+                crate::types::clone_type_with_budget(&data.application, &mut |work| {
+                    meter.charge(work, at)
+                })?
+            }
+        })
+    }
+
     pub(super) fn type_view(&self) -> Type {
         match self {
             Self::Unit => Type::Unit,
@@ -105,6 +130,7 @@ pub(super) enum Term {
     Int(Integer),
     Tuple(Vec<Self>),
     Block(Vec<(Pattern, Arc<Sort>, Self)>, Box<Self>),
+    Match(Box<Self>, Arc<Sort>, Vec<(Pattern, Self)>),
     Constructor(ConstructorId, Option<Box<Self>>),
     Add(Box<Self>, Box<Self>),
     Scale(Integer, Box<Self>),
@@ -143,6 +169,14 @@ pub(super) fn check_interpretation_depth(
                     for (pattern, _, initializer) in bindings {
                         pending.push((Visit::Term(initializer), child));
                         pending.push((Visit::Pattern(pattern), child));
+                    }
+                }
+                Term::Match(subject, _, arms) => {
+                    meter.charge(arms.len().saturating_mul(2), at)?;
+                    pending.push((Visit::Term(subject), child));
+                    for (pattern, body) in arms {
+                        pending.push((Visit::Pattern(pattern), child));
+                        pending.push((Visit::Term(body), child));
                     }
                 }
                 Term::Constructor(_, Some(term))
@@ -573,6 +607,10 @@ impl Meter {
         }
     }
 
+    pub(super) const fn remaining(&self) -> usize {
+        self.remaining
+    }
+
     fn with_charged_values<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
         let previous = std::mem::replace(&mut self.charge_value_copies, true);
         let result = work(self);
@@ -751,6 +789,33 @@ pub(super) fn evaluate(
                 evaluate(result, &local, meter, at)
             });
         }
+        Term::Match(subject, _, arms) => {
+            return meter.with_charged_values(|meter| {
+                let subject = evaluate(subject, bindings, meter, at)?;
+                for (pattern, body) in arms {
+                    meter.charge(1, at)?;
+                    let mut matched = Bindings::new();
+                    match bind(pattern, &subject, &mut matched, meter, at)? {
+                        MatchStatus::Refuted => continue,
+                        MatchStatus::Open => {
+                            return Err(Error::new(
+                                TypeReason::LawOpen,
+                                at,
+                                "the logical match arm remains open",
+                            ));
+                        }
+                        MatchStatus::Matches => {
+                            meter.charge(bindings.len(), at)?;
+                            for (&id, value) in bindings {
+                                matched.insert(id, meter.copy_value(value, at)?);
+                            }
+                            return evaluate(body, &matched, meter, at);
+                        }
+                    }
+                }
+                Err(Error::invalid(at, "logical match has no determined arm"))
+            });
+        }
         Term::Constructor(id, payload) => Value::Constructor(
             *id,
             payload
@@ -825,7 +890,13 @@ pub(super) fn evaluate_definition(
             "logical operation argument does not match its checked definition",
         ));
     }
-    evaluate(&definition.result, &bindings, meter, at)
+    match evaluate(&definition.result, &bindings, meter, at) {
+        Err(error) if error.reason == TypeReason::LawOpen => {
+            let argument = meter.with_charged_values(|meter| meter.copy_value(argument, at))?;
+            Ok(Value::Uninterpreted(definition.binder, Box::new(argument)))
+        }
+        result => result,
+    }
 }
 
 pub(super) fn evaluate_definition_with_copy_charges(

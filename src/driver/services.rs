@@ -594,21 +594,22 @@ impl PreparedTest {
         &self,
         source: String,
     ) -> Result<CompiledProgram, FileFailure> {
-        self.compile_companion(source, None)
+        self.compile_companion(source, None, Vec::new())
     }
 
     pub(super) fn compile_property_companion(
         &self,
         generated: crate::contract::test_oracle::GeneratedProperty,
     ) -> Result<CompiledProgram, FileFailure> {
-        let (source, guard) = generated.into_parts();
-        self.compile_companion(source, guard)
+        let (source, guard, methods) = generated.into_parts();
+        self.compile_companion(source, guard, methods)
     }
 
     fn compile_companion(
         &self,
         source: String,
         guard: Option<crate::contract::test_guard::TestGuard>,
+        methods: Vec<crate::contract::test_oracle::GeneratedMethodCall>,
     ) -> Result<CompiledProgram, FileFailure> {
         let original = self
             .original_entry_path()
@@ -616,12 +617,21 @@ impl PreparedTest {
         let path = original.with_file_name(format!("ash_spec_{}.ash", &self.revision.id[..16]));
         let guard = guard
             .map(|guard| crate::contract::test_guard::SourceTestGuard::new(path.clone(), guard));
+        let test = (!methods.is_empty()).then(|| {
+            crate::contract::test_oracle::LawTest::expect_methods(path.clone(), &source, methods)
+        });
         let inputs = self
             .revision
             .inputs
             .with_companion(&path, source)
             .map_err(|error| FileFailure::SynthesisInput(error.to_string()))?;
-        self.compile_generated(path, inputs, guard, None)
+        let program = self.compile_generated(path, inputs, guard, test.clone())?;
+        if test.is_some_and(|test| !test.methods_checked()) {
+            return Err(FileFailure::SynthesisInput(
+                "generated law method receipt is missing".into(),
+            ));
+        }
+        Ok(program)
     }
 
     /// The original pinned entry text.

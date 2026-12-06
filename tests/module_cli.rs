@@ -7,7 +7,7 @@ use std::{
 };
 
 use ash::{
-    driver::{PipelineFailure, RunConfiguration, run_path},
+    driver::{PipelineFailure, RunConfiguration, compile_path, run_path},
     elaborate::{TypeError, TypeReason},
     interface::InterfaceReason,
     kind::{KindFailure, KindReason},
@@ -660,26 +660,32 @@ main () = 17
         })
         .to_string(),
     );
+    let results = tree.directory("property-results");
     let property = ash([
         "test".into(),
         "--workspace".into(),
         tree.0.as_os_str().into(),
         "--no-cache".into(),
+        "--result-dir".into(),
+        results.as_os_str().into(),
         "--spec-input".into(),
         request.as_os_str().into(),
         entry.as_os_str().into(),
     ]);
-    assert_eq!(property.status.code(), Some(2), "{property:?}");
+    assert_eq!(property.status.code(), Some(1), "{property:?}");
     let report: serde_json::Value = serde_json::from_slice(&property.stdout).unwrap();
-    assert_eq!(report["status"], "failed", "{report}");
-    assert!(report["test"].is_null(), "{report}");
-    let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["reason"], "service.property", "{report}");
-    assert!(
-        diagnostic["detail"]
-            .as_str()
-            .unwrap()
-            .contains("contract.fragment"),
+    assert_eq!(report["status"], "rejected", "{report}");
+    let test = &report["test"];
+    assert_eq!(test["status"], "counterexample", "{report}");
+    assert_eq!(test["admitted"], 1, "{report}");
+    assert_eq!(
+        test["counterexample"]["original"],
+        serde_json::json!({"kind": "int", "value": "1"}),
+        "{report}"
+    );
+    assert_eq!(
+        test["counterexample"]["original_result"],
+        serde_json::json!({"kind": "bool", "value": false}),
         "{report}"
     );
 
@@ -1209,6 +1215,116 @@ fn selected_interface_law_requires_the_actual_prerequisite() {
 }
 
 #[test]
+fn implementation_law_uses_the_exact_selected_prerequisite() {
+    const PROVIDER: &str = r#"no prelude
+law Identity<A>(op : A -> A) = forall (value : A). op(value) = value
+pub interface Gate<A> {
+    gate : A -> A
+    law Identity<A>(gate)
+}
+pub interface Probe<A> {
+    probe : A -> A
+    law Identity<A>(probe)
+}
+pub impl Probe<Int> where Gate<Int> {
+    probe input = gate(input)
+}
+"#;
+    const ASSUMPTION: &str = "unsafe assume Identity<Int>(gate)";
+    let tree = TempTree::create();
+    tree.write(
+        "worker.ash",
+        "no prelude\nimport provider as P\npub checked : Int -> Int where P.Probe<Int> ensures result = arg\nchecked input = P.probe(input)\n",
+    );
+    let entry = tree.write(
+        "entry.ash",
+        "no prelude\nimport provider (impl Probe, impl Gate)\nimport worker as W\nmain : Unit -> Int ensures result = 42\nmain () = W.checked(42)\n",
+    );
+    let run_for = |entry: &Path, deny| {
+        let mut args = vec![
+            "--no-cache".into(),
+            "--message-format".into(),
+            "json".into(),
+        ];
+        if deny {
+            args.push("--deny-assumed".into());
+        }
+        args.push(entry.as_os_str().into());
+        ash(args)
+    };
+    let run = |deny| run_for(&entry, deny);
+    let gate = |head, body| {
+        tree.write(
+            "provider.ash",
+            &format!("{PROVIDER}pub impl Gate<{head}> {{\n    gate input = {body}\n}}\n"),
+        )
+    };
+
+    gate("Int", "input");
+    let clean = run(true);
+    assert!(clean.status.success(), "{clean:?}");
+    assert_eq!(clean.stdout, b"42 : Int\n");
+    assert!(clean.stderr.is_empty(), "{clean:?}");
+
+    gate("Bool", "input");
+    let wrong = run(false);
+    assert_eq!(wrong.status.code(), Some(1), "{wrong:?}");
+    assert!(wrong.stdout.is_empty());
+    let diagnostic: serde_json::Value = serde_json::from_slice(&wrong.stderr).unwrap();
+    assert_eq!(
+        diagnostic["reason"], "constraint.unsatisfied",
+        "{diagnostic}"
+    );
+
+    let provider = gate("Int", &format!("0\n    {ASSUMPTION}"));
+    let allowed = run(false);
+    assert!(allowed.status.success(), "{allowed:?}");
+    assert_eq!(allowed.stdout, b"0 : Int\n");
+    let notice: serde_json::Value = serde_json::from_slice(&allowed.stderr).unwrap();
+    assert_eq!(notice["severity"], "notice", "{notice}");
+    assert_eq!(notice["reason"], "contract.assumed", "{notice}");
+    assert_eq!(
+        notice["assumption"]["file"],
+        serde_json::json!(provider.canonicalize().unwrap())
+    );
+    let source = fs::read_to_string(provider).unwrap();
+    let offset = source.find(ASSUMPTION).unwrap();
+    let observed = notice["assumption"]["offset"].as_u64().unwrap() as usize;
+    assert!((offset..offset + ASSUMPTION.len()).contains(&observed));
+
+    // A direct call unfolds the exact delegated method body. The identity
+    // assumption can justify the wrapper's theorem but cannot change that value.
+    let direct = |expected| {
+        tree.write(
+            "direct.ash",
+            &format!(
+                "no prelude\nimport provider as P\nimport provider (impl Probe, impl Gate)\n\
+                 main : Unit -> Int ensures result = {expected}\nmain () = P.probe(42)\n"
+            ),
+        )
+    };
+    let observed = run_for(&direct(0), false);
+    assert!(observed.status.success(), "{observed:?}");
+    assert_eq!(observed.stdout, b"0 : Int\n");
+    let wrong = run_for(&direct(42), false);
+    assert_eq!(wrong.status.code(), Some(1), "{wrong:?}");
+    assert!(wrong.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&wrong.stderr);
+    let diagnostic: serde_json::Value =
+        serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        diagnostic["reason"], "contract.postcondition",
+        "{diagnostic}"
+    );
+
+    let denied = run(true);
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    assert!(denied.stdout.is_empty());
+    let diagnostic: serde_json::Value = serde_json::from_slice(&denied.stderr).unwrap();
+    assert_eq!(diagnostic["reason"], "contract.assumed", "{diagnostic}");
+}
+
+#[test]
 fn logical_totality_requires_recursion_to_follow_a_proper_subterm() {
     let tree = TempTree::create();
     let source = |recursive_input| {
@@ -1239,6 +1355,77 @@ fn logical_totality_requires_recursion_to_follow_a_proper_subterm() {
     let unchanged = run("input");
     assert!(!unchanged.status.success());
     assert!(String::from_utf8_lossy(&unchanged.stderr).contains("contract.fragment"));
+}
+
+#[test]
+fn contract_evidence_rejects_an_implementation_own_pending_law() {
+    const SOURCE: &str = r#"no prelude
+law Identity<A>(operation : A -> A) = forall (value : A). operation(value) = value
+interface Step<A> {
+    step : A -> A
+    law Identity<A>(step)
+}
+impl Step<Int> {
+    step input = step(input)
+}
+main : Unit -> Unit
+main () = ()
+"#;
+    let tree = TempTree::create();
+    let compile = |source: &str| {
+        compile_path(RunConfiguration {
+            entry: tree.write("entry.ash", source),
+            roots: ModuleRoots::empty(),
+            cache_dir: None,
+        })
+    };
+    compile(&SOURCE.replace("    law Identity<A>(step)\n", ""))
+        .expect("ordinary checking admits the exact recursive method");
+    compile(&SOURCE.replace("step input = step(input)", "step input = input"))
+        .expect("the nonrecursive body establishes the required law");
+
+    let failure = compile(SOURCE).expect_err("the pending law cannot justify its own method");
+    let Some(PipelineFailure::Typing(TypeError::Source(diagnostic))) = failure.pipeline_failure()
+    else {
+        panic!("expected a logical rejection of the recursive method: {failure:?}");
+    };
+    assert_eq!(diagnostic.reason, TypeReason::ContractFragment);
+    assert_eq!(
+        diagnostic.primary.span().range().start() as usize,
+        SOURCE.find("step(input)").unwrap(),
+    );
+}
+
+#[test]
+fn contract_evidence_rejects_a_foreign_logical_call() {
+    const ORDINARY: &str = r#"pub foreign library C {
+    profile "x86_64-unknown-linux-gnu"
+    symbol Stop : Unit -> Unit { name "fixture_stop" callable stop }
+}
+main : Unit -> Unit ! {Stop}
+main () = stop ()
+"#;
+    let tree = TempTree::create();
+    let compile = |source: &str| {
+        compile_path(RunConfiguration {
+            entry: tree.write("entry.ash", source),
+            roots: ModuleRoots::empty(),
+            cache_dir: None,
+        })
+    };
+    compile(ORDINARY).expect("ordinary checking admits the foreign call with its effect row");
+
+    let source = format!("{ORDINARY}law ForeignCall() = stop(()) = ()\n");
+    let failure = compile(&source).expect_err("the foreign call is outside the logical fragment");
+    let Some(PipelineFailure::Typing(TypeError::Source(diagnostic))) = failure.pipeline_failure()
+    else {
+        panic!("expected a logical rejection of the foreign call: {failure:?}");
+    };
+    assert_eq!(diagnostic.reason, TypeReason::ContractFragment);
+    assert_eq!(
+        diagnostic.primary.span().range().start() as usize,
+        source.find("stop(())").unwrap(),
+    );
 }
 
 #[test]

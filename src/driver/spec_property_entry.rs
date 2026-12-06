@@ -2,10 +2,10 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use sha2::{Digest, Sha256};
@@ -13,7 +13,9 @@ use sha2::{Digest, Sha256};
 use crate::{
     contract::{
         ContractSignature, Sort, TestModule,
-        test_oracle::{ContractOracle, OracleNames, emit_contract_oracle, emit_law_oracle},
+        test_oracle::{
+            ContractOracle, LawMethodRoute, OracleNames, emit_contract_oracle, emit_law_oracle,
+        },
     },
     core::{
         NodeId, PureComputation, PureExprKind,
@@ -89,6 +91,7 @@ struct Routes<'a> {
     modules: &'a Modules,
     from: PathBuf,
     used: RefCell<BTreeMap<String, String>>,
+    impl_imports: RefCell<BTreeSet<(String, Arc<[String]>)>>,
 }
 
 impl<'a> Routes<'a> {
@@ -101,6 +104,7 @@ impl<'a> Routes<'a> {
                 ("@builtin.integer".into(), "SpecInt".into()),
                 ("@builtin.machine".into(), "SpecMachine".into()),
             ])),
+            impl_imports: RefCell::new(BTreeSet::new()),
         }
     }
 
@@ -174,6 +178,17 @@ impl<'a> Routes<'a> {
         for (route, alias) in self.used.borrow().iter() {
             prefix.push_str(&format!("import {route} as {alias}\n"));
         }
+        for (route, interfaces) in self.impl_imports.borrow().iter() {
+            prefix.push_str(&format!("import {route} ("));
+            for (index, interface) in interfaces.iter().enumerate() {
+                if index != 0 {
+                    prefix.push_str(", ");
+                }
+                prefix.push_str("impl ");
+                prefix.push_str(interface);
+            }
+            prefix.push_str(")\n");
+        }
         prefix
     }
 
@@ -214,6 +229,16 @@ impl<'a> Routes<'a> {
 }
 
 impl OracleNames for Routes<'_> {
+    fn method_operation(&self, method: &LawMethodRoute) -> Option<String> {
+        self.impl_imports.borrow_mut().extend(
+            method
+                .implementation_selectors()
+                .map(|(path, names)| (path.to_owned(), Arc::clone(names))),
+        );
+        let alias = self.import(&method.qualification);
+        Some(format!("{alias}.{}", method.name))
+    }
+
     fn operation(&self, id: BinderId) -> Option<String> {
         let (owner, module) = self.owner(id.module()?)?;
         let name = module
@@ -629,7 +654,9 @@ fn prepare_law_oracle(
             invalid("entry filename cannot be imported by the property companion")
         })?,
     );
-    if let Some(subject) = subject {
+    if let Some(subject) = subject
+        && !law.uses_method_subject(subject)
+    {
         let (_, binder, _) = routes.named_term(subject)?;
         if !law.uses_operation(binder) {
             return Err(invalid(
@@ -907,6 +934,473 @@ main () = ()
         request.subject = Some("entry.chosen".into());
         let failure = run_property(&prepared, &request, &directory, &cancel).unwrap_err();
         assert!(failure.to_string().contains("law subject differs"));
+    }
+
+    const DIRECT_METHOD_PROVIDER: &str = r#"no prelude
+import @builtin.integer as I
+pub law Associative<A>(op : (A, A) -> A) = forall (x : A, y : A, z : A). op(op(x, y), z) = op(x, op(y, z))
+pub law Idempotent<A>(op : (A, A) -> A) = forall (x : A). op(x, x) = x
+pub law Both<A>(first : (A, A) -> A, second : (A, A) -> A, zero : A) = forall (value : A). first(value, zero) = value and second(value, value) = zero
+pub interface Combine<A> {
+    combine : (A, A) -> A
+    other : (A, A) -> A
+    law Associative<A>(combine)
+    law Associative<A>(other)
+}
+pub impl Combine<Int> {
+    combine (left, right) = I.add((left, right))
+    other pair = 0
+}
+pub interface Reduce<A> {
+    reduce : (A, A) -> A
+    law Associative<A>(reduce)
+}
+pub impl Reduce<Int> {
+    reduce pair = 0
+}
+"#;
+
+    #[test]
+    fn direct_method_law_observes_and_rechecks_the_selected_call() {
+        use super::{LawMethodRoute, OracleNames};
+        use crate::types::{ConstructorId, NominalTypeId};
+
+        let fixture = Fixture::new();
+        fs::write(fixture.0.join("provider.ash"), DIRECT_METHOD_PROVIDER).unwrap();
+        fs::write(
+            fixture.0.join("entry.ash"),
+            r#"no prelude
+import provider as P
+import provider (impl Combine)
+main : Unit -> Unit
+main () = ()
+"#,
+        )
+        .unwrap();
+        let mut service =
+            CompilerServices::new(fixture.0.clone(), Vec::new(), Some(fixture.0.join("cache")))
+                .unwrap();
+        let cancel = AtomicBool::new(false);
+        let opened = service.check_skeleton(SkeletonRequest::new("entry.ash".into()), &cancel);
+        assert_eq!(opened.status, Status::Checked, "{:#?}", opened.diagnostics);
+        let (report, prepared) =
+            service.prepare_spec_test(&opened.revision.unwrap(), None, &cancel);
+        let prepared = prepared.unwrap_or_else(|| panic!("{:#?}", report.diagnostics));
+        let instance = "P.Idempotent<Int>(P.combine)";
+        let request: PropertyRequest = serde_json::from_value(serde_json::json!({
+            "property": {"kind": "law", "instance": instance},
+            "subject": "provider.combine",
+            "generator": {"kind": "integer_range", "minimum": "1", "maximum": "1"},
+            "shrinker": "none",
+            "cases": 1,
+            "seed": "912a000000000001"
+        }))
+        .unwrap();
+        let result =
+            run_property(&prepared, &request, &fixture.0.join("results"), &cancel).unwrap();
+        assert_eq!(result.status, PropertyStatus::Counterexample, "{result:#?}");
+        assert_eq!(result.admitted, 1);
+
+        struct WrongMethod<'a>(&'a Routes<'a>);
+        impl OracleNames for WrongMethod<'_> {
+            fn nominal(&self, id: NominalTypeId) -> Option<String> {
+                self.0.nominal(id)
+            }
+            fn constructor(&self, id: ConstructorId) -> Option<String> {
+                self.0.constructor(id)
+            }
+            fn method_operation(&self, method: &LawMethodRoute) -> Option<String> {
+                let routed = self.0.method_operation(method)?;
+                let (alias, _) = routed.rsplit_once('.')?;
+                Some(format!("{alias}.other"))
+            }
+        }
+
+        let (specialization, law) = prepared.check_law_instance(instance).unwrap();
+        let routes = Routes::new(&prepared, &specialization.test_contracts, fixture.0.clone());
+        let oracle = emit_law_oracle(&law, &WrongMethod(&routes)).unwrap();
+        let generated = oracle.interpreter_entry(&routes.prefix()).unwrap();
+        assert!(
+            generated
+                .source()
+                .contains("import provider (impl Combine)")
+        );
+        assert!(generated.source().contains(".other(subjectInput)"));
+        let error = prepared.compile_property_companion(generated).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("differs from the checked selection"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn direct_method_law_replays_the_facade_mixed_selector() {
+        let fixture = Fixture::new();
+        fs::write(fixture.0.join("provider.ash"), DIRECT_METHOD_PROVIDER).unwrap();
+        fs::write(
+            fixture.0.join("facade.ash"),
+            "no prelude\npub import provider (Combine as CombineView, combine as picked, Reduce as ReduceView, reduce as reduced, impl Combine, impl Reduce)\n",
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("private_facade.ash"),
+            "no prelude\npub import provider (Combine as CombineView, combine as picked)\nimport provider (impl Combine)\n",
+        )
+        .unwrap();
+        const ENTRY: &str = r#"no prelude
+import provider as P
+import facade as F
+import facade (picked as ignored, impl CombineView, impl ReduceView)
+main : Unit -> Unit
+main () = ()
+"#;
+        fs::write(fixture.0.join("entry.ash"), ENTRY).unwrap();
+        fs::write(
+            fixture.0.join("private_entry.ash"),
+            ENTRY
+                .replace("import facade", "import private_facade")
+                .replace(", impl ReduceView", ""),
+        )
+        .unwrap();
+        let mut service =
+            CompilerServices::new(fixture.0.clone(), Vec::new(), Some(fixture.0.join("cache")))
+                .unwrap();
+        let cancel = AtomicBool::new(false);
+        let prepare = |service: &mut CompilerServices, entry: &str| {
+            let opened = service.check_skeleton(SkeletonRequest::new(entry.into()), &cancel);
+            assert_eq!(opened.status, Status::Checked, "{:#?}", opened.diagnostics);
+            let (report, prepared) =
+                service.prepare_spec_test(&opened.revision.unwrap(), None, &cancel);
+            prepared.unwrap_or_else(|| panic!("{:#?}", report.diagnostics))
+        };
+        let prepared = prepare(&mut service, "entry.ash");
+        let instance = "P.Idempotent<Int>(F.picked)";
+        let subject = "facade.picked";
+        let (oracle, _) = prepare_law_oracle(&prepared, instance, Some(subject)).unwrap();
+        let generated = oracle.oracle.interpreter_entry(&oracle.prefix).unwrap();
+        assert!(
+            generated
+                .source()
+                .contains("import facade (impl CombineView, impl ReduceView)")
+        );
+        assert!(generated.source().contains(".picked(subjectInput)"));
+        assert!(!generated.source().contains("picked as ignored"));
+        assert!(
+            !generated
+                .source()
+                .contains("import provider (impl Combine)")
+        );
+        let request: PropertyRequest = serde_json::from_value(serde_json::json!({
+            "property": {"kind": "law", "instance": instance},
+            "subject": subject,
+            "generator": {"kind": "samples", "values": [{"kind": "int", "value": "1"}]},
+            "shrinker": "none",
+            "cases": 1,
+            "seed": "912a000000000001"
+        }))
+        .unwrap();
+        let result =
+            run_property(&prepared, &request, &fixture.0.join("results"), &cancel).unwrap();
+        assert_eq!(result.status, PropertyStatus::Counterexample, "{result:#?}");
+        assert_eq!(result.admitted, 1);
+
+        let multiple = "P.Both<Int>(F.picked, F.reduced, 0)";
+        let request: PropertyRequest = serde_json::from_value(serde_json::json!({
+            "property": {"kind": "law", "instance": multiple},
+            "subject": "facade.reduced",
+            "generator": {"kind": "samples", "values": [{"kind": "int", "value": "1"}]},
+            "shrinker": "none",
+            "cases": 1,
+            "seed": "912a000000000001"
+        }))
+        .unwrap();
+        let result =
+            run_property(&prepared, &request, &fixture.0.join("results"), &cancel).unwrap();
+        assert_eq!(result.status, PropertyStatus::Passed, "{result:#?}");
+        assert_eq!(result.admitted, 1);
+
+        struct WrongSecondMethod<'a>(&'a Routes<'a>);
+        impl super::OracleNames for WrongSecondMethod<'_> {
+            fn nominal(&self, id: crate::types::NominalTypeId) -> Option<String> {
+                self.0.nominal(id)
+            }
+            fn constructor(&self, id: crate::types::ConstructorId) -> Option<String> {
+                self.0.constructor(id)
+            }
+            fn method_operation(&self, method: &super::LawMethodRoute) -> Option<String> {
+                let routed = self.0.method_operation(method)?;
+                if method.name == "reduced" {
+                    let (alias, _) = routed.rsplit_once('.')?;
+                    return Some(format!("{alias}.picked"));
+                }
+                Some(routed)
+            }
+        }
+        let (specialization, law) = prepared.check_law_instance(multiple).unwrap();
+        let routes = Routes::new(&prepared, &specialization.test_contracts, fixture.0.clone());
+        let oracle = emit_law_oracle(&law, &WrongSecondMethod(&routes)).unwrap();
+        let generated = oracle.interpreter_entry(&routes.prefix()).unwrap();
+        assert_eq!(
+            generated.source().matches(".picked(subjectInput)").count(),
+            2
+        );
+        let error = prepared.compile_property_companion(generated).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("differs from the checked selection"),
+            "{error}"
+        );
+
+        let repeated = "P.Both<Int>(P.combine, F.picked, 0)";
+        let subject = "facade.picked";
+        let (oracle, _) = prepare_law_oracle(&prepared, repeated, Some(subject)).unwrap();
+        let generated = oracle.oracle.interpreter_entry(&oracle.prefix).unwrap();
+        assert_eq!(generated.subject_bindings().len(), 1);
+        assert_eq!(
+            generated.source().matches(".combine(subjectInput)").count(),
+            1
+        );
+        assert!(!generated.source().contains(".picked(subjectInput)"));
+        assert!(
+            generated
+                .source()
+                .contains("import facade (impl CombineView, impl ReduceView)")
+        );
+
+        let mut repeated_request = request.clone();
+        repeated_request.property = PropertySelection::Law {
+            instance: repeated.into(),
+        };
+        repeated_request.subject = Some(subject.into());
+        let result = run_property(
+            &prepared,
+            &repeated_request,
+            &fixture.0.join("results"),
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(result.status, PropertyStatus::Counterexample, "{result:#?}");
+        assert_eq!(result.admitted, 1);
+        assert_eq!(
+            result.counterexample.unwrap().original,
+            CaseValue::Int { value: "1".into() }
+        );
+
+        let private = prepare(&mut service, "private_entry.ash");
+        let error = private.check_law_instance(instance).unwrap_err();
+        assert!(
+            error.to_string().contains("constraint.unsatisfied"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn direct_method_law_observes_and_rechecks_selected_prerequisite() {
+        use crate::driver::services::SpecTestRequest;
+        use serde_json::json;
+
+        const GATE: &str = r#"no prelude
+law GateIdentity<A>(operation : A -> A) = forall (value : A). operation(value) = value
+pub interface Gate<A> {
+    gate : A -> A
+    law GateIdentity<A>(gate)
+}
+"#;
+        const INSTANCE: &str = "P.Identity<Int>(P.probe)";
+        let fixture = Fixture::new();
+        let gate = fixture.0.join("gate.ash");
+        fs::write(
+            &gate,
+            format!("{GATE}pub impl Gate<Int> {{\n    gate input = input\n}}\n"),
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("provider.ash"),
+            r#"no prelude
+import gate as G
+pub law Identity<A>(operation : A -> A) = forall (value : A). operation(value) = value
+pub interface Probe<A> {
+    probe : A -> A
+    law Identity<A>(probe)
+}
+pub impl Probe<Int> where G.Gate<Int> {
+    probe input = G.gate(input)
+}
+"#,
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("entry.ash"),
+            "no prelude\nimport provider as P\nimport provider (impl Probe)\nimport gate (impl Gate)\nmain : Unit -> Unit\nmain () = ()\n",
+        ).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut service =
+            CompilerServices::new(fixture.0.clone(), Vec::new(), Some(fixture.0.join("cache")))
+                .unwrap()
+                .with_result_dir(fixture.0.join("results"));
+        let open = |service: &mut CompilerServices, assumption_policy| {
+            let mut request = SkeletonRequest::new("entry.ash".into());
+            request.assumption_policy = assumption_policy;
+            service.check_skeleton(request, &cancel)
+        };
+        let run = |service: &mut CompilerServices, revision: &str| {
+            let request: SpecTestRequest = serde_json::from_value(json!({
+                "revision": revision,
+                "spec": {
+                    "kind": "property",
+                    "property": {"kind": "law", "instance": INSTANCE},
+                    "subject": "provider.probe",
+                    "generator": {"kind": "samples", "values": [{"kind": "int", "value": "42"}]},
+                    "shrinker": "none",
+                    "cases": 1,
+                    "seed": "912a000000000001"
+                }
+            }))
+            .unwrap();
+            service.run_spec_test(request, &cancel)
+        };
+        let clean = open(&mut service, AssumptionPolicy::Allow);
+        assert_eq!(clean.status, Status::Checked, "{clean:#?}");
+        let revision = clean.revision.as_deref().unwrap();
+        let (report, prepared) = service.prepare_spec_test(revision, None, &cancel);
+        let prepared = prepared.unwrap_or_else(|| panic!("{report:#?}"));
+        let (oracle, _) = prepare_law_oracle(&prepared, INSTANCE, Some("provider.probe")).unwrap();
+        let stale_companion = oracle.oracle.interpreter_entry(&oracle.prefix).unwrap();
+        assert!(
+            stale_companion
+                .source()
+                .contains("import provider (impl Probe)")
+        );
+        assert!(stale_companion.source().contains("import gate (impl Gate)"));
+        let passed = run(&mut service, revision);
+        assert_eq!(passed.status, Status::Checked, "{passed:#?}");
+        assert_eq!(passed.test.unwrap()["status"], "passed");
+
+        fs::write(&gate, format!("{GATE}pub impl Gate<Bool> {{\n    gate flag = flag\n}}\n\
+            pub impl Gate<Int> {{\n    gate input = 0\n    unsafe assume GateIdentity<Int>(gate)\n}}\n"))
+            .unwrap();
+        let stale = run(&mut service, revision);
+        assert_eq!(stale.status, Status::Stale, "{stale:#?}");
+        assert!(stale.test.is_none());
+        let faulty = open(&mut service, AssumptionPolicy::Allow);
+        assert_eq!(faulty.status, Status::Checked, "{faulty:#?}");
+        let revision = faulty.revision.as_deref().unwrap();
+        let (report, prepared) = service.prepare_spec_test(revision, None, &cancel);
+        let prepared = prepared.unwrap_or_else(|| panic!("{report:#?}"));
+        let failure = prepared
+            .compile_property_companion(stale_companion)
+            .unwrap_err();
+        assert!(
+            failure
+                .to_string()
+                .contains("differs from the checked selection"),
+            "{failure}"
+        );
+
+        let counterexample = run(&mut service, revision);
+        assert_eq!(
+            counterexample.status,
+            Status::Rejected,
+            "{counterexample:#?}"
+        );
+        assert!(
+            counterexample
+                .notices
+                .iter()
+                .any(|notice| notice.code == "contract.assumed")
+        );
+        let observed = counterexample.test.unwrap();
+        assert_eq!(observed["status"], "counterexample");
+        assert_eq!(observed["cached"], false);
+        assert_eq!(
+            observed["counterexample"]["original_result"],
+            json!({"kind": "bool", "value": false})
+        );
+
+        let strict = open(&mut service, AssumptionPolicy::Deny);
+        assert_eq!(strict.status, Status::Rejected, "{strict:#?}");
+        let denied = run(&mut service, strict.revision.as_deref().unwrap());
+        assert_eq!(denied.status, Status::Rejected, "{denied:#?}");
+        assert_eq!(denied.diagnostics[0]["reason"], "contract.assumed");
+        assert!(denied.test.is_none());
+    }
+
+    #[test]
+    fn direct_method_law_observes_public_nominal_values() {
+        let fixture = Fixture::new();
+        let provider = fixture.0.join("provider.ash");
+        fs::write(
+            &provider,
+            r#"no prelude
+pub type Badge = Badge(Int)
+pub law Retains<A>(op : (Badge, A) -> Badge, number : A) = forall (value : Badge). op((value, number)) = value
+pub law IsZero<A>(op : (Badge, A) -> Badge, number : A) = forall (value : Badge). op((value, number)) = Badge(0)
+pub interface Keep<A> {
+    keep : (Badge, A) -> Badge
+    law Retains<A>(keep, 0)
+}
+pub impl Keep<Int> {
+    keep (value, number) = value
+}
+"#,
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("decoy.ash"),
+            r#"no prelude
+pub type Badge = Badge(Int)
+pub law IsZero<A>(op : (Badge, A) -> Badge, number : A) = forall (value : Badge). op((value, number)) = Badge(0)
+"#,
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("entry.ash"),
+            r#"no prelude
+import provider as P
+import provider (impl Keep)
+import decoy as D
+prove retains = P.Retains<Int>(P.keep, 0)
+main : Unit -> Unit
+main () = ()
+"#,
+        )
+        .unwrap();
+
+        let mut service =
+            CompilerServices::new(fixture.0.clone(), Vec::new(), Some(fixture.0.join("cache")))
+                .unwrap();
+        let cancel = AtomicBool::new(false);
+        let opened = service.check_skeleton(SkeletonRequest::new("entry.ash".into()), &cancel);
+        assert_eq!(opened.status, Status::Checked, "{:#?}", opened.diagnostics);
+        let (report, prepared) =
+            service.prepare_spec_test(&opened.revision.unwrap(), None, &cancel);
+        let prepared = prepared.unwrap_or_else(|| panic!("{:#?}", report.diagnostics));
+        let input = serde_json::json!({
+            "kind": "constructor",
+            "module": provider.canonicalize().unwrap().display().to_string(),
+            "nominal": "Badge",
+            "name": "Badge",
+            "payload": {"kind": "int", "value": "1"}
+        });
+        let request: PropertyRequest = serde_json::from_value(serde_json::json!({
+            "property": {"kind": "law", "instance": "P.IsZero<Int>(P.keep, 0)"},
+            "generator": {"kind": "samples", "values": [input]},
+            "shrinker": "none",
+            "cases": 1,
+            "seed": "912a000000000001"
+        }))
+        .unwrap();
+        let result =
+            run_property(&prepared, &request, &fixture.0.join("results"), &cancel).unwrap();
+        assert_eq!(result.status, PropertyStatus::Counterexample, "{result:#?}");
+        assert_eq!(result.admitted, 1);
+        let error = prepared
+            .check_law_instance("D.IsZero<Int>(P.keep, 0)")
+            .unwrap_err();
+        assert!(error.to_string().contains("contract.fragment"), "{error}");
     }
 
     #[test]

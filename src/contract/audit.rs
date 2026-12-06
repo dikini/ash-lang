@@ -10,7 +10,7 @@ use crate::{
     module::{CanonicalModuleId, ModuleId},
     resolved::{BinderId, CheckedModule, ResolvedExprKind, ResolvedTermName},
     source::{SourceFile, SourceId, Span},
-    types::{ConstructorId, NominalTypeId, Type, TypeVariableId},
+    types::{ConstructorId, NominalTypeId, Type, TypeVariableId, TypeWorkBudget},
 };
 
 use super::{
@@ -27,6 +27,20 @@ pub(crate) struct ContractAudit {
     pub(crate) bytes: Vec<u8>,
     pub(crate) public_semantics: Option<[u8; 32]>,
     pub(crate) incomplete_interface_law_premises: bool,
+}
+
+/// Encodes the two sides of a pure method signature for a checked source comparison.
+pub(super) fn method_signature(
+    domain: &Type,
+    result: &Type,
+    identities: &HashMap<ModuleId, CanonicalModuleId>,
+    work: &mut TypeWorkBudget,
+) -> Result<Vec<u8>, ContainerError> {
+    let mut encoder = Encoder::new(identities);
+    encoder.type_work = Some(work);
+    encoder.logical_type(domain)?;
+    encoder.logical_type(result)?;
+    Ok(encoder.bytes)
 }
 
 /// Canonical digest of published source-backed proof premises.
@@ -46,7 +60,7 @@ pub(super) fn public_premise_digest(
         return Ok(None);
     }
     let mut export = Encoder::new(identities);
-    export.bytes(b"Ash public contract premises v12")?;
+    export.bytes(b"Ash public contract premises v15")?;
     export.count(exposed.len())?;
     for (owner, local, signature) in exposed {
         export.definition(owner, local, signature)?;
@@ -132,7 +146,7 @@ fn checked_audit(
     let incomplete_interface_law_premises = !include_generic_definitions
         || (public_semantics.is_none() && !module.exports().interface_laws.is_empty());
     let mut audit = Encoder::new(identities);
-    audit.bytes(b"Ash private contract audit v12")?;
+    audit.bytes(b"Ash private contract audit v15")?;
     audit.bytes(&owner.canonical_bytes())?;
     audit.bytes(&source_hash)?;
     audit.tag(u8::from(public_semantics.is_some()))?;
@@ -174,7 +188,12 @@ fn checked_audit(
     audit.interface_law_witnesses(
         &module.contract_proofs.interface_law_witnesses,
         include_generic_definitions,
-        |writer, witness| writer.origin(Some(witness.span), source),
+        |writer, witness| {
+            writer.origin(Some(witness.span), source)?;
+            writer.optional(witness.prerequisite.as_deref(), |this, prerequisite| {
+                this.origin(Some(prerequisite.total_method.call_span), source)
+            })
+        },
     )?;
     audit.list(&module.contract_proofs.calls, |writer, proof| {
         let (source, length) = source_identities
@@ -251,6 +270,7 @@ struct Encoder<'a> {
     law_types: HashMap<TypeVariableId, usize>,
     binding_order: Vec<BinderId>,
     depth: usize,
+    type_work: Option<&'a mut TypeWorkBudget>,
 }
 
 impl<'a> Encoder<'a> {
@@ -271,12 +291,17 @@ impl<'a> Encoder<'a> {
             law_types: HashMap::new(),
             binding_order: Vec::new(),
             depth: 0,
+            type_work: None,
         }
     }
 
     fn emit(&mut self, data: &[u8]) -> Result<(), ContainerError> {
         if data.len() > MAX_BYTES - self.bytes.len() {
             return Err(ContainerError::ResourceExhausted);
+        }
+        if let Some(work) = self.type_work.as_deref_mut() {
+            work.charge(data.len())
+                .map_err(|()| ContainerError::ResourceExhausted)?;
         }
         self.bytes
             .try_reserve(data.len())
@@ -373,6 +398,13 @@ impl<'a> Encoder<'a> {
             return Err(ContainerError::InvalidRecord);
         };
         self.identity(owner)?;
+        self.ground_law_requirement(condition)
+    }
+
+    fn ground_law_requirement(
+        &mut self,
+        condition: &GroundLawCondition,
+    ) -> Result<(), ContainerError> {
         self.word(condition.requirement.declaration())?;
         let interface = condition.method.interface();
         let module = self
@@ -463,6 +495,27 @@ impl<'a> Encoder<'a> {
             .identities
             .get(&nominal.module())
             .ok_or(ContainerError::InvalidRecord)?;
+        if let Some(work) = self.type_work.as_deref_mut() {
+            // Reserve work for the temporary canonical path before encoding it.
+            // A component may carry two length-prefixed strings in a Windows prefix.
+            work.charge(9)
+                .map_err(|()| ContainerError::ResourceExhausted)?;
+            match canonical {
+                CanonicalModuleId::CanonicalPath(path) => {
+                    for component in path.components() {
+                        work.charge(
+                            24usize.saturating_add(component.as_os_str().as_encoded_bytes().len()),
+                        )
+                        .map_err(|()| ContainerError::ResourceExhausted)?;
+                    }
+                }
+                CanonicalModuleId::Builtin(name) => {
+                    work.charge(name.len())
+                        .map_err(|()| ContainerError::ResourceExhausted)?;
+                }
+                CanonicalModuleId::Prelude => {}
+            }
+        }
         self.bytes(&canonical.canonical_bytes())?;
         self.word(nominal.declaration())?;
         self.tag(u8::from(nominal.is_lexical()))
@@ -565,6 +618,29 @@ impl<'a> Encoder<'a> {
                     this.release(scope);
                     result
                 })?;
+                this.optional(witness.prerequisite.as_deref(), |this, prerequisite| {
+                    let condition = &prerequisite.condition;
+                    let method = &prerequisite.total_method;
+                    if condition.requirement.owner()
+                        != crate::interface::RequirementOwner::Impl(witness.implementation)
+                        || method.application.interface() != condition.method.interface()
+                        || method.binder.module() != Some(witness.implementation.module())
+                        || witness.methods != [method.method]
+                        || witness.generic_definition.is_some()
+                        || !witness.trust.is_empty()
+                    {
+                        return Err(ContainerError::InvalidRecord);
+                    }
+                    this.ground_law_requirement(condition)?;
+                    this.word(method.method.method().declaration())?;
+                    this.identity(method.binder)?;
+                    this.list(method.application.arguments(), |this, argument| {
+                        let crate::types::KindedArgument::TypeArg(ty) = argument else {
+                            return Err(ContainerError::InvalidRecord);
+                        };
+                        this.logical_type(ty)
+                    })
+                })?;
                 this.assumptions(&witness.trust)?;
                 provenance(this, witness)
             },
@@ -641,7 +717,10 @@ impl<'a> Encoder<'a> {
             this.identity(proof.law)?;
             this.list(&proof.sorts, Self::sort)?;
             this.list(&proof.operations, |this, operation| {
-                this.identity(*operation)
+                this.identity(operation.body)?;
+                this.optional(operation.child.as_ref(), |this, child| {
+                    this.identity(*child)
+                })
             })?;
             this.list(&proof.arguments, |this, (id, value)| {
                 this.bind(*id)?;
@@ -889,6 +968,17 @@ impl<'a> Encoder<'a> {
                 this.release(scope);
                 encoded
             }
+            Term::Match(subject, sort, arms) => {
+                this.tag(13)?;
+                this.sort(sort)?;
+                this.term(subject)?;
+                this.list(arms, |this, (pattern, arm)| {
+                    let scope = this.binding_order.len();
+                    let encoded = this.pattern(pattern).and_then(|()| this.term(arm));
+                    this.release(scope);
+                    encoded
+                })
+            }
             Term::Constructor(constructor, payload) => {
                 this.tag(5)?;
                 this.constructor(*constructor)?;
@@ -1013,5 +1103,40 @@ impl<'a> Encoder<'a> {
                 result
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashMap, path::PathBuf};
+
+    use crate::{
+        module::{CanonicalModuleId, ModuleId},
+        types::{NominalTypeId, Type, TypeWorkBudget},
+    };
+
+    use super::method_signature;
+
+    #[test]
+    fn method_signature_preserves_canonical_nominal_identity() {
+        let first = ModuleId::new(1);
+        let second = ModuleId::new(2);
+        let provider = CanonicalModuleId::CanonicalPath(PathBuf::from("provider.ash"));
+        let decoy = CanonicalModuleId::CanonicalPath(PathBuf::from("decoy.ash"));
+        let encode = |module, canonical| {
+            let identities = HashMap::from([(module, canonical)]);
+            let nominal = Type::Nominal(NominalTypeId::new(module, 0));
+            let domain = Type::Tuple(Box::new([nominal.clone(), Type::Int]));
+            method_signature(
+                &domain,
+                &nominal,
+                &identities,
+                &mut TypeWorkBudget::default(),
+            )
+            .unwrap()
+        };
+        let original = encode(first, provider.clone());
+        assert_eq!(original, encode(second, provider));
+        assert_ne!(original, encode(first, decoy));
     }
 }

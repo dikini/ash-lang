@@ -822,6 +822,9 @@ addition, multiplication by a literal and integer split. Check exact local
 dependencies on demand before their callers, independent of source order.
 A written precondition must hold for all admitted inputs before interpreting
 the callable as total. Check primitive operations by their resolved identity.
+Interpret a match in source arm order. When a symbolic input leaves an
+earlier arm undecidable, the checker can retain the exact total application
+for reasoning that uses its operation and argument identities.
 Direct recursion follows a proper constructor subterm of one fixed data
 argument. Matching and immutable bindings preserve the subterm's origin.
 The initial argument is a finite logical value.
@@ -851,7 +854,17 @@ Check the requirements after ordinary method typing and before publishing
 the implementation. A pending guarantee cannot justify its own admission.
 An admitted operation contributes its logical interpretation when ordinary
 checking selects its exact implementation method and satisfies its
-prerequisites.
+prerequisites. A monomorphic `Int -> Int` method that delegates its whole
+argument directly to one checked `Int -> Int` prerequisite method can
+carry a conditional identity witness. The conditional witness identifies
+the prerequisite slot, complete application, method, and law instance.
+A caller can use the identity only with the corresponding witness on that
+exact selected child. Any assumptions from the child's witness reach the
+caller's derived proof. Evaluating the delegated method in a proof uses
+the child's checked operation body independently of the identity witness.
+A named law proof that uses such an operation records both the outer
+method and the exact selected child's definition identity. Reuse requires
+both identities to agree.
 
 A checked abstract requirement identifies the method and law instance
 available to its callable. When a ground scalar law gives the result of a

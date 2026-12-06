@@ -104,12 +104,28 @@ case entry through both execution lanes. Link evidence comes from the
 ordinary build's text reports. The full qualification verdict stays open
 until the checks and review identify the same retained candidate.
 
-A direct imported monomorphic method can now be checked as an ordinary
-operation in a named proof. The executable direct-method route must still
-authenticate its actual method call. Proofs that depend on a selected
-implementation prerequisite's law need to carry that conditional witness
-through publication and consumption. The connected property uses a checked
-wrapper and observes its selected operation at runtime.
+A direct imported monomorphic method can be selected in a named proof or
+an executable law instance. Test preparation checks every generated method
+call against the original checked selection, including selections through
+renamed imports and mixed implementation selectors. The client now names
+`P.combine` directly in the connected property. Focused tests cover two
+different methods, two names for the same method, and public nominal types.
+
+A dependent implementation law can carry the exact selected prerequisite
+condition through publication to a caller. The focused case records the
+single assumption used by that law. A separate direct call proves the
+actual returned value using the checked prerequisite body. Named proofs
+and executable properties preserve both selected identities. The
+property regression observes the actual counterexample after changing
+the prerequisite, and verifies stale replay and strict refusal. Total
+logical matches use the ordinary coverage query and can execute in
+generated property entries.
+
+The clean checkpoint `6c65dd440510428a0d4500f75d602434dcb276f1` passed
+all seven fresh workspace stages and the real client and paired execution
+workflow. Later focused checks cover the changes above. Integrated
+qualification still requires the gate and all connected receipts on the
+same retained candidate.
 
 ## Discoveries
 

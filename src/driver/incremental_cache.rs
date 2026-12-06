@@ -1990,6 +1990,19 @@ fn compile_path_incremental_once(
                 PrebuiltCompileError::Compile(FileFailure::from(PipelineFailure::Validation(err)))
             })?;
             if let Some(session) = synthesis {
+                if let Some(test) = session.test_law_for(module) {
+                    test.authenticate_checked_source(
+                        module,
+                        &checked_arc,
+                        &module_identities,
+                        &mut checking_type_work,
+                    )
+                    .map_err(|failure| {
+                        PrebuiltCompileError::Compile(FileFailure::SynthesisInput(
+                            failure.to_string(),
+                        ))
+                    })?;
+                }
                 session.record(&checked_arc.synthesis);
                 crate::contract::record_assumptions(
                     &checked_arc,

@@ -1688,17 +1688,30 @@ fn imported_law_keeps_its_defining_builtin_without_a_consumer_import() {
     use serde_json::json;
 
     let dir = workspace();
-    fs::write(
-        dir.join("provider.ash"),
-        "no prelude\nimport @builtin.integer as I\n\
-         pub type Flag = Ready\n\
-         private_step : Int -> Int\nprivate_step number = {\n    let marker = Ready\n    let saved = I.add((number, 0))\n    saved\n}\n\
-         pub law AddZero() = forall (number : Int). I.add((number, 0)) = number and private_step(number) = number\n",
-    )
-    .unwrap();
+    const PROVIDER: &str = r#"no prelude
+import @builtin.integer as I
+
+pub type Flag =
+    Wrap(Bool)
+    | Empty
+
+private_step : (Flag, Int) -> Int
+private_step (marker, number) = {
+    let saved = I.add((number, 0))
+    match marker {
+        Wrap(true) => saved
+        Wrap(false) => I.add((saved, 1))
+        Empty => 0
+    }
+}
+
+pub law AddZero() = forall (number : Int). I.add((number, 0)) = number and private_step((Wrap(true), number)) = number and private_step((Wrap(false), number)) = I.add((number, 1)) and private_step((Empty, number)) = 0
+pub law Reflexive() = forall (input : (Flag, Int)). private_step(input) = private_step(input)
+"#;
+    fs::write(dir.join("provider.ash"), PROVIDER).unwrap();
     fs::write(
         dir.join("main.ash"),
-        "no prelude\nimport provider as P\nprove zero = P.AddZero()\n\
+        "no prelude\nimport provider as P\nprove zero = P.AddZero()\nprove reflexive = P.Reflexive()\n\
          main : Unit -> Unit\nmain () = ()\n",
     )
     .unwrap();
@@ -1722,5 +1735,23 @@ fn imported_law_keeps_its_defining_builtin_without_a_consumer_import() {
     let observed = service.run_spec_test(request, &cancel);
     assert_eq!(observed.status, Status::Checked, "{observed:#?}");
     assert_eq!(observed.test.unwrap()["admitted"], 1);
+
+    // This raw proposition reaches logical coverage without ordinary match checking.
+    let updated = format!(
+        "{PROVIDER}\nlaw Partial(flag : Flag) = match flag {{\n\
+         Wrap(true) => true\n\
+         Empty => true\n}}\n"
+    );
+    let provider = dir.join("provider.ash");
+    fs::write(&provider, &updated).unwrap();
+    let partial = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+    assert_eq!(partial.status, Status::Rejected, "{partial:#?}");
+    assert_eq!(partial.diagnostics[0]["reason"], "contract.fragment");
+    let label = &partial.diagnostics[0]["labels"][0];
+    assert_eq!(label["path"], provider.to_str().unwrap());
+    assert_eq!(
+        label["byte_start"].as_u64(),
+        updated.rfind("match flag").map(|offset| offset as u64)
+    );
     fs::remove_dir_all(dir).unwrap();
 }

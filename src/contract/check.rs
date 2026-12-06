@@ -12,7 +12,11 @@ use crate::{
     evidence::{PendingEvidencePublication, PendingOccurrence, SelectionFailure},
     integer::Integer,
     interface::{
-        EvidenceNode, ImplMethodId, InterfaceApplication, MethodId, RequirementId, RequirementOwner,
+        EvidenceNode, EvidenceNodeId, ImplMethodId, InterfaceApplication, MethodId, RequirementId,
+        RequirementOwner,
+    },
+    pattern::{
+        UsefulnessBudget, UsefulnessError, WitnessPattern, missing_witness_for_shapes_with_budget,
     },
     resolved::{
         BinderId, CheckedGlobalScheme, CheckedImplementationFact, ResolvedBlock,
@@ -29,8 +33,9 @@ use crate::{
 use super::{
     BlockAssumptionContexts, BlockAssumptionFact, CallProof, CallProofKind, CheckedLaw, Clauses,
     Error, EstablishedProof, Formula, InterfaceLawWitness, LawProofFact, ModuleProofs, NamedLaws,
-    Proposition, Relation, ResolvedImplementationLawAssumption, ResolvedInterfaceLaw, ResolvedLaw,
-    ResolvedProposition, ScopedAssumptionProbe,
+    PrerequisiteLawWitness, ProofOperation, Proposition, Relation,
+    ResolvedImplementationLawAssumption, ResolvedInterfaceLaw, ResolvedLaw, ResolvedProposition,
+    ScopedAssumptionProbe, WholeArgumentDelegation,
     finiteness::{Argument as DescentArgument, CallTotality, TotalityFailure, check_totality},
     logic::{
         self, Assumptions, Bindings, CheckedFormula, DataSort, Facts, Linear, LogicalDefinition,
@@ -63,7 +68,13 @@ pub(super) struct GroundLawCondition {
 struct GroundLawInstance {
     sorts: Vec<Sort>,
     arguments: Vec<(BinderId, Value)>,
-    output: Value,
+    output: Option<Value>,
+}
+
+struct SelectedDelegation<'a> {
+    outer: BinderId,
+    child: ImplMethodId,
+    definition: &'a Arc<LogicalDefinition>,
 }
 
 pub(crate) type Contracts = HashMap<BinderId, Arc<ContractSignature>>;
@@ -786,6 +797,7 @@ impl Checker<'_> {
             let mut bindings = Bindings::new();
             let mut observed_values = Vec::new();
             let mut observed_operations = HashMap::new();
+            let mut observed_methods = Vec::new();
             for ((id, annotation), actual) in law.parameters.iter().zip(&proof.arguments) {
                 if let Some(view) = annotation.ty.function_view() {
                     let mut operation = self.law_operation_type(view, annotation.span)?;
@@ -795,32 +807,38 @@ impl Checker<'_> {
                             "a law operation argument requires a declaration identity",
                         ));
                     };
-                    let binder = if let Some(binder) = occurrence.global_binder() {
+                    let chosen = if let Some(binder) = occurrence.global_binder() {
                         self.establish_total_operation(binder, &mut operation, actual.span)?;
-                        binder
-                    } else {
-                        if observation.is_some() {
-                            return Err(Error::invalid(
-                                actual.span,
-                                "an executable law method requires a checked call route",
-                            ));
+                        ProofOperation {
+                            body: binder,
+                            child: None,
                         }
-                        let definition =
-                            self.checked_law_argument_method(occurrence, &operation, actual.span)?;
-                        let binder = definition.binder;
-                        operation.definition = Some(definition);
-                        binder
+                    } else {
+                        let (chosen, method) = self.checked_law_argument_method(
+                            occurrence,
+                            &mut operation,
+                            observation.is_some(),
+                            actual.span,
+                        )?;
+                        if let Some(method) = method {
+                            self.meter.charge(1, actual.span)?;
+                            observed_methods
+                                .try_reserve(1)
+                                .map_err(|_| Error::exhausted(actual.span))?;
+                            observed_methods.push(method);
+                        }
+                        chosen
                     };
                     if observation.is_some() {
                         observed_operations.insert(
-                            binder,
+                            chosen.body,
                             (operation.argument.clone(), operation.result.clone()),
                         );
                         operation.intrinsic = None;
                         operation.definition = None;
-                        operation.total_symbol = Some(binder);
+                        operation.total_symbol = Some(chosen.body);
                     }
-                    selected.push(binder);
+                    selected.push(chosen);
                     self.law_operations.insert(*id, operation);
                 } else {
                     let sort = self.sort(&annotation.ty, annotation.span, &mut Vec::new())?;
@@ -855,6 +873,8 @@ impl Checker<'_> {
                     values: observed_values,
                     operations: observed_operations,
                     concrete_nested_operations,
+                    selected_methods: observed_methods,
+                    method_routes: Vec::new(),
                 });
                 self.law_types.clear();
                 self.law_operations.clear();
@@ -865,11 +885,7 @@ impl Checker<'_> {
                 let premise = established.get(premise).ok_or_else(|| {
                     Error::invalid(proof.span, "the named premise has not been established")
                 })?;
-                if premise.law == proof.law
-                    && premise.sorts == sorts
-                    && premise.operations == selected
-                    && premise.arguments == arguments
-                {
+                if premise.matches_instance(proof.law, &sorts, &selected, &arguments) {
                     matching_premise.get_or_insert(premise);
                 }
             }
@@ -929,9 +945,16 @@ impl Checker<'_> {
     fn checked_law_argument_method(
         &mut self,
         occurrence: &ResolvedOccurrence,
-        operation: &LawOperation,
+        operation: &mut LawOperation,
+        observe: bool,
         at: Span,
-    ) -> Result<Arc<LogicalDefinition>, Error> {
+    ) -> Result<
+        (
+            ProofOperation,
+            Option<super::test_oracle::SelectedLawMethod>,
+        ),
+        Error,
+    > {
         let unavailable =
             || Error::invalid(at, "a law operation requires exact checked method evidence");
         let (checked, method) = Self::checked_implementation_method(
@@ -951,7 +974,6 @@ impl Checker<'_> {
         };
         if method.implementation().module() == self.module.module()
             || !substitution.is_empty()
-            || !prerequisites.is_empty()
             || !checked.method_arguments.is_empty()
         {
             return Err(unavailable());
@@ -964,17 +986,125 @@ impl Checker<'_> {
         if actual.argument != operation.argument || actual.result != operation.result {
             return Err(unavailable());
         }
-        let definition = self
-            .method_definitions
-            .get(&method)
+        let (chosen, child_method) = if prerequisites.is_empty() {
+            let definition = self
+                .method_definitions
+                .get(&method)
+                .ok_or_else(unavailable)?;
+            if definition.binder.module() != Some(method.implementation().module())
+                || definition.argument_sort != operation.argument
+                || definition.result_sort != operation.result
+            {
+                return Err(unavailable());
+            }
+            if !observe {
+                operation.definition = Some(Arc::clone(definition));
+            }
+            (
+                ProofOperation {
+                    body: definition.binder,
+                    child: None,
+                },
+                None,
+            )
+        } else {
+            // The verified outer method delegates its entire argument to
+            // this child. Its checked definition supplies the actual result.
+            let SelectedDelegation {
+                outer,
+                child,
+                definition,
+            } = Self::selected_delegation_definition(
+                &checked,
+                method,
+                prerequisites,
+                self.module.laws.imported_interface_law_witnesses.iter(),
+                &self.method_definitions,
+                &mut self.meter,
+                at,
+            )?
             .ok_or_else(unavailable)?;
-        if definition.binder.module() != Some(method.implementation().module())
-            || definition.argument_sort != operation.argument
-            || definition.result_sort != operation.result
+            if !observe {
+                operation.definition = Some(Arc::clone(definition));
+            }
+            (
+                ProofOperation {
+                    body: outer,
+                    child: Some(definition.binder),
+                },
+                Some(child),
+            )
+        };
+        let observed = if observe {
+            let qualification = occurrence.import_span().ok_or_else(unavailable)?;
+            let selector = self.law_method_import_span(method, at)?;
+            let prerequisite = child_method
+                .map(|child| {
+                    self.law_method_import_span(child, at)
+                        .map(|span| (child, span))
+                })
+                .transpose()?;
+            let dependencies = self.module.direct_dependencies();
+            self.meter.charge(dependencies.len(), at)?;
+            if method.method().interface().module() != method.implementation().module()
+                || !dependencies
+                    .iter()
+                    .any(|edge| edge.import_span() == qualification)
+            {
+                return Err(unavailable());
+            }
+            self.meter
+                .charge(checked.application.arguments().len(), at)?;
+            let arguments = checked
+                .application
+                .arguments()
+                .iter()
+                .map(|argument| match argument {
+                    KindedArgument::TypeArg(ty) => Self::ground_scalar(ty).ok_or_else(unavailable),
+                    _ => Err(unavailable()),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(super::test_oracle::SelectedLawMethod {
+                operation: chosen.body,
+                identity: method,
+                name: occurrence.spelling.clone(),
+                qualification,
+                selector,
+                prerequisite,
+                arguments,
+            })
+        } else {
+            None
+        };
+        Ok((chosen, observed))
+    }
+
+    fn law_method_import_span(&mut self, method: ImplMethodId, at: Span) -> Result<Span, Error> {
+        let unavailable = || {
+            Error::invalid(
+                at,
+                "a law operation requires an authored implementation import",
+            )
+        };
+        let implementation = self
+            .module
+            .imported_facts()
+            .implementation_import(method.implementation())
+            .ok_or_else(unavailable)?;
+        let Some((route, suffix)) = implementation.authorization.hops().split_first() else {
+            return Err(unavailable());
+        };
+        let dependencies = self.module.direct_dependencies();
+        self.meter.charge(dependencies.len(), at)?;
+        if route.from != self.module.module()
+            || suffix.last().unwrap_or(route).to != method.implementation().module()
+            || !dependencies
+                .iter()
+                .any(|edge| edge.target() == route.to && edge.import_span() == route.import_span)
         {
             return Err(unavailable());
         }
-        Ok(Arc::clone(definition))
+        Ok(route.import_span)
     }
 
     fn checked_law_template(&self, law: &super::ResolvedLaw) -> Option<&Arc<CheckedLaw>> {
@@ -1421,8 +1551,7 @@ impl Checker<'_> {
         // separately so their representation cannot exhaust a source proof.
         let mut interpretation_work = Meter::new();
         for (source, checked) in self.module.implementations().iter().zip(implementations) {
-            // This witness may quantify over rigid head parameters.
-            // Prerequisite-dependent and structured heads need their own handoff.
+            // The unconditional witness may quantify over rigid head parameters.
             let retain = checked.prerequisites.is_empty()
                 && checked
                     .head_parameters
@@ -1500,6 +1629,7 @@ impl Checker<'_> {
                 let mut scope = HashMap::new();
                 let mut bindings = Bindings::new();
                 let mut definitions = Vec::new();
+                let mut delegation = None;
                 for ((id, annotation), actual) in law.parameters.iter().zip(&requirement.arguments)
                 {
                     if let Some(view) = annotation.ty.function_view() {
@@ -1582,6 +1712,21 @@ impl Checker<'_> {
                                 "the actual method is outside the first-order total fragment",
                             ));
                         }
+                        if law.parameters.len() == 1
+                            && operation.argument == Sort::Int
+                            && operation.result == Sort::Int
+                            && let Some(prerequisite) = self.delegated_identity_prerequisite(
+                                checked,
+                                selected.id,
+                                selected.binder,
+                                &pattern,
+                                &equation.body,
+                            )?
+                        {
+                            delegation = Some((*id, prerequisite));
+                            self.law_operations.insert(*id, operation);
+                            continue;
+                        }
                         let (result, sort) = self.term(&equation.body, &variables)?;
                         if sort != operation.result {
                             return Err(Error::invalid(
@@ -1636,13 +1781,22 @@ impl Checker<'_> {
                     }
                     assumed = Some(site);
                 }
-                let retain_witness = retain
+                let retain_witness = (retain || delegation.is_some())
                     && bindings.values().all(|value| match value {
                         Value::Unit | Value::Bool(_) => true,
                         Value::Int(value) => value.constant_value().is_some(),
                         _ => false,
                     });
-                let (trust, origin) = if let Some(site) = assumed {
+                let (trust, origin) = if let Some((operation, _)) = &delegation {
+                    if !Self::is_integer_identity(&proposition, *operation) {
+                        return Err(Error::new(
+                            TypeReason::LawOpen,
+                            source.span,
+                            "the prerequisite identity does not establish this implementation law",
+                        ));
+                    }
+                    (Assumptions::default(), source.span)
+                } else if let Some(site) = assumed {
                     if !retain_witness {
                         return Err(Error::invalid(
                             site.span,
@@ -1714,7 +1868,10 @@ impl Checker<'_> {
                         application,
                         requirement_ordinal: requirement.ordinal,
                         law: law.binder,
-                        methods: definitions.iter().map(|(id, _)| *id).collect(),
+                        methods: delegation.as_ref().map_or_else(
+                            || definitions.iter().map(|(id, _)| *id).collect(),
+                            |(_, prerequisite)| vec![prerequisite.total_method.method],
+                        ),
                         generic_definition: match definitions.as_slice() {
                             [(_, definition)] if !checked.head_parameters.is_empty() => {
                                 logic::check_interpretation_depth(
@@ -1728,6 +1885,7 @@ impl Checker<'_> {
                             }
                             _ => None,
                         },
+                        prerequisite: delegation.map(|(_, prerequisite)| Box::new(prerequisite)),
                         sorts,
                         arguments,
                         proposition,
@@ -1774,6 +1932,137 @@ impl Checker<'_> {
             self.method_definitions.extend(established);
         }
         Ok(witnesses)
+    }
+
+    fn delegated_identity_prerequisite(
+        &mut self,
+        owner: &CheckedImplementationFact,
+        method: ImplMethodId,
+        binder: BinderId,
+        parameter: &Pattern,
+        body: &ResolvedExpr,
+    ) -> Result<Option<PrerequisiteLawWitness>, Error> {
+        let at = body.span;
+        let [source] = owner.prerequisites.as_ref() else {
+            return Ok(None);
+        };
+        if !owner.head_parameters.is_empty()
+            || !matches!(owner.arguments(), [KindedArgument::TypeArg(Type::Int)])
+            || !matches!(source.arguments(), [KindedArgument::TypeArg(Type::Int)])
+            || owner.interface() == source.interface()
+        {
+            return Ok(None);
+        }
+        let (Pattern::Binder(parameter), ResolvedExprKind::Apply(call)) = (parameter, &body.kind)
+        else {
+            return Ok(None);
+        };
+        let (ResolvedExprKind::Occurrence(callee), ResolvedExprKind::Occurrence(argument)) =
+            (&call.function.kind, &call.argument.kind)
+        else {
+            return Ok(None);
+        };
+        if call.effect.is_some() || argument.global_binder() != Some(*parameter) {
+            return Ok(None);
+        }
+        let ResolvedTermName::Method(prerequisite_method) = callee.term else {
+            return Ok(None);
+        };
+        let [slot] = callee.checked_evidence() else {
+            return Ok(None);
+        };
+        let selected = self
+            .selections
+            .occurrence(
+                slot.storage_id(),
+                Some(prerequisite_method),
+                self.evidence_work,
+            )
+            .map_err(|error| Self::ground_evidence_error(error, at))?;
+        let Some(EvidenceNode::Abstract {
+            requirement,
+            methods,
+        }) = selected.selection.node(selected.selection.root())
+        else {
+            return Ok(None);
+        };
+        self.meter.charge(methods.len(), at)?;
+        if requirement.owner() != RequirementOwner::Impl(owner.id) {
+            return Ok(None);
+        }
+        if requirement != source.id
+            || requirement.declaration() != 0
+            || source.interface() != prerequisite_method.interface()
+            || source.application() != selected.application
+            || methods
+                .iter()
+                .filter(|&&method| method == prerequisite_method)
+                .count()
+                != 1
+        {
+            return Err(Error::invalid(
+                at,
+                "delegation lacks its exact checked prerequisite",
+            ));
+        }
+        let valid_type = selected
+            .checked_value_type
+            .and_then(Type::function_view)
+            .is_some_and(|view| {
+                view.domain() == &Type::Int
+                    && view.value() == &Type::Int
+                    && view.effects().is_none()
+                    && view.authority().is_none()
+            });
+        if !selected.method_arguments.is_empty() || !valid_type {
+            return Ok(None);
+        }
+        let module = self.module;
+        for schema in &module.laws.requirements {
+            self.meter.charge(1, at)?;
+            if schema.owner != prerequisite_method.interface()
+                || schema.law.parameters.len() != 1
+                || !matches!(schema.law.proposition.kind, Formula::Forall(_, _))
+            {
+                continue;
+            }
+            let saved_types = std::mem::take(&mut self.law_types);
+            let saved_operations = std::mem::take(&mut self.law_operations);
+            let checked = self.abstract_law_instance(
+                schema,
+                prerequisite_method,
+                &[Sort::Int],
+                &Sort::Int,
+                &Sort::Int,
+                None,
+            );
+            self.law_types = saved_types;
+            self.law_operations = saved_operations;
+            if let Some(instance) = checked? {
+                let application = source
+                    .application()
+                    .clone_with_budget(self.evidence_work)
+                    .map_err(|()| Error::exhausted(at))?;
+                return Ok(Some(PrerequisiteLawWitness {
+                    condition: GroundLawCondition {
+                        requirement,
+                        method: prerequisite_method,
+                        ordinal: schema.ordinal,
+                        law: schema.law.binder,
+                        head_sorts: vec![Sort::Int],
+                        sorts: instance.sorts,
+                        arguments: instance.arguments,
+                    },
+                    total_method: WholeArgumentDelegation {
+                        method,
+                        binder,
+                        application,
+                        call_span: at,
+                    },
+                }));
+            }
+        }
+        Ok(None)
     }
 
     fn implementation_assumption_matches(
@@ -2089,16 +2378,40 @@ impl Checker<'_> {
         else {
             return Ok(None);
         };
-        if substitution.is_empty()
-            || !prerequisites.is_empty()
-            || !checked.method_arguments.is_empty()
-        {
+        if !checked.method_arguments.is_empty() {
             return Ok(None);
         }
         let witnesses = self
             .interface_law_witnesses
             .iter()
             .chain(&self.module.laws.imported_interface_law_witnesses);
+        if substitution.is_empty() {
+            if prerequisites.is_empty() || !matches!(argument, Value::Int(_)) {
+                return Ok(None);
+            }
+            let Some(SelectedDelegation { definition, .. }) = Self::selected_delegation_definition(
+                &checked,
+                identity,
+                prerequisites,
+                witnesses,
+                &self.method_definitions,
+                &mut self.meter,
+                at,
+            )?
+            else {
+                return Ok(None);
+            };
+            return logic::evaluate_definition_with_copy_charges(
+                definition,
+                argument,
+                &mut self.meter,
+                at,
+            )
+            .map(Some);
+        }
+        if !prerequisites.is_empty() {
+            return Ok(None);
+        }
         for witness in witnesses {
             self.meter.charge(1, at)?;
             let Some(definition) = &witness.generic_definition else {
@@ -2614,6 +2927,7 @@ impl Checker<'_> {
                 (Term::Tuple(terms), Sort::Tuple(sorts))
             }
             ResolvedExprKind::Block(block) => return self.term_block(block, variables),
+            ResolvedExprKind::Match(branch) => return self.term_match(branch, variables),
             ResolvedExprKind::Constructor(constructor) => {
                 return self.constructor_term(constructor.constructor, None, span);
             }
@@ -2791,6 +3105,144 @@ impl Checker<'_> {
         })
     }
 
+    fn term_match(
+        &mut self,
+        matched: &ResolvedMatchExpr,
+        variables: &HashMap<BinderId, Sort>,
+    ) -> Result<(Term, Sort), Error> {
+        let at = matched.scrutinee.span;
+        let (subject, sort) = self.term(&matched.scrutinee, variables)?;
+        let sort = self.logical_match_sort(sort, at)?;
+        let mut arms = Vec::new();
+        self.meter.charge(matched.arms.len(), at)?;
+        arms.try_reserve_exact(matched.arms.len())
+            .map_err(|_| Error::exhausted(at))?;
+        let mut result = None;
+        for arm in matched.arms.iter() {
+            self.charge_match_pattern(&arm.pattern, &sort)?;
+            let shape = Self::pattern(&arm.pattern)?;
+            for sort in variables.values() {
+                sort.charge_copy(|work| self.meter.charge(work, arm.body.span))?;
+            }
+            let mut scope = variables.clone();
+            if !Self::pattern_sorts(&shape, &sort, &mut scope) {
+                return Err(Error::invalid(
+                    arm.body.span,
+                    "logical pattern does not match the subject sort",
+                ));
+            }
+            let (body, arm_sort) = self.term(&arm.body, &scope)?;
+            if result
+                .as_ref()
+                .is_some_and(|expected| expected != &arm_sort)
+            {
+                return Err(Error::invalid(
+                    arm.body.span,
+                    "logical match arms need one result sort",
+                ));
+            }
+            result.get_or_insert(arm_sort);
+            arms.push((shape, body));
+        }
+        self.check_logical_match_coverage(&sort, &arms, at)?;
+        let result =
+            result.ok_or_else(|| Error::invalid(at, "logical match requires a result sort"))?;
+        Ok((Term::Match(Box::new(subject), Arc::new(sort), arms), result))
+    }
+
+    fn logical_match_sort(&mut self, sort: Sort, at: Span) -> Result<Sort, Error> {
+        if let Sort::Reference(data) = sort {
+            self.sort(&data.application, at, &mut Vec::new())
+        } else {
+            Ok(sort)
+        }
+    }
+
+    fn charge_match_pattern(
+        &mut self,
+        pattern: &ResolvedPattern,
+        sort: &Sort,
+    ) -> Result<(), Error> {
+        let at = pattern.span;
+        let mut pending = vec![pattern];
+        while let Some(pattern) = pending.pop() {
+            self.meter.charge(1, at)?;
+            // Each pattern node can search the family and copy a bound sort.
+            sort.charge_copy(|work| self.meter.charge(work, at))?;
+            match &pattern.kind {
+                ResolvedPatternKind::Tuple(items) => {
+                    self.meter.charge(items.len(), at)?;
+                    pending.extend(items);
+                }
+                ResolvedPatternKind::Constructor {
+                    payload: Some(payload),
+                    ..
+                } => pending.push(payload),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn check_logical_match_coverage<T>(
+        &mut self,
+        sort: &Sort,
+        arms: &[(Pattern, T)],
+        at: Span,
+    ) -> Result<(), Error> {
+        self.meter.charge(arms.len(), at)?;
+        let matrix = arms
+            .iter()
+            .map(|(pattern, _)| Ok(vec![self.coverage_shape(pattern, at)?]))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let ty = sort.coverage_type(&mut self.meter, at)?;
+        let remaining = self.meter.remaining();
+        let mut budget = UsefulnessBudget::with_limit(remaining);
+        let missing = missing_witness_for_shapes_with_budget(
+            &matrix,
+            std::slice::from_ref(&ty),
+            self.registry,
+            &mut budget,
+        );
+        crate::types::discard_type_iteratively(ty);
+        self.meter.charge(remaining - budget.remaining(), at)?;
+        match missing {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(Error::invalid(at, "logical match must be exhaustive")),
+            Err(UsefulnessError::InvalidType) => {
+                Err(Error::invalid(at, "invalid logical match sort"))
+            }
+            Err(UsefulnessError::StateLimit | UsefulnessError::WorkLimit) => {
+                Err(Error::exhausted(at))
+            }
+        }
+    }
+
+    fn coverage_shape(&mut self, pattern: &Pattern, at: Span) -> Result<WitnessPattern, Error> {
+        self.meter.charge(1, at)?;
+        Ok(match pattern {
+            Pattern::Binder(_) | Pattern::Wildcard => WitnessPattern::Wildcard,
+            Pattern::Unit => WitnessPattern::Unit,
+            Pattern::Bool(value) => WitnessPattern::Boolean(*value),
+            Pattern::Tuple(items) => {
+                self.meter.charge(items.len(), at)?;
+                WitnessPattern::Tuple(
+                    items
+                        .iter()
+                        .map(|item| self.coverage_shape(item, at))
+                        .collect::<Result<_, _>>()?,
+                )
+            }
+            Pattern::Constructor(id, payload) => WitnessPattern::Constructor(
+                *id,
+                payload
+                    .as_deref()
+                    .map(|item| self.coverage_shape(item, at).map(Box::new))
+                    .transpose()?,
+            ),
+        })
+    }
+
     fn term_block(
         &mut self,
         block: &ResolvedBlock,
@@ -2911,14 +3363,14 @@ impl Checker<'_> {
             }
             Formula::Match(term, source_arms) => {
                 let (term, sort) = self.term(term, variables)?;
-                let sort = if let Sort::Reference(data) = sort {
-                    self.sort(&data.application, span, &mut Vec::new())?
-                } else {
-                    sort
-                };
+                let sort = self.logical_match_sort(sort, span)?;
                 let mut arms = Vec::new();
                 for (pattern, body) in source_arms {
+                    self.charge_match_pattern(pattern, &sort)?;
                     let mut pattern = Self::pattern(pattern)?;
+                    for sort in variables.values() {
+                        sort.charge_copy(|work| self.meter.charge(work, span))?;
+                    }
                     let mut extended = variables.clone();
                     if !Self::pattern_sorts(&pattern, &sort, &mut extended) {
                         return Err(Error::invalid(
@@ -2929,16 +3381,7 @@ impl Checker<'_> {
                     let checked = self.law_match_body(&mut pattern, body, &extended)?;
                     arms.push((pattern, checked));
                 }
-                let covered = arms.iter().any(|(pattern, _)| pattern.irrefutable()) || match &sort {
-                    Sort::Data(_, family) => family.iter().all(|(constructor, _)| arms.iter().any(|(pattern, _)| {
-                        matches!(pattern, Pattern::Constructor(id, payload) if constructor == id && payload.as_deref().is_none_or(Pattern::irrefutable))
-                    })),
-                    Sort::Bool => [true, false].iter().all(|value| arms.iter().any(|(pattern, _)| matches!(pattern, Pattern::Bool(found) if value == found))),
-                    _ => false,
-                };
-                if !covered {
-                    return Err(Error::invalid(span, "logical match must be exhaustive"));
-                }
+                self.check_logical_match_coverage(&sort, &arms, span)?;
                 Formula::Match(term, arms)
             }
         };
@@ -3458,8 +3901,14 @@ impl Checker<'_> {
             if law.owner != method.interface() {
                 continue;
             }
-            let candidate =
-                self.abstract_law_instance(law, method, &head_sorts, &domain, &result, argument);
+            let candidate = self.abstract_law_instance(
+                law,
+                method,
+                &head_sorts,
+                &domain,
+                &result,
+                Some(argument),
+            );
             self.law_types.clear();
             self.law_operations.clear();
             if let Some(instance) = candidate? {
@@ -3474,11 +3923,28 @@ impl Checker<'_> {
                         arguments: instance.arguments,
                     },
                     result,
-                    instance.output,
+                    instance
+                        .output
+                        .expect("the checked call supplied an argument"),
                 )));
             }
         }
         Ok(None)
+    }
+
+    fn is_integer_identity(formula: &CheckedFormula, operation: BinderId) -> bool {
+        let Formula::Forall(binders, body) = &formula.kind else {
+            return false;
+        };
+        let [(binder, Sort::Int)] = binders.as_slice() else {
+            return false;
+        };
+        matches!(&body.kind, Formula::Compare(
+            Relation::Equal,
+            Term::AbstractOperation(op, input),
+            Term::Variable(output),
+        ) if *op == operation && matches!(input.as_ref(), Term::Variable(id) if id == binder)
+            && output == binder)
     }
 
     fn abstract_law_instance(
@@ -3488,19 +3954,19 @@ impl Checker<'_> {
         head: &[Sort],
         domain: &Sort,
         result: &Sort,
-        argument: &Value,
+        argument: Option<&Value>,
     ) -> Result<Option<GroundLawInstance>, Error> {
         let law = &required.law;
         let at = required.span;
         let applicable = match &law.proposition.kind {
-            Formula::Compare(Relation::Equal, _, _) => Self::ground_value(argument),
+            Formula::Compare(Relation::Equal, _, _) => argument.is_some_and(Self::ground_value),
             Formula::Forall(binders, body) => {
                 binders.len() == 1
                     && law.parameters.len() == 1
                     && matches!(body.kind, Formula::Compare(Relation::Equal, _, _))
                     && *domain == Sort::Int
                     && *result == Sort::Int
-                    && matches!(argument, Value::Int(_))
+                    && argument.is_none_or(|value| matches!(value, Value::Int(_)))
             }
             _ => false,
         };
@@ -3563,40 +4029,29 @@ impl Checker<'_> {
             return Ok(None);
         };
         let proposition = self.specialized_law_formula(law, &scope)?;
-        let output = match proposition.kind {
+        let output = match &proposition.kind {
             Formula::Compare(Relation::Equal, Term::AbstractOperation(op, input), output)
-                if op == operation =>
+                if *op == operation =>
             {
-                if &logic::evaluate(&input, &bindings, &mut self.meter, at)? != argument {
+                if Some(&logic::evaluate(input, &bindings, &mut self.meter, at)?) != argument {
                     return Ok(None);
                 }
-                let output = logic::evaluate(&output, &bindings, &mut self.meter, at)?;
+                let output = logic::evaluate(output, &bindings, &mut self.meter, at)?;
                 if !Self::ground_value(&output) {
                     return Ok(None);
                 }
-                output
+                Some(output)
             }
-            Formula::Forall(binders, body) => {
-                let [(binder, Sort::Int)] = binders.as_slice() else {
-                    return Ok(None);
-                };
-                let Formula::Compare(
-                    Relation::Equal,
-                    Term::AbstractOperation(op, input),
-                    Term::Variable(output),
-                ) = body.kind
-                else {
-                    return Ok(None);
-                };
-                if op != operation || *input != Term::Variable(*binder) || output != *binder {
-                    return Ok(None);
+            Formula::Forall(_, _) if Self::is_integer_identity(&proposition, operation) => {
+                match argument {
+                    Some(Value::Int(argument)) => {
+                        // Charge this copy and the solver's copy in add_comparison.
+                        self.meter.charge(argument.cost().saturating_mul(2), at)?;
+                        Some(Value::Int(argument.clone()))
+                    }
+                    None => None,
+                    Some(_) => return Ok(None),
                 }
-                let Value::Int(argument) = argument else {
-                    return Ok(None);
-                };
-                // Account for this copy and the solver's copy in add_comparison.
-                self.meter.charge(argument.cost().saturating_mul(2), at)?;
-                Value::Int(argument.clone())
             }
             _ => return Ok(None),
         };
@@ -3618,7 +4073,7 @@ impl Checker<'_> {
         selections: &PendingEvidencePublication,
         evidence_work: &mut TypeWorkBudget,
         meter: &mut Meter,
-        witnesses: impl Iterator<Item = &'w Arc<InterfaceLawWitness>>,
+        witnesses: impl Iterator<Item = &'w Arc<InterfaceLawWitness>> + Clone,
         occurrence: &ResolvedOccurrence,
         condition: &GroundLawCondition,
         at: Span,
@@ -3677,26 +4132,211 @@ impl Checker<'_> {
         if method.implementation() != implementation || methods.next().is_some() {
             return Err(malformed());
         }
+        if !substitution.is_empty() {
+            return Ok(None);
+        }
+        for witness in witnesses.clone() {
+            if !Self::matches_ground_witness(
+                witness,
+                method,
+                checked.application,
+                condition,
+                meter,
+                at,
+            )? {
+                continue;
+            }
+            if let Some(delegation) = &witness.prerequisite {
+                if let Some(trust) = Self::prerequisite_law_trust(
+                    checked.selection,
+                    prerequisites,
+                    witness,
+                    delegation,
+                    witnesses.clone(),
+                    meter,
+                    at,
+                )? {
+                    return Ok(Some(trust));
+                }
+            } else if prerequisites.is_empty() {
+                return Ok(Some(&witness.trust));
+            }
+        }
+        Ok(None)
+    }
+
+    fn matches_ground_witness(
+        witness: &InterfaceLawWitness,
+        method: ImplMethodId,
+        application: &InterfaceApplication,
+        condition: &GroundLawCondition,
+        meter: &mut Meter,
+        at: Span,
+    ) -> Result<bool, Error> {
+        meter.charge(1, at)?;
+        if witness.implementation != method.implementation()
+            || witness.requirement_ordinal != condition.ordinal
+            || witness.law != condition.law
+            || witness.methods != [method]
+            || !witness.head_parameters.is_empty()
+        {
+            return Ok(false);
+        }
+        meter.charge(
+            condition.head_sorts.len() + condition.sorts.len() + condition.arguments.len(),
+            at,
+        )?;
+        Ok(&witness.application == application
+            && witness.sorts == condition.sorts
+            && witness.arguments == condition.arguments)
+    }
+
+    fn selected_delegation_method(
+        selection: &crate::interface::EvidenceSelection,
+        prerequisites: &[crate::interface::EvidenceNodeId],
+        outer: &InterfaceLawWitness,
+        delegation: &super::PrerequisiteLawWitness,
+        meter: &mut Meter,
+        at: Span,
+    ) -> Result<Option<ImplMethodId>, Error> {
+        let condition = &delegation.condition;
+        let recipe = &delegation.total_method;
+        let malformed = || Error::invalid(at, "invalid prerequisite law delegation");
+        meter.charge(recipe.application.arguments().len(), at)?;
+        if !outer.trust.is_empty()
+            || outer.methods != [recipe.method]
+            || condition.requirement.owner() != RequirementOwner::Impl(outer.implementation)
+            || condition.requirement.declaration() != 0
+            || condition.method.interface() != recipe.application.interface()
+            || Self::scalar_application(&recipe.application).as_ref() != Some(&condition.head_sorts)
+        {
+            return Err(malformed());
+        }
+        let &[child] = prerequisites else {
+            return Err(malformed());
+        };
+        let EvidenceNode::Implementation {
+            implementation,
+            substitution,
+            prerequisites,
+            methods,
+        } = selection.node(child).ok_or_else(malformed)?
+        else {
+            return Ok(None);
+        };
         if !substitution.is_empty() || !prerequisites.is_empty() {
             return Ok(None);
         }
+        meter.charge(methods.len(), at)?;
+        let mut selected = methods
+            .iter()
+            .copied()
+            .filter(|method| method.method() == condition.method);
+        let method = selected.next().ok_or_else(malformed)?;
+        if method.implementation() != implementation || selected.next().is_some() {
+            return Err(malformed());
+        }
+        Ok(Some(method))
+    }
+
+    fn selected_delegation_definition<'w>(
+        checked: &PendingOccurrence<'_>,
+        identity: ImplMethodId,
+        prerequisites: &[EvidenceNodeId],
+        witnesses: impl Iterator<Item = &'w Arc<InterfaceLawWitness>>,
+        definitions: &'w MethodDefinitions,
+        meter: &mut Meter,
+        at: Span,
+    ) -> Result<Option<SelectedDelegation<'w>>, Error> {
         for witness in witnesses {
             meter.charge(1, at)?;
-            if witness.implementation != implementation
-                || witness.requirement_ordinal != condition.ordinal
-                || witness.law != condition.law
-                || witness.methods != [method]
+            let Some(delegation) = &witness.prerequisite else {
+                continue;
+            };
+            if witness.implementation != identity.implementation()
+                || witness.methods != [identity]
+                || !witness.head_parameters.is_empty()
+                || &witness.application != checked.application
             {
                 continue;
             }
-            meter.charge(
-                condition.head_sorts.len() + condition.sorts.len() + condition.arguments.len(),
+            let Some(method) = Self::selected_delegation_method(
+                checked.selection,
+                prerequisites,
+                witness,
+                delegation,
+                meter,
                 at,
-            )?;
-            if &witness.application == checked.application
-                && witness.sorts == condition.sorts
-                && witness.arguments == condition.arguments
+            )?
+            else {
+                continue;
+            };
+            let Some(definition) = definitions.get(&method) else {
+                continue;
+            };
+            let integer_method = checked
+                .checked_value_type
+                .and_then(Type::function_view)
+                .is_some_and(|view| {
+                    view.domain() == &Type::Int
+                        && view.value() == &Type::Int
+                        && view.effects().is_none()
+                        && view.authority().is_none()
+                });
+            let outer = delegation.total_method.binder;
+            if !integer_method
+                || outer.module() != Some(identity.implementation().module())
+                || definition.argument_sort != Sort::Int
+                || definition.result_sort != Sort::Int
+                || definition.binder.module() != Some(method.implementation().module())
             {
+                return Err(Error::invalid(
+                    at,
+                    "delegation lacks a checked Int method interpretation",
+                ));
+            }
+            return Ok(Some(SelectedDelegation {
+                outer,
+                child: method,
+                definition,
+            }));
+        }
+        Ok(None)
+    }
+
+    fn prerequisite_law_trust<'w>(
+        selection: &crate::interface::EvidenceSelection,
+        prerequisites: &[crate::interface::EvidenceNodeId],
+        outer: &InterfaceLawWitness,
+        delegation: &super::PrerequisiteLawWitness,
+        witnesses: impl Iterator<Item = &'w Arc<InterfaceLawWitness>>,
+        meter: &mut Meter,
+        at: Span,
+    ) -> Result<Option<&'w Assumptions>, Error> {
+        let Some(method) = Self::selected_delegation_method(
+            selection,
+            prerequisites,
+            outer,
+            delegation,
+            meter,
+            at,
+        )?
+        else {
+            return Ok(None);
+        };
+        let condition = &delegation.condition;
+        for witness in witnesses {
+            if Self::matches_ground_witness(
+                witness,
+                method,
+                &delegation.total_method.application,
+                condition,
+                meter,
+                at,
+            )? && witness.prerequisite.is_none()
+            {
+                // The exact child's witness was produced only after its method had
+                // a checked total interpretation. Trust applies to its law alone.
                 return Ok(Some(&witness.trust));
             }
         }
@@ -3979,6 +4619,27 @@ mod tests {
             fs::create_dir(&root).unwrap();
             Self(fs::canonicalize(root).unwrap())
         }
+
+        fn check_graph(&self, entry: &str) -> Vec<CheckedModule> {
+            let mut graph = discover_headers(&self.0.join(entry), &ModuleRoots::empty()).unwrap();
+            let mut modules = Vec::<CheckedModule>::new();
+            while let Some(loaded) = graph.next_module().unwrap() {
+                let dependencies = loaded
+                    .dependencies()
+                    .iter()
+                    .map(|edge| {
+                        let module = modules
+                            .iter()
+                            .find(|module| module.module() == edge.target())
+                            .unwrap();
+                        DependencyExports::new(edge, module.exports()).unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                let resolved = resolve_module(loaded, &dependencies).unwrap();
+                modules.push(check_module(resolved).unwrap());
+            }
+            modules
+        }
     }
 
     impl Drop for Fixture {
@@ -4082,6 +4743,215 @@ pub impl Probe<Int> {
         ));
     }
 
+    const DELEGATION_PROVIDER: &str = r#"no prelude
+law Identity<A>(op : A -> A) = forall (value : A). op(value) = value
+pub interface Gate<A> {
+    gate : A -> A
+    other : A -> A
+    law Identity<A>(gate)
+}
+pub interface Probe<A> {
+    probe : A -> A
+    law Identity<A>(probe)
+}
+pub impl Probe<Int> where Gate<Int> {
+    probe input = gate(input)
+}
+"#;
+
+    #[test]
+    fn direct_delegation_publishes_only_a_conditional_interface_law() {
+        use crate::{
+            interface::RequirementOwner,
+            types::{KindedArgument, Type},
+        };
+        use sha2::{Digest, Sha256};
+
+        let fixture = Fixture::new();
+        let path = fixture.0.join("provider.ash");
+        let check = |text: &str| {
+            fs::write(&path, text).unwrap();
+            let mut graph = discover_headers(&path, &ModuleRoots::empty()).unwrap();
+            let loaded = graph.next_module().unwrap().unwrap();
+            let source = Arc::clone(loaded.retained_source());
+            let checked = check_module(resolve_module(loaded, &[]).unwrap())?;
+            Ok::<_, TypeError>((checked, source))
+        };
+        let (producer, source) = check(DELEGATION_PROVIDER).unwrap();
+        let exports = producer.exports();
+        let [witness] = exports.interface_law_witnesses.as_slice() else {
+            panic!("expected one delegated law witness");
+        };
+        let prerequisite = witness.prerequisite.as_deref().unwrap();
+        let condition = &prerequisite.condition;
+        let delegation = &prerequisite.total_method;
+        let gate = exports.interface("Gate").unwrap();
+        let probe = exports.interface("Probe").unwrap();
+        assert_eq!(
+            condition.requirement.owner(),
+            RequirementOwner::Impl(witness.implementation)
+        );
+        assert_eq!(condition.requirement.declaration(), 0);
+        assert_eq!(condition.method.interface(), gate.id);
+        assert_eq!(condition.method.declaration(), 0);
+        assert_eq!(condition.ordinal, 0);
+        assert_eq!(condition.law, witness.law);
+        assert_eq!(delegation.application.interface(), gate.id);
+        assert!(matches!(
+            delegation.application.arguments(),
+            [KindedArgument::TypeArg(Type::Int)]
+        ));
+        assert_eq!(delegation.method.method().interface(), probe.id);
+        assert_eq!(witness.methods, [delegation.method]);
+        assert!(witness.generic_definition.is_none());
+        assert!(witness.trust.is_empty());
+        assert!(!exports.law_methods.contains_key(&delegation.method));
+        let range = delegation.call_span.range();
+        assert_eq!(
+            &DELEGATION_PROVIDER[range.start() as usize..range.end() as usize],
+            "gate(input)"
+        );
+
+        let canonical = CanonicalModuleId::CanonicalPath(path.clone());
+        let identities = HashMap::from([(producer.module(), canonical.clone())]);
+        let sources = HashMap::from([(
+            source.id(),
+            (canonical.clone(), DELEGATION_PROVIDER.len() as u32),
+        )]);
+        let receipt = audit::checked(
+            &producer,
+            &canonical,
+            &identities,
+            &source,
+            Sha256::digest(DELEGATION_PROVIDER.as_bytes()).into(),
+            &sources,
+        )
+        .unwrap();
+        assert!(receipt.public_semantics.is_some());
+
+        for body in ["other(input)", "gate(0)"] {
+            assert!(matches!(
+                check(&DELEGATION_PROVIDER.replace("gate(input)", body)),
+                Err(TypeError::Source(error)) if error.reason == TypeReason::ContractFragment
+            ));
+        }
+    }
+
+    #[test]
+    fn delegated_law_retains_only_the_used_prerequisite_assumption() {
+        use super::ProofOperation;
+
+        let fixture = Fixture::new();
+        let provider = DELEGATION_PROVIDER.replace(
+            "    law Identity<A>(gate)\n",
+            "    law Identity<A>(gate)\n    law Identity<A>(other)\n",
+        );
+        const GATE: &str = r#"pub impl Gate<Int> {
+    gate input = 0
+    other input = 1
+    unsafe assume Identity<Int>(gate)
+    unsafe assume Identity<Int>(other)
+}
+"#;
+        fs::write(fixture.0.join("provider.ash"), provider + GATE).unwrap();
+        fs::write(
+            fixture.0.join("worker.ash"),
+            "no prelude\nimport provider as P\npub checked : Int -> Int where P.Probe<Int> ensures result = arg\nchecked input = P.probe(input)\n",
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("entry.ash"),
+            "no prelude\nimport provider as P\nimport provider (impl Probe, impl Gate)\nimport worker as W\n\
+             pub law ReturnsZero(op : Int -> Int) = forall (value : Int). op(value) = 0\n\
+             pub prove body = ReturnsZero(P.probe)\npub prove same = ReturnsZero(P.probe) using body\n\
+             pub direct : Unit -> Int ensures result = 0\ndirect () = P.probe(42)\n\
+             pub main : Unit -> Int ensures result = 42\nmain () = W.checked(42)\n",
+        )
+        .unwrap();
+
+        let modules = fixture.check_graph("entry.ash");
+        let [provider, worker, entry] = modules.as_slice() else {
+            panic!("expected provider, worker, entry");
+        };
+        let recipe = &provider
+            .exports()
+            .interface_law_witnesses
+            .iter()
+            .find_map(|witness| witness.prerequisite.as_deref())
+            .unwrap()
+            .total_method;
+        let outer = provider
+            .implementation_facts()
+            .iter()
+            .flat_map(|implementation| implementation.methods.iter())
+            .find(|method| method.id == recipe.method)
+            .unwrap();
+        assert_eq!(recipe.binder, outer.binder);
+        let gate = provider.exports().interface("Gate").unwrap().id;
+        let gate_trust = |ordinal| {
+            &provider
+                .exports()
+                .interface_law_witnesses
+                .iter()
+                .find(|witness| {
+                    witness.application.interface() == gate
+                        && witness.requirement_ordinal == ordinal
+                })
+                .unwrap()
+                .trust
+        };
+        let selected = gate_trust(0);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(gate_trust(1).len(), 1);
+        assert_ne!(selected, gate_trust(1));
+
+        let children = &provider
+            .implementation_facts()
+            .iter()
+            .find(|implementation| implementation.interface() == gate)
+            .unwrap()
+            .methods;
+        let [gate_method, other_method] = children.as_ref() else {
+            panic!("expected both checked Gate methods");
+        };
+        let proofs = &entry.exports().named_laws.as_ref().unwrap().proofs;
+        let body = &proofs["body"];
+        let same = &proofs["same"];
+        let exact = ProofOperation {
+            body: outer.binder,
+            child: Some(gate_method.binder),
+        };
+        assert_eq!(body.operations, [exact]);
+        assert_eq!(same.operations, [exact]);
+        assert_eq!(same.premise, Some(body.binder));
+        assert!(body.trust.is_empty() && same.trust.is_empty());
+        assert!(body.matches_instance(body.law, &body.sorts, &[exact], &body.arguments));
+        let other = ProofOperation {
+            child: Some(other_method.binder),
+            ..exact
+        };
+        assert!(!body.matches_instance(body.law, &body.sorts, &[other], &body.arguments));
+        let without_child = ProofOperation {
+            child: None,
+            ..exact
+        };
+        assert!(!body.matches_instance(body.law, &body.sorts, &[without_child], &body.arguments));
+
+        let worker_binder = worker.exports().term("checked").unwrap().binder;
+        let worker_contract = &worker.exports().contracts[&worker_binder];
+        assert!(worker_contract.assumptions.is_empty());
+        assert_eq!(worker_contract.law_conditions.len(), 1);
+
+        let contract = |name| {
+            let binder = entry.exports().term(name).unwrap().binder;
+            &entry.exports().contracts[&binder]
+        };
+        assert_eq!(&contract("main").assumptions, selected);
+        assert!(contract("main").law_conditions.is_empty());
+        assert!(contract("direct").assumptions.is_empty());
+        assert!(contract("direct").law_conditions.is_empty());
+    }
+
     #[test]
     fn implementation_law_assumption_trust_stays_on_its_witness() {
         use crate::contract::{
@@ -4155,23 +5025,7 @@ pub impl Probe<Int> {
         )
         .unwrap();
 
-        let mut graph = discover_headers(&entry, &ModuleRoots::empty()).unwrap();
-        let mut modules = Vec::<CheckedModule>::new();
-        while let Some(loaded) = graph.next_module().unwrap() {
-            let dependencies = loaded
-                .dependencies()
-                .iter()
-                .map(|edge| {
-                    let module = modules
-                        .iter()
-                        .find(|module| module.module() == edge.target())
-                        .unwrap();
-                    DependencyExports::new(edge, module.exports()).unwrap()
-                })
-                .collect::<Vec<_>>();
-            let resolved = resolve_module(loaded, &dependencies).unwrap();
-            modules.push(check_module(resolved).unwrap());
-        }
+        let modules = fixture.check_graph("entry.ash");
         let [provider, worker, entry] = modules.as_slice() else {
             panic!("expected provider, worker, entry");
         };
