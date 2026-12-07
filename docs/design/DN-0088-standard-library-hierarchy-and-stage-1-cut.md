@@ -66,7 +66,7 @@ constructor application.
 | **Tier 1 (Core & Containers)** | `core.{eq,ord,option,result}`, `algebra.{semigroup,monoid}`, `control.{functor,applicative,foldable}`, `data.{list,queue,int_map,map,set}` | Implemented under `libraries/std/` and verified under `--deny-assumed` (`tests/std_tier1.rs`). |
 | **Tier 2 (Bytes, Text & Parsing)** | `bytes.{slice,builder}`, `text.{ascii,format,string,builder,span}`, `parse.cursor`, `sys.path` | Implemented under `libraries/std/` and verified under `--deny-assumed` (`tests/std_tier2.rs`). Uses `(Bytes, offset, len)` views and chunked builders; future `@builtin.bytes` slice/concat intrinsics can speed up materialization without changing `@std` APIs. |
 | **Tier 3 (Compiler Formats)** | `codec.json`, `codec.binary`, `crypto.sha256` | Implemented under `libraries/std/` and verified under `--deny-assumed` (`tests/std_tier3.rs`). Pure Ash over `bytes`, `text`, and `@builtin.machine` (`U32`). |
-| **Tier 4 (OS Effects & Host)** | `sys.{fs,io,env,process}` | Phase 4A (`CP-0046` foreign `Bytes` results) and Phase 4B (pure effect interfaces + in-memory handlers under `libraries/std/sys/`, verified in `tests/std_tier4.rs`) are implemented; Phase 4C (Linux x86-64 POSIX native adapter) is next. |
+| **Tier 4 (OS Effects & Host)** | `sys.{fs,io,env,process}` | Implemented across all three phases: `CP-0046` foreign `Bytes` results (`tests/foreign_bytes_results.rs`), pure effect interfaces + in-memory handlers under `libraries/std/sys/` (`tests/std_tier4.rs`), and the Linux x86-64 POSIX adapter in `libraries/cabi/linux-x64/posix_sys.{c,ash}` (`tests/std_tier4_posix.rs`, verified on both evaluator and standalone LLVM backends). |
 
 ## Tier-4 boundary analysis
 

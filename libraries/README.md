@@ -112,6 +112,16 @@ The [Tier-4 fixture](../tests/fixtures/std-tier4/entry.ash) (guarded by
 `tests/std_tier4.rs`) exercises all four effect interfaces and their in-memory
 handlers under `--deny-assumed`.
 
+The Linux x86-64 POSIX adapter in
+[`libraries/cabi/linux-x64/posix_sys.c`](cabi/linux-x64/posix_sys.c) and
+[`libraries/cabi/linux-x64/posix_sys.ash`](cabi/linux-x64/posix_sys.ash) binds
+all four `@std.sys.*` effect interfaces to POSIX syscalls using CP-0046
+`Bytes` results (`run_fs`, `run_io`, `run_env`, `run_process`). The
+[Tier-4 POSIX fixture](../tests/fixtures/std-tier4-posix/entry.ash) (guarded by
+`tests/std_tier4_posix.rs`) verifies real file I/O, SHA-256 hashing, JSON
+output, environment variables, stdio, and subprocess execution on both the
+evaluator and standalone LLVM backends.
+
 ### Continuation and effect modules
 
 [`@std.choice`](std/choice.ash) defines `Choice`, `IChoice`, and its alternatives
