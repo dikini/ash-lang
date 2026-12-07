@@ -95,6 +95,23 @@ The [Tier-3 fixture](../tests/fixtures/std-tier3/entry.ash) (guarded by
 `tests/std_tier3.rs`) verifies binary framing, JSON round-trip, and NIST
 SHA-256 vectors (`""` and `"abc"`) under `--deny-assumed`.
 
+### Tier-4 OS effect interfaces and in-memory handlers
+
+- `@std.sys.fs` — `FsError`, `IFs`/`Fs` effect (`read_file`, `write_file`,
+  `exists`), `FsHandler`/`FsStep`/`run_step`, and deterministic in-memory
+  `MemFs`/`run_memory`.
+- `@std.sys.io` — `IoError`, `IIo`/`Io` effect (`read_stdin`, `write_stdout`,
+  `write_stderr`), `IoHandler`/`IoStep`/`run_step`, and `MemIo`/`run_memory`.
+- `@std.sys.env` — `IEnv`/`Env` effect (`args`, `get_var`, `cwd`),
+  `EnvHandler`/`EnvStep`/`run_step`, and `MemEnv`/`run_memory`.
+- `@std.sys.process` — `ProcessSpec`, `ProcessOutput`, `ProcessError`,
+  `IProcess`/`Process` effect (`run_command`), `ProcessHandler`/`ProcessStep`/
+  `run_step`, and `run_memory`.
+
+The [Tier-4 fixture](../tests/fixtures/std-tier4/entry.ash) (guarded by
+`tests/std_tier4.rs`) exercises all four effect interfaces and their in-memory
+handlers under `--deny-assumed`.
+
 ### Continuation and effect modules
 
 [`@std.choice`](std/choice.ash) defines `Choice`, `IChoice`, and its alternatives
