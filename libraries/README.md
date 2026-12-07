@@ -82,6 +82,19 @@ The [Tier-1 fixture](../tests/fixtures/std-tier1/entry.ash) (guarded by
 The [Tier-2 fixture](../tests/fixtures/std-tier2/entry.ash) (guarded by
 `tests/std_tier2.rs`) exercises all 9 modules under `--deny-assumed`.
 
+### Tier-3 codec and crypto modules
+
+- `@std.codec.binary` — little-endian scalar encoding/decoding (`u8`, `u16`,
+  `u32`, `u64`) and length-prefixed `Bytes`/`String` framing.
+- `@std.codec.json` — `JsonValue` AST, recursive-descent `parse`, compact
+  `stringify` with escaping, and `object_get`.
+- `@std.crypto.sha256` — pure Ash FIPS 180-4 SHA-256 (`sha256_bytes`,
+  `sha256_hex`, `sha256_string_hex`).
+
+The [Tier-3 fixture](../tests/fixtures/std-tier3/entry.ash) (guarded by
+`tests/std_tier3.rs`) verifies binary framing, JSON round-trip, and NIST
+SHA-256 vectors (`""` and `"abc"`) under `--deny-assumed`.
+
 ### Continuation and effect modules
 
 [`@std.choice`](std/choice.ash) defines `Choice`, `IChoice`, and its alternatives

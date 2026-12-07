@@ -65,7 +65,7 @@ constructor application.
 | --- | --- | --- |
 | **Tier 1 (Core & Containers)** | `core.{eq,ord,option,result}`, `algebra.{semigroup,monoid}`, `control.{functor,applicative,foldable}`, `data.{list,queue,int_map,map,set}` | Implemented under `libraries/std/` and verified under `--deny-assumed` (`tests/std_tier1.rs`). |
 | **Tier 2 (Bytes, Text & Parsing)** | `bytes.{slice,builder}`, `text.{ascii,format,string,builder,span}`, `parse.cursor`, `sys.path` | Implemented under `libraries/std/` and verified under `--deny-assumed` (`tests/std_tier2.rs`). Uses `(Bytes, offset, len)` views and chunked builders; future `@builtin.bytes` slice/concat intrinsics can speed up materialization without changing `@std` APIs. |
-| **Tier 3 (Compiler Formats)** | `codec.json`, `codec.binary`, `crypto.sha256` | Yes — pure Ash over `bytes`, `text`, and `@builtin.machine` (`U32`/`U64`). |
+| **Tier 3 (Compiler Formats)** | `codec.json`, `codec.binary`, `crypto.sha256` | Implemented under `libraries/std/` and verified under `--deny-assumed` (`tests/std_tier3.rs`). Pure Ash over `bytes`, `text`, and `@builtin.machine` (`U32`). |
 | **Tier 4 (OS Effects & Host)** | `sys.{fs,io,env,process}` | Effect interfaces are pure Ash today (allowing full in-memory Stage-1 testing with mock handlers). Production OS handlers are blocked on foreign `Bytes` readback (below). |
 
 ## Tier-4 boundary analysis
