@@ -48,6 +48,25 @@ slots. Output-pointer storage and foreign text readback remain open.
 ## Standard continuation libraries
 
 Set `--root std=libraries/std` to use the ordinary Ash implementations.
+
+### Tier-1 core, algebra, control, and data modules
+
+- `@std.core.{eq, ord, option, result}` — `Eq`, `Ordering`, `Ord` (with exact
+  `compare_int`, `negate_int`, `sub_int`), `Option<A>`, and error-first
+  `Result<E, A>`.
+- `@std.algebra.{semigroup, monoid}` — `Semigroup`, `Monoid`, `Associative`,
+  `LeftIdentity`, `RightIdentity`, and `Sum`/`Product`/`First`/`Last` wrappers.
+- `@std.control.{functor, applicative, foldable}` — `Functor`, `Applicative`,
+  `Foldable`, and `fold_map`.
+- `@std.data.{list, queue, int_map, map, set}` — `List<A>` (with
+  `traverse_list`), amortized $O(1)$ `Queue<A>`, AVL-balanced `IntMap<V>` and
+  `Map<K, V>`, and `Set<K>`.
+
+The [Tier-1 fixture](../tests/fixtures/std-tier1/entry.ash) (guarded by
+`tests/std_tier1.rs`) exercises all 14 modules under `--deny-assumed`.
+
+### Continuation and effect modules
+
 [`@std.choice`](std/choice.ash) defines `Choice`, `IChoice`, and its alternatives
 collection. [`@std.search`](std/search.ash) supplies `depth_first`,
 `breadth_first`, and `a_star`. The [route fixture](../tests/fixtures/std-search/entry.ash)
