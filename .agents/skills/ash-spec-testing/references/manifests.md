@@ -53,9 +53,12 @@ well-typed callable with matching input and result types.
 ## Law Property Manifest
 
 Write `instance` in the entry module's namespace. `subject` is optional (if
-supplied, it must name an operation already selected by `instance`). Leading
-`forall` binders are supplied in declaration order as one value, a `tuple` for
-multiple binders, or `unit` for a closed proposition.
+supplied, it must name an operation already selected by `instance`). Selected
+imported interface methods admit monomorphic instances with scalar (`Unit`,
+`Bool`, `Int`) or bare visible nonrecursive data interface arguments (for
+example, `Parity`). Leading `forall` binders are supplied in declaration order
+as one value, a `tuple` for multiple binders, or `unit` for a closed
+proposition.
 
 ```json
 {

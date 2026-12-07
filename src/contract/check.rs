@@ -1193,15 +1193,30 @@ impl Checker<'_> {
             }
             self.meter
                 .charge(checked.application.arguments().len(), at)?;
-            let arguments = checked
-                .application
-                .arguments()
-                .iter()
-                .map(|argument| match argument {
-                    KindedArgument::TypeArg(ty) => Self::ground_scalar(ty).ok_or_else(unavailable),
-                    _ => Err(unavailable()),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            let mut arguments = Vec::with_capacity(checked.application.arguments().len());
+            for argument in checked.application.arguments() {
+                let KindedArgument::TypeArg(ty) = argument else {
+                    return Err(unavailable());
+                };
+                let sort = if let Some(scalar) = Self::ground_scalar(ty) {
+                    scalar
+                } else if matches!(ty, Type::Nominal(id) if !id.is_lexical()) {
+                    let sort = self
+                        .sort(ty, at, &mut Vec::new())
+                        .map_err(|_| unavailable())?;
+                    if !matches!(
+                        &sort,
+                        Sort::Data(data, _)
+                            if matches!(data.application.as_ref(), Type::Nominal(id) if !id.is_lexical())
+                    ) {
+                        return Err(unavailable());
+                    }
+                    sort
+                } else {
+                    return Err(unavailable());
+                };
+                arguments.push(sort);
+            }
             Some(super::test_oracle::SelectedLawMethod {
                 operation: chosen.body,
                 identity: method,

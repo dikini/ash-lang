@@ -690,9 +690,7 @@ impl PreparedTest {
                 None,
                 Some(request.clone()),
             )
-            .map_err(|failure| {
-                io::Error::other(format!("{failure} ({})", failure.reason_code()))
-            })?;
+            .map_err(|failure| io::Error::other(format_property_failure(&failure)))?;
         let observation = request.take_observation()?;
         Ok((program, observation))
     }
@@ -1331,6 +1329,21 @@ fn trial(
         core: target
             .filter(|_| selected)
             .map(|target| target.core.clone()),
+    }
+}
+
+pub(super) fn format_property_failure(failure: &FileFailure) -> String {
+    let reason = failure.reason_code();
+    match failure {
+        FileFailure::Pipeline(pipeline) => match pipeline.failure() {
+            super::PipelineFailure::Typing(crate::elaborate::TypeError::Source(diagnostic))
+                if !diagnostic.primary.message().is_empty() =>
+            {
+                format!("{failure} ({reason}): {}", diagnostic.primary.message())
+            }
+            _ => format!("{failure} ({reason})"),
+        },
+        _ => format!("{failure} ({reason})"),
     }
 }
 

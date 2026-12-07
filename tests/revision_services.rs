@@ -1998,3 +1998,142 @@ main () = id(combine((20, 22)))
     assert_eq!(checked.status, Status::Checked, "{checked:#?}");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn law_property_admits_bare_nonrecursive_nominal_interface_arguments() {
+    use ash::driver::services::SpecTestRequest;
+    use serde_json::json;
+
+    let dir = workspace();
+    let provider = dir.join("parity.ash");
+    fs::write(
+        &provider,
+        "\
+pub type Parity =
+    Even
+    | Odd
+
+pub law Associative<A>(op : (A, A) -> A) = forall (x : A, y : A, z : A). op(op(x, y), z) = op(x, op(y, z))
+
+pub interface Semigroup<A> {
+    combine : (A, A) -> A
+    law Associative<A>(combine)
+}
+
+pub impl Semigroup<Parity> {
+    combine pair = match pair {
+        (Even, p) => p
+        (Odd, Even) => Odd
+        (Odd, Odd) => Even
+    }
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.ash"),
+        "\
+import parity as P
+import parity (Parity, Even, Odd, impl Semigroup)
+
+main : Unit -> Parity
+main () = P.combine((Odd, Even))
+",
+    )
+    .unwrap();
+    let mut service =
+        CompilerServices::new(dir.clone(), Vec::new(), Some(dir.join("results"))).unwrap();
+    let cancel = AtomicBool::new(false);
+    let opened = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+    assert_eq!(opened.status, Status::Checked, "{opened:#?}");
+    let mod_path = provider.canonicalize().unwrap().to_str().unwrap().to_owned();
+    let even = json!({"kind": "constructor", "module": mod_path, "nominal": "Parity", "name": "Even"});
+    let odd = json!({"kind": "constructor", "module": mod_path, "nominal": "Parity", "name": "Odd"});
+    let request: SpecTestRequest = serde_json::from_value(json!({
+        "revision": opened.revision.unwrap(),
+        "spec": {
+            "kind": "property",
+            "property": {"kind": "law", "instance": "P.Associative<Parity>(P.combine)"},
+            "boundary": [
+                {"kind": "tuple", "fields": [odd, odd, odd]},
+                {"kind": "tuple", "fields": [even, odd, even]}
+            ],
+            "generator": {
+                "kind": "samples",
+                "values": [{"kind": "tuple", "fields": [odd, even, odd]}]
+            },
+            "shrinker": "structural",
+            "cases": 1,
+            "seed": "deadbeef12345678"
+        }
+    }))
+    .unwrap();
+    let observed = service.run_spec_test(request, &cancel);
+    assert_eq!(observed.status, Status::Checked, "{observed:#?}");
+    let test = observed.test.unwrap();
+    assert_eq!(test["status"], "passed");
+    assert_eq!(test["admitted"], 3);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn property_failure_includes_underlying_contract_fragment_detail() {
+    use ash::driver::services::SpecTestRequest;
+    use serde_json::json;
+
+    let dir = workspace();
+    fs::write(
+        dir.join("provider.ash"),
+        "\
+pub type Box<A> = Box(A)
+
+pub interface Semigroup<A> {
+    combine : (A, A) -> A
+}
+
+pub impl Semigroup<Box<Int>> {
+    combine (Box(a), Box(_)) = Box(a)
+}
+
+pub law Associative<A>(op : (A, A) -> A) = forall (x : A, y : A, z : A). op(op(x, y), z) = op(x, op(y, z))
+",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.ash"),
+        "\
+import provider as P
+import provider (Box, impl Semigroup)
+
+main : Unit -> Box<Int>
+main () = P.combine((Box(1), Box(2)))
+",
+    )
+    .unwrap();
+    let mut service =
+        CompilerServices::new(dir.clone(), Vec::new(), Some(dir.join("results"))).unwrap();
+    let cancel = AtomicBool::new(false);
+    let opened = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+    assert_eq!(opened.status, Status::Checked, "{opened:#?}");
+    let request: SpecTestRequest = serde_json::from_value(json!({
+        "revision": opened.revision.unwrap(),
+        "spec": {
+            "kind": "property",
+            "property": {"kind": "law", "instance": "P.Associative<Box<Int>>(P.combine)"},
+            "generator": {"kind": "samples", "values": [{"kind": "unit"}]},
+            "shrinker": "none",
+            "cases": 1,
+            "seed": "deadbeef12345679"
+        }
+    }))
+    .unwrap();
+    let failed = service.run_spec_test(request, &cancel);
+    assert_eq!(failed.status, Status::Failed, "{failed:#?}");
+    assert_eq!(failed.diagnostics[0]["reason"], "service.property");
+    let detail = failed.diagnostics[0]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("contract.fragment): "),
+        "expected underlying contract.fragment detail in {detail:?}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

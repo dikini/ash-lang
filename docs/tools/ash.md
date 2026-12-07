@@ -243,10 +243,11 @@ select the callables to execute. The companion must be able to access
 those callables. An imported interface method uses the implementation
 selected by the original law instance. The companion replays the authored
 qualification and implementation selectors and checks each direct call.
-This route admits monomorphic method selections with scalar interface
-arguments. Method input and output can use Unit, Bool, Int, bare visible
-nonrecursive data, and tuples of these sorts. The supported whole-argument
-integer delegation also checks the exact selected prerequisite method.
+This route admits monomorphic method selections with scalar or bare visible
+nonrecursive data interface arguments. Method input and output can use Unit,
+Bool, Int, bare visible nonrecursive data, and tuples of these sorts. The
+supported whole-argument integer delegation also checks the exact selected
+prerequisite method.
 A law can omit `subject`.
 If supplied, it names an operation already selected by the instance. Case values supply leading
 `forall` binders in declaration order. Use the binder's value directly

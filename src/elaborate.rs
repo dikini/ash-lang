@@ -8435,13 +8435,26 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             self.type_work
                 .charge(proof.types.len())
                 .map_err(|()| type_resource())?;
+            let registry = &self.registry;
+            let admitted_leaf = |ty: &Type| match ty {
+                Type::Nominal(id) if !id.is_lexical() => {
+                    registry
+                        .nominal_parameters(*id)
+                        .is_some_and(<[_]>::is_empty)
+                        && registry.nominal(*id).is_some_and(|nominal| {
+                            nominal.declaration_kind == ResolvedNominalDeclarationKind::Data
+                                && nominal.usage == crate::types::ValueUsage::Unrestricted
+                        })
+                }
+                _ => scalar(ty),
+            };
             if law.types.len() != proof.types.len()
                 || law.parameters.len() != proof.arguments.len()
                 || law
                     .types
                     .iter()
                     .any(|formal| !matches!(formal.kind, Kind::Type))
-                || !proof.types.iter().all(|ty| scalar(&ty.ty))
+                || !proof.types.iter().all(|ty| admitted_leaf(&ty.ty))
             {
                 continue;
             }
@@ -8614,11 +8627,15 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         return Ok(None);
                     };
                     let argument = IterativeTypeOwner::new(self.zonk(argument)?);
-                    if !matches!(&*argument, Type::Unit | Type::Bool | Type::Int) {
+                    if !matches!(
+                        &*argument,
+                        Type::Unit | Type::Bool | Type::Int
+                    ) && !matches!(&*argument, Type::Nominal(id) if !id.is_lexical())
+                    {
                         return Err(inference_failure(
                             TypeReason::ContractFragment,
                             span,
-                            "a direct law method argument requires a closed scalar application",
+                            "a direct law method argument requires a closed scalar or bare nominal application",
                         ));
                     }
                 }

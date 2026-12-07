@@ -26,6 +26,17 @@ pub(in crate::contract) struct SelectedLawMethod {
 }
 
 #[derive(Debug)]
+enum LawMethodArgument {
+    Unit,
+    Bool,
+    Int,
+    Nominal {
+        module: CanonicalModuleId,
+        declaration: u32,
+    },
+}
+
+#[derive(Debug)]
 pub(crate) struct LawMethodRoute {
     pub(super) operation: BinderId,
     pub(crate) name: String,
@@ -34,7 +45,7 @@ pub(crate) struct LawMethodRoute {
     prerequisite: Option<PrerequisiteMethodRoute>,
     provider: CanonicalModuleId,
     identity: ImplMethodId,
-    arguments: Vec<Sort>,
+    arguments: Vec<LawMethodArgument>,
     signature: Vec<u8>,
 }
 
@@ -97,6 +108,36 @@ impl LawMethodRoute {
         let provider = identities
             .get(&method.identity.implementation().module())
             .ok_or_else(missing)?;
+        let mut arguments = Vec::with_capacity(method.arguments.len());
+        for sort in &method.arguments {
+            if !executable_sort(sort, work).map_err(|()| exhaustion())? {
+                return Err(unsupported(
+                    "executable law method interface arguments require finite bare data or scalars",
+                ));
+            }
+            let argument = match sort {
+                Sort::Unit => LawMethodArgument::Unit,
+                Sort::Bool => LawMethodArgument::Bool,
+                Sort::Int => LawMethodArgument::Int,
+                Sort::Data(data, _) => match data.application.as_ref() {
+                    Type::Nominal(id) if !id.is_lexical() => LawMethodArgument::Nominal {
+                        module: identities.get(&id.module()).ok_or_else(missing)?.clone(),
+                        declaration: id.declaration(),
+                    },
+                    _ => {
+                        return Err(unsupported(
+                            "executable law method interface arguments require finite bare data or scalars",
+                        ));
+                    }
+                },
+                _ => {
+                    return Err(unsupported(
+                        "executable law method interface arguments require finite bare data or scalars",
+                    ));
+                }
+            };
+            arguments.push(argument);
+        }
         Ok(Self {
             operation: method.operation,
             name: method.name,
@@ -105,7 +146,7 @@ impl LawMethodRoute {
             prerequisite,
             provider: provider.clone(),
             identity: method.identity,
-            arguments: method.arguments,
+            arguments,
             signature,
         })
     }
@@ -352,13 +393,22 @@ impl GeneratedMethodCall {
                 .arguments()
                 .iter()
                 .zip(&expected.arguments)
-                .all(|(actual, sort)| {
-                    matches!(
-                        (actual, sort),
-                        (KindedArgument::TypeArg(Type::Unit), Sort::Unit)
-                            | (KindedArgument::TypeArg(Type::Bool), Sort::Bool)
-                            | (KindedArgument::TypeArg(Type::Int), Sort::Int)
-                    )
+                .all(|(actual, expected_arg)| match (actual, expected_arg) {
+                    (KindedArgument::TypeArg(Type::Unit), LawMethodArgument::Unit)
+                    | (KindedArgument::TypeArg(Type::Bool), LawMethodArgument::Bool)
+                    | (KindedArgument::TypeArg(Type::Int), LawMethodArgument::Int) => true,
+                    (
+                        KindedArgument::TypeArg(Type::Nominal(id)),
+                        LawMethodArgument::Nominal {
+                            module,
+                            declaration,
+                        },
+                    ) => {
+                        !id.is_lexical()
+                            && id.declaration() == *declaration
+                            && identities.get(&id.module()) == Some(module)
+                    }
+                    _ => false,
                 })
         {
             return Ok(false);
