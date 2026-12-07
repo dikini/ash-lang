@@ -65,6 +65,23 @@ Set `--root std=libraries/std` to use the ordinary Ash implementations.
 The [Tier-1 fixture](../tests/fixtures/std-tier1/entry.ash) (guarded by
 `tests/std_tier1.rs`) exercises all 14 modules under `--deny-assumed`.
 
+### Tier-2 bytes, text, parsing, and path modules
+
+- `@std.bytes.{slice, builder}` — zero-copy `ByteSlice` views (`Eq`/`Ord`,
+  `subslice`, `starts_with`, `ends_with`, `index_of_byte`) and chunked
+  `BytesBuilder`.
+- `@std.text.{ascii, format, string, builder, span}` — ASCII lexing
+  classifiers, exact arbitrary-precision `Int` decimal/hex formatting and
+  parsing, `String` operations (`concat`, `join`, `trim_ascii`, `split_byte`,
+  `lines`), `StringBuilder`, and `ByteRange`/`SourceIndex`/`line_col`.
+- `@std.parse.cursor` — zero-copy byte `Cursor` (`peek`, `bump`, `eat_byte`,
+  `eat_bytes`, `skip_while`, `take_while`, `slice_from`).
+- `@std.sys.path` — pure lexical `Path` (`is_absolute`, `join`, `parent`,
+  `file_name`, `extension`, `normalize`).
+
+The [Tier-2 fixture](../tests/fixtures/std-tier2/entry.ash) (guarded by
+`tests/std_tier2.rs`) exercises all 9 modules under `--deny-assumed`.
+
 ### Continuation and effect modules
 
 [`@std.choice`](std/choice.ash) defines `Choice`, `IChoice`, and its alternatives
