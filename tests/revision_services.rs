@@ -1755,3 +1755,246 @@ pub law Reflexive() = forall (input : (Flag, Int)). private_step(input) = privat
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn inspect_hole_renders_nominal_type_names() {
+    let dir = workspace();
+    let entry = dir.join("main.ash");
+    let source = "\
+type Option<A> =
+    None
+    | Some(A)
+
+type OptInt =
+    OptNone
+    | OptSome(Int)
+
+wrap : Option<Int> -> OptInt
+wrap input = ?body
+
+main : Unit -> OptInt
+main () = wrap(Some(42))
+";
+    fs::write(&entry, source).unwrap();
+    let mut service = CompilerServices::new(dir.clone(), Vec::new(), None).unwrap();
+    let cancel = AtomicBool::new(false);
+    let opened = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+    assert_eq!(opened.status, Status::Incomplete, "{opened:#?}");
+    let hole = HoleSelector::new(entry, "body".into(), source.find("?body").unwrap() as u32);
+    let inspected = service.inspect_hole(
+        ash::driver::services::InspectRequest {
+            revision: opened.revision.unwrap(),
+            hole,
+            expanded: false,
+            binding_start: 0,
+        },
+        &cancel,
+    );
+    assert_eq!(inspected.status, Status::Checked, "{inspected:#?}");
+    let request = inspected.holes[0].request.as_ref().unwrap();
+    assert_eq!(request.expected_type, "OptInt");
+    assert!(!request.expected_type.contains("<type:"));
+    let input = request
+        .bindings
+        .iter()
+        .find(|binding| binding.name == "input")
+        .unwrap();
+    assert_eq!(input.value_type, "Option<Int>");
+    assert!(!input.value_type.contains("<type:"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn contract_fragment_exposes_contract_cause_fact() {
+    let dir = workspace();
+    let entry = dir.join("main.ash");
+    let source = "\
+import @builtin.integer as I
+
+mul_check : (Int, Int) -> Int ensures match arg {
+    (a, b) => result = I.mul((a, b))
+}
+mul_check (a, b) = I.mul((a, b))
+
+main : Unit -> Int
+main () = mul_check((2, 3))
+";
+    fs::write(&entry, source).unwrap();
+    let mut service = CompilerServices::new(dir.clone(), Vec::new(), None).unwrap();
+    let cancel = AtomicBool::new(false);
+    let opened = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+    assert_eq!(opened.status, Status::Rejected, "{opened:#?}");
+    let diagnostic = &opened.diagnostics[0];
+    assert_eq!(diagnostic["reason"], "contract.fragment");
+    let facts = diagnostic["facts"].as_array().unwrap();
+    assert!(
+        facts.iter().any(|fact| {
+            fact["name"] == "contract_cause"
+                && fact["value"].as_str().is_some_and(|v| !v.is_empty())
+        }),
+        "expected non-empty contract_cause fact in {diagnostic:#?}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn check_candidates_tolerates_unresolved_sibling_and_rejects_law_open() {
+    let dir = workspace();
+    let entry = dir.join("main.ash");
+    let source = "\
+import @builtin.integer as I
+
+law Associative<A>(op : (A, A) -> A) = forall (x : A, y : A, z : A). op(op(x, y), z) = op(x, op(y, z))
+
+combine_int : (Int, Int) -> Int
+combine_int (left, right) = ?first
+
+other : Unit -> Int
+other () = ?second
+
+prove assoc = Associative<Int>(combine_int)
+
+main : Unit -> Int
+main () = combine_int((other(()), 1))
+";
+    fs::write(&entry, source).unwrap();
+    let mut service = CompilerServices::new(dir.clone(), Vec::new(), None).unwrap();
+    let cancel = AtomicBool::new(false);
+    let opened = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+    assert_eq!(opened.status, Status::Incomplete, "{opened:#?}");
+    let first = HoleSelector::new(
+        entry.clone(),
+        "first".into(),
+        source.find("?first").unwrap() as u32,
+    );
+    let second = HoleSelector::new(entry, "second".into(), source.find("?second").unwrap() as u32);
+
+    // On hole #1 with hole #2 still unresolved, a type-wrong candidate rejects while a valid one
+    // checks locally and yields a selection replay to advance to hole #2.
+    let batch1 = service.check_candidates(
+        CandidateRequest::new(
+            opened.revision.unwrap(),
+            first,
+            vec!["true".into(), "I.add((left, right))".into()],
+        ),
+        &cancel,
+    );
+    assert_eq!(batch1.trials[0].status, Status::Rejected, "{batch1:#?}");
+    assert_eq!(batch1.trials[1].status, Status::Checked, "{batch1:#?}");
+    let replay1 = batch1.selection.expect("selection for hole #1");
+
+    let mut step2 = SkeletonRequest::new("main.ash".into());
+    step2.replay = Some(replay1);
+    let opened2 = service.check_skeleton(step2, &cancel);
+    assert_eq!(opened2.status, Status::Incomplete, "{opened2:#?}");
+    let batch2 = service.check_candidates(
+        CandidateRequest::new(opened2.revision.unwrap(), second, vec!["41".into()]),
+        &cancel,
+    );
+    assert_eq!(batch2.status, Status::Checked, "{batch2:#?}");
+    assert!(batch2.selection.is_some());
+
+    // Now test a single-hole module where an earlier candidate triggers contract.law-open:
+    // it must be classified as Rejected so the later valid candidate still yields a selection.
+    let single_source = source.replace("?second", "41");
+    let single_entry = dir.join("single.ash");
+    fs::write(&single_entry, &single_source).unwrap();
+    let opened_single = service.check_skeleton(SkeletonRequest::new("single.ash".into()), &cancel);
+    assert_eq!(opened_single.status, Status::Incomplete, "{opened_single:#?}");
+    let single_hole = HoleSelector::new(
+        single_entry,
+        "first".into(),
+        single_source.find("?first").unwrap() as u32,
+    );
+    let law_batch = service.check_candidates(
+        CandidateRequest::new(
+            opened_single.revision.unwrap(),
+            single_hole,
+            vec![
+                "I.add((left, I.mul((2, right))))".into(),
+                "I.add((left, right))".into(),
+            ],
+        ),
+        &cancel,
+    );
+    assert_eq!(law_batch.trials[0].status, Status::Rejected, "{law_batch:#?}");
+    assert_eq!(law_batch.trials[0].diagnostics[0]["reason"], "contract.law-open");
+    assert_eq!(law_batch.trials[1].status, Status::Checked, "{law_batch:#?}");
+    assert!(law_batch.selection.is_some());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn holes_are_admitted_in_impl_methods_and_polymorphic_equations() {
+    let dir = workspace();
+    let entry = dir.join("main.ash");
+    let source = "\
+import @builtin.integer as I
+
+interface Semigroup<A> {
+    combine : (A, A) -> A
+}
+
+impl Semigroup<Int> {
+    combine (left, right) = ?impl_body
+}
+
+id<A> : A -> A
+id value = ?poly_body
+
+main : Unit -> Int
+main () = id(combine((20, 22)))
+";
+    fs::write(&entry, source).unwrap();
+    let mut service = CompilerServices::new(dir.clone(), Vec::new(), None).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    // Fill the impl method hole first.
+    let opened = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+    assert_eq!(opened.status, Status::Incomplete, "{opened:#?}");
+    let impl_hole = HoleSelector::new(
+        entry.clone(),
+        "impl_body".into(),
+        source.find("?impl_body").unwrap() as u32,
+    );
+    let impl_batch = service.check_candidates(
+        CandidateRequest::new(
+            opened.revision.unwrap(),
+            impl_hole,
+            vec!["true".into(), "I.add((left, right))".into()],
+        ),
+        &cancel,
+    );
+    assert_eq!(impl_batch.trials[0].status, Status::Rejected, "{impl_batch:#?}");
+    assert_eq!(impl_batch.trials[1].status, Status::Checked, "{impl_batch:#?}");
+    let impl_replay = impl_batch.selection.expect("selection for impl_body");
+
+    // Advance via replay to the polymorphic equation hole.
+    let mut next_req = SkeletonRequest::new("main.ash".into());
+    next_req.replay = Some(impl_replay);
+    let opened2 = service.check_skeleton(next_req, &cancel);
+    assert_eq!(opened2.status, Status::Incomplete, "{opened2:#?}");
+    let poly_hole = HoleSelector::new(
+        entry,
+        "poly_body".into(),
+        source.find("?poly_body").unwrap() as u32,
+    );
+    let poly_batch = service.check_candidates(
+        CandidateRequest::new(
+            opened2.revision.clone().unwrap(),
+            poly_hole,
+            vec!["0".into(), "value".into()],
+        ),
+        &cancel,
+    );
+    assert_eq!(poly_batch.trials.len(), 2, "opened2={opened2:#?}\npoly_batch={poly_batch:#?}");
+    assert_eq!(poly_batch.trials[0].status, Status::Rejected, "{poly_batch:#?}");
+    assert_eq!(poly_batch.trials[1].status, Status::Checked, "{poly_batch:#?}");
+    let final_replay = poly_batch.selection.expect("selection for poly_body");
+
+    let mut final_req = SkeletonRequest::new("main.ash".into());
+    final_req.replay = Some(final_replay);
+    let checked = service.check_skeleton(final_req, &cancel);
+    assert_eq!(checked.status, Status::Checked, "{checked:#?}");
+    fs::remove_dir_all(dir).unwrap();
+}

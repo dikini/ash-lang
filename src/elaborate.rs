@@ -1103,7 +1103,13 @@ impl TypeDiagnostic {
         }
     }
 
-    pub(crate) fn source_additional_fact(&self) -> Option<(&'static str, &'static str)> {
+    pub(crate) fn source_additional_fact(&self) -> Option<(&'static str, &str)> {
+        if self.reason == TypeReason::ContractFragment {
+            let detail = self.primary.message();
+            if !detail.is_empty() {
+                return Some(("contract_cause", detail));
+            }
+        }
         match self.context {
             TypeDiagnosticContext::PatternMismatch {
                 requirement: Some(requirement),
@@ -17925,7 +17931,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     use crate::types::TypeStructureNode;
                     Ok(matches!(
                         node,
-                        TypeStructureNode::Type(Type::Variable(_) | Type::Forall(_, _))
+                        TypeStructureNode::Type(Type::Forall(_, _))
                             | TypeStructureNode::IndexAtom(crate::types::IndexAtom::Rigid(_))
                             | TypeStructureNode::Tail(_)
                             | TypeStructureNode::Scope(crate::types::ScopeAtom::Variable(_))
@@ -18135,19 +18141,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
     }
 
     fn display_hole_type(&mut self, ty: &Type) -> Result<String, TypeError> {
-        let indexed =
-            crate::types::visit_type_structure_with_budget(ty, &mut self.type_work, |node, _| {
-                Ok(matches!(
-                    node,
-                    crate::types::TypeStructureNode::Type(Type::Index(_))
-                ))
-            })
-            .map_err(|()| type_resource())?;
-        Ok(if indexed {
-            self.registry.display_type_with_inference(ty, false)
-        } else {
-            ty.to_string()
+        let _ = crate::types::visit_type_structure_with_budget(ty, &mut self.type_work, |_, _| {
+            Ok(false)
         })
+        .map_err(|()| type_resource())?;
+        Ok(self.registry.display_type_with_inference(ty, false))
     }
 
     // Nested expressions reenter checking through this worklist. Keep unrelated

@@ -719,7 +719,21 @@ fn run_oracle(
     let generated_source = generated.source().to_owned();
     let program = prepared
         .compile_property_companion(generated)
-        .map_err(|failure| io::Error::other(format!("{failure} ({})", failure.reason_code())))?;
+        .map_err(|failure| {
+            let reason = failure.reason_code();
+            let detail = match &failure {
+                crate::driver::FileFailure::Pipeline(pipeline) => match pipeline.failure() {
+                    crate::driver::PipelineFailure::Typing(crate::elaborate::TypeError::Source(
+                        diagnostic,
+                    )) if !diagnostic.primary.message().is_empty() => {
+                        format!("{failure} ({reason}): {}", diagnostic.primary.message())
+                    }
+                    _ => format!("{failure} ({reason})"),
+                },
+                _ => format!("{failure} ({reason})"),
+            };
+            io::Error::other(detail)
+        })?;
     let mut executable = Sha256::new();
     executable.update(b"Ash property executable graph v1\0");
     executable.update(prepared.revision().as_bytes());

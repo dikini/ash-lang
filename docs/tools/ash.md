@@ -72,7 +72,9 @@ newline-delimited JSON-RPC messages. See the [MCP stdio transport][mcp-stdio].
   checking coverage, and reached holes.
 - `inspect_hole` takes `revision` and a `hole` with the returned `file`,
   `label`, and byte `offset`. Set `expanded: true` to include all visible
-  bindings.
+  bindings. Expected and binding types render source nominal names. Checked
+  source holes are admitted in monomorphic and polymorphic global equations
+  and in `impl` method bodies with checked result types.
 - `check_candidates` takes `revision`, an exact `hole`, and ordered
   `candidates`. An optional `max_trials` sets the trial quota. The response
   includes reports in candidate order and a replay when a checked candidate
@@ -844,9 +846,10 @@ does not change success output or exit status.
 Contextual unknown-type and unknown-constructor diagnostics retain the actual
 name and lookup scope. When available, their labels also identify the syntax
 invocation and definition. For a presentable missing-profile or unsupported-member
-foreign-library failure, the JSON `contract_cause` fact records the existing
-cause; a duplicate profile follows the unsupported-member path. These facts
-describe the original failure and do not change admission.
+foreign-library failure, or a `contract.fragment` rejection, the JSON
+`contract_cause` fact records the existing cause; a duplicate profile follows
+the unsupported-member path. These facts describe the original failure and do
+not change admission.
 
 Diagnostic options must precede the entry path and may each occur only once.
 An explicit locale overrides the first nonempty `LC_ALL`, `LC_MESSAGES` or

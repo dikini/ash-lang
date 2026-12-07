@@ -10765,8 +10765,7 @@ impl Resolver<'_, '_> {
                                 }
                             }
                             self.resolving_handler += usize::from(fixed_effects.is_some());
-                            self.allow_synthesis_holes =
-                                type_parameters.0.is_empty() && fixed_effects.is_none();
+                            self.allow_synthesis_holes = fixed_effects.is_none();
                             let resolved_body = self
                                 .resolve_work(ResolveTask::source_result(&equation.body))
                                 .map(ResolvedExpressionOwner::new);
@@ -10877,7 +10876,7 @@ impl Resolver<'_, '_> {
                         let mut patterns = ResolvedPatternBuffer(patterns);
                         let scope_checkpoint = self.scopes.len();
                         self.push_binder_scope_many(&binders);
-                        self.allow_synthesis_holes = type_parameters.0.is_empty();
+                        self.allow_synthesis_holes = true;
                         let resolved_body = self.resolve_block(&operational.body).map(|body| {
                             ResolvedExpressionOwner::new(ResolvedExpr {
                                 diagnostic: None,
@@ -11352,9 +11351,11 @@ impl Resolver<'_, '_> {
                             self.resolve_pattern_vector(&equation.patterns)?;
                         let patterns = ResolvedPatternBuffer(patterns);
                         self.push_binder_scope_many(&binders);
+                        self.allow_synthesis_holes = true;
                         let body = self
-                            .resolve_expr(&equation.body)
+                            .resolve_work(ResolveTask::source_result(&equation.body))
                             .map(ResolvedExpressionOwner::new);
+                        self.allow_synthesis_holes = false;
                         self.scopes.truncate(scope_checkpoint);
                         let body = body?;
                         resolved_equations.0.push(ResolvedEquation {

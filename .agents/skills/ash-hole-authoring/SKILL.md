@@ -14,8 +14,9 @@ and [ash.md](../../../docs/tools/ash.md#revision-bound-compiler-services).
 
 1. **Author the skeleton**: Write module imports, types, signatures, contracts
    (`requires`/`ensures`), laws, and `?name` holes in admitted expression
-   positions. Keep `newtype` declarations and fresh `scope<S>` expressions in
-   surrounding source rather than candidate snippets.
+   positions (monomorphic or polymorphic global equations and `impl` method
+   bodies with checked result types). Keep `newtype` declarations and fresh
+   `scope<S>` expressions in surrounding source rather than candidate snippets.
 2. **Pin a revision**: Call `check_skeleton(entry, assumption_policy?)`.
    - `rejected`: fix the first owning diagnostic in `diagnostics[0]` before
      inspecting holes; checking stops at that error and later holes are not
@@ -37,8 +38,12 @@ and [ash.md](../../../docs/tools/ash.md#revision-bound-compiler-services).
    and most likely first, ≤4,096 bytes each) and call
    `check_candidates(revision, hole, candidates, max_trials?)`.
    - Trials run in isolated checking state and write no verified module cache.
-   - A winner returns an exact `selection` only when every earlier candidate
-     was conclusively rejected.
+   - A winner returns an exact `selection` when it checks (including when
+     unrelated sibling holes remain unresolved in the module, or after earlier
+     candidates fail with `rejected` diagnostics such as `type.*`,
+     `contract.postcondition`, `contract.law-open`, or `contract.assumed`).
+     Chain the returned `selection` via `check_skeleton(entry, replay=selection)`
+     to advance to the next sibling hole.
    - If all candidates fail, use the ordered `trials` diagnostics to refine
      snippets, add a helper, or decompose the hole into smaller holes.
 5. **Apply or persist**:

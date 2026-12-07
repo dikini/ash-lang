@@ -711,7 +711,11 @@ impl ResolvedModule {
         }) {
             return holes;
         }
-        visit_module_expressions(&mut self.definitions, &mut [], false, |expression| {
+        visit_module_expressions(
+            &mut self.definitions,
+            &mut self.implementations,
+            false,
+            |expression| {
             let ResolvedExprKind::Hole(_) = &expression.kind else {
                 return true;
             };

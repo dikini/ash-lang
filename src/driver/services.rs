@@ -1287,15 +1287,32 @@ fn trial(
                 })
             })
         });
-    let denied_assumption = first_reason(&report) == Some("contract.assumed");
+    let contract_rejection = matches!(
+        first_reason(&report),
+        Some("contract.assumed" | "contract.law-open")
+    );
+    let unresolved_sibling = report.status == Status::Incomplete
+        && first_reason(&report) == Some("synthesis.unresolved")
+        && explicit_rejection.is_none()
+        && report.diagnostics.first().is_some_and(|diagnostic| {
+            diagnostic["labels"].as_array().is_some_and(|labels| {
+                labels.iter().any(|label| {
+                    label["role"] == "primary"
+                        && (label["path"].as_str().map(Path::new) != Some(hole.file.as_path())
+                            || label["byte_start"].as_u64() != Some(u64::from(hole.offset)))
+                })
+            })
+        });
     let status = if cancelled(cancel) {
         Status::Cancelled
     } else {
         match report.status {
-            Status::Checked | Status::Incomplete if selected => Status::Checked,
+            Status::Checked | Status::Incomplete if selected || unresolved_sibling => {
+                Status::Checked
+            }
             Status::Incomplete if explicit_rejection.is_some() => Status::Rejected,
             Status::Rejected
-                if explicit_rejection.is_some() || enclosing_rejection || denied_assumption =>
+                if explicit_rejection.is_some() || enclosing_rejection || contract_rejection =>
             {
                 Status::Rejected
             }
