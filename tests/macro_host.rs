@@ -200,6 +200,7 @@ fn self_reproducing_syntax_stops_at_the_structural_depth_limit() {
     );
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ash"))
+        .args(["--locale", "en"])
         .arg(entry)
         .output()
         .expect("the compiler process starts");

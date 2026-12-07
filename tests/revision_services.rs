@@ -1867,7 +1867,11 @@ main () = combine_int((other(()), 1))
         "first".into(),
         source.find("?first").unwrap() as u32,
     );
-    let second = HoleSelector::new(entry, "second".into(), source.find("?second").unwrap() as u32);
+    let second = HoleSelector::new(
+        entry,
+        "second".into(),
+        source.find("?second").unwrap() as u32,
+    );
 
     // On hole #1 with hole #2 still unresolved, a type-wrong candidate rejects while a valid one
     // checks locally and yields a selection replay to advance to hole #2.
@@ -1900,7 +1904,11 @@ main () = combine_int((other(()), 1))
     let single_entry = dir.join("single.ash");
     fs::write(&single_entry, &single_source).unwrap();
     let opened_single = service.check_skeleton(SkeletonRequest::new("single.ash".into()), &cancel);
-    assert_eq!(opened_single.status, Status::Incomplete, "{opened_single:#?}");
+    assert_eq!(
+        opened_single.status,
+        Status::Incomplete,
+        "{opened_single:#?}"
+    );
     let single_hole = HoleSelector::new(
         single_entry,
         "first".into(),
@@ -1917,9 +1925,20 @@ main () = combine_int((other(()), 1))
         ),
         &cancel,
     );
-    assert_eq!(law_batch.trials[0].status, Status::Rejected, "{law_batch:#?}");
-    assert_eq!(law_batch.trials[0].diagnostics[0]["reason"], "contract.law-open");
-    assert_eq!(law_batch.trials[1].status, Status::Checked, "{law_batch:#?}");
+    assert_eq!(
+        law_batch.trials[0].status,
+        Status::Rejected,
+        "{law_batch:#?}"
+    );
+    assert_eq!(
+        law_batch.trials[0].diagnostics[0]["reason"],
+        "contract.law-open"
+    );
+    assert_eq!(
+        law_batch.trials[1].status,
+        Status::Checked,
+        "{law_batch:#?}"
+    );
     assert!(law_batch.selection.is_some());
     fs::remove_dir_all(dir).unwrap();
 }
@@ -1965,8 +1984,16 @@ main () = id(combine((20, 22)))
         ),
         &cancel,
     );
-    assert_eq!(impl_batch.trials[0].status, Status::Rejected, "{impl_batch:#?}");
-    assert_eq!(impl_batch.trials[1].status, Status::Checked, "{impl_batch:#?}");
+    assert_eq!(
+        impl_batch.trials[0].status,
+        Status::Rejected,
+        "{impl_batch:#?}"
+    );
+    assert_eq!(
+        impl_batch.trials[1].status,
+        Status::Checked,
+        "{impl_batch:#?}"
+    );
     let impl_replay = impl_batch.selection.expect("selection for impl_body");
 
     // Advance via replay to the polymorphic equation hole.
@@ -1987,9 +2014,21 @@ main () = id(combine((20, 22)))
         ),
         &cancel,
     );
-    assert_eq!(poly_batch.trials.len(), 2, "opened2={opened2:#?}\npoly_batch={poly_batch:#?}");
-    assert_eq!(poly_batch.trials[0].status, Status::Rejected, "{poly_batch:#?}");
-    assert_eq!(poly_batch.trials[1].status, Status::Checked, "{poly_batch:#?}");
+    assert_eq!(
+        poly_batch.trials.len(),
+        2,
+        "opened2={opened2:#?}\npoly_batch={poly_batch:#?}"
+    );
+    assert_eq!(
+        poly_batch.trials[0].status,
+        Status::Rejected,
+        "{poly_batch:#?}"
+    );
+    assert_eq!(
+        poly_batch.trials[1].status,
+        Status::Checked,
+        "{poly_batch:#?}"
+    );
     let final_replay = poly_batch.selection.expect("selection for poly_body");
 
     let mut final_req = SkeletonRequest::new("main.ash".into());
@@ -2046,9 +2085,16 @@ main () = P.combine((Odd, Even))
     let cancel = AtomicBool::new(false);
     let opened = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
     assert_eq!(opened.status, Status::Checked, "{opened:#?}");
-    let mod_path = provider.canonicalize().unwrap().to_str().unwrap().to_owned();
-    let even = json!({"kind": "constructor", "module": mod_path, "nominal": "Parity", "name": "Even"});
-    let odd = json!({"kind": "constructor", "module": mod_path, "nominal": "Parity", "name": "Odd"});
+    let mod_path = provider
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let even =
+        json!({"kind": "constructor", "module": mod_path, "nominal": "Parity", "name": "Even"});
+    let odd =
+        json!({"kind": "constructor", "module": mod_path, "nominal": "Parity", "name": "Odd"});
     let request: SpecTestRequest = serde_json::from_value(json!({
         "revision": opened.revision.unwrap(),
         "spec": {

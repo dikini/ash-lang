@@ -1370,11 +1370,24 @@ fn compile_path_incremental_once(
                     .map_err(FileFailure::Graph)
             };
             let advanced = match (advanced, declaration_failure) {
-                (Err(FileFailure::Graph(graph_err)), Some(mut failure)) => {
+                (Err(FileFailure::Graph(mut graph_err)), Some(mut failure)) => {
+                    graph_err.extend_sources(
+                        slots
+                            .iter()
+                            .filter_map(|slot| slot.source.as_deref().cloned()),
+                    );
                     if let FileFailure::Pipeline(context) = &mut failure {
                         context.sources = graph_err.into_sources();
                     }
                     return Err(PrebuiltCompileError::Compile(failure).into());
+                }
+                (Err(FileFailure::Graph(mut graph_err)), None) => {
+                    graph_err.extend_sources(
+                        slots
+                            .iter()
+                            .filter_map(|slot| slot.source.as_deref().cloned()),
+                    );
+                    return Err(PrebuiltCompileError::Compile(FileFailure::Graph(graph_err)).into());
                 }
                 (other, _) => other.map_err(PrebuiltCompileError::Compile)?,
             };

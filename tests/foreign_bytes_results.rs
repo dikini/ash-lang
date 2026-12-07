@@ -303,7 +303,11 @@ main () = B.length (null_nonzero ())
 "#
     );
     let output = build_and_run(&source, backend);
-    let expected_code = if backend == BuildBackend::Standalone { 2 } else { 1 };
+    let expected_code = if backend == BuildBackend::Standalone {
+        2
+    } else {
+        1
+    };
     assert_eq!(
         output.status.code(),
         Some(expected_code),
@@ -327,7 +331,11 @@ main () = B.length (oversized_len ())
 "#
     );
     let output = build_and_run(&source, backend);
-    let expected_code = if backend == BuildBackend::Standalone { 2 } else { 1 };
+    let expected_code = if backend == BuildBackend::Standalone {
+        2
+    } else {
+        1
+    };
     assert_eq!(
         output.status.code(),
         Some(expected_code),

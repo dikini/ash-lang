@@ -59,7 +59,7 @@ fn unsupported_signature_shapes_have_the_foreign_signature_diagnostic() {
     for (case, signature) in [
         ("numeric result", "Unit -> Int"),
         ("numeric argument", "Int -> F.Address"),
-        ("Bytes result", "Unit -> Bytes"),
+        ("Bytes tuple result", "Unit -> (Bytes, F.Address)"),
         ("Unit tuple component", "(F.Address, Unit) -> Unit"),
         ("nested tuple", "((F.Address, Bytes), F.Address) -> Unit"),
         ("callback argument", "(F.Address -> Unit) -> Unit"),

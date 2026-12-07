@@ -389,11 +389,8 @@ impl GeneratedMethodCall {
         }
         work.charge(application.arguments().len())?;
         if application.arguments().len() != expected.arguments.len()
-            || !application
-                .arguments()
-                .iter()
-                .zip(&expected.arguments)
-                .all(|(actual, expected_arg)| match (actual, expected_arg) {
+            || !application.arguments().iter().zip(&expected.arguments).all(
+                |(actual, expected_arg)| match (actual, expected_arg) {
                     (KindedArgument::TypeArg(Type::Unit), LawMethodArgument::Unit)
                     | (KindedArgument::TypeArg(Type::Bool), LawMethodArgument::Bool)
                     | (KindedArgument::TypeArg(Type::Int), LawMethodArgument::Int) => true,
@@ -409,7 +406,8 @@ impl GeneratedMethodCall {
                             && identities.get(&id.module()) == Some(module)
                     }
                     _ => false,
-                })
+                },
+            )
         {
             return Ok(false);
         }

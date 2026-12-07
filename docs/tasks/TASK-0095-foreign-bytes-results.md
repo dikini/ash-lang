@@ -2,12 +2,12 @@
 
 - ID: `TASK-0095`
 - Status: complete
-- Related: [CP-0046](../proposals/CP-0046-foreign-bytes-results.md),
+- Related: [Source foreign declarations](../../spec/static-semantics.md#source-foreign-declarations),
   [DN-0088](../design/DN-0088-standard-library-hierarchy-and-stage-1-cut.md),
   [AD-0013](../decisions/AD-0013-generated-native-bridges-and-program-builds.md),
   [AD-0020](../decisions/AD-0020-incremental-standalone-native-modules.md)
 
-> This task tracks the authorized implementation of [CP-0046](../proposals/CP-0046-foreign-bytes-results.md).
+> This task tracks the authorized implementation of `CP-0046` (now merged into the specification and retired from `docs/proposals/`).
 > It does not define Ash semantics.
 
 ## Work

@@ -984,7 +984,11 @@ impl Invocation {
                     }
                 },
                 End::Invoke {
-                    operation: Invoke::NativeBytes { import, ref arguments },
+                    operation:
+                        Invoke::NativeBytes {
+                            import,
+                            ref arguments,
+                        },
                     success,
                     failure: target,
                 } => {
@@ -1012,9 +1016,7 @@ impl Invocation {
                         .collect();
                     let native = self.native.expect("native test provider");
                     let outcome = match native(import, &arguments) {
-                        Ok(NativeReply::Bytes(bytes))
-                            if import.result == NativeReturn::Bytes =>
-                        {
+                        Ok(NativeReply::Bytes(bytes)) if import.result == NativeReturn::Bytes => {
                             self.charge(bytes.len() + 1).and_then(|()| {
                                 if self.refuse == Some(Reservation::Packed) {
                                     return Err(HEAP_CAPACITY);

@@ -716,21 +716,22 @@ impl ResolvedModule {
             &mut self.implementations,
             false,
             |expression| {
-            let ResolvedExprKind::Hole(_) = &expression.kind else {
-                return true;
-            };
-            let ResolvedExprKind::Hole(mut hole) =
-                std::mem::replace(&mut expression.kind, ResolvedExprKind::Unit)
-            else {
-                unreachable!("the expression is a hole")
-            };
-            hole.discard_ill_kinded_candidates();
-            holes.push(ModuleHole {
-                span: expression.span,
-                hole: *hole,
-            });
-            false
-        });
+                let ResolvedExprKind::Hole(_) = &expression.kind else {
+                    return true;
+                };
+                let ResolvedExprKind::Hole(mut hole) =
+                    std::mem::replace(&mut expression.kind, ResolvedExprKind::Unit)
+                else {
+                    unreachable!("the expression is a hole")
+                };
+                hole.discard_ill_kinded_candidates();
+                holes.push(ModuleHole {
+                    span: expression.span,
+                    hole: *hole,
+                });
+                false
+            },
+        );
         holes.sort_by_key(|hole| hole.span.range().start());
         holes
     }

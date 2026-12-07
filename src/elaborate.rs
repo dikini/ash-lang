@@ -8627,10 +8627,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         return Ok(None);
                     };
                     let argument = IterativeTypeOwner::new(self.zonk(argument)?);
-                    if !matches!(
-                        &*argument,
-                        Type::Unit | Type::Bool | Type::Int
-                    ) && !matches!(&*argument, Type::Nominal(id) if !id.is_lexical())
+                    if !matches!(&*argument, Type::Unit | Type::Bool | Type::Int)
+                        && !matches!(&*argument, Type::Nominal(id) if !id.is_lexical())
                     {
                         return Err(inference_failure(
                             TypeReason::ContractFragment,

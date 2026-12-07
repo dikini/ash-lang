@@ -1632,6 +1632,16 @@ impl GraphDiagnostic {
         self
     }
 
+    pub(crate) fn extend_sources(&mut self, extra: impl IntoIterator<Item = SourceFile>) {
+        let mut sources = std::mem::take(&mut self.sources).into_vec();
+        for source in extra {
+            if !sources.iter().any(|existing| existing.id() == source.id()) {
+                sources.push(source);
+            }
+        }
+        self.sources = sources.into_boxed_slice();
+    }
+
     /// Borrows the unchanged graph-loading failure.
     #[must_use]
     pub const fn failure(&self) -> &LoadGraphError {

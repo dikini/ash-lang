@@ -1351,7 +1351,17 @@ pub(super) fn decode_exported_global(
         }
         _ => return Err(ContainerError::InvalidRecord),
     };
-    let capture = decode_capture_summary(dec, graphs, work)?;
+    let mut capture = decode_capture_summary(dec, graphs, work)?;
+    if let Some(pub_fact) = &publication
+        && capture.container_graph().is_some()
+        && let Some(shared_graph) = pub_fact.capture.container_graph()
+        && capture.container_value() == pub_fact.capture.container_value()
+    {
+        capture = CaptureValueSummary::from_container_parts(
+            Some(Arc::clone(shared_graph)),
+            capture.container_value().clone(),
+        );
+    }
     let binder = dec.read_binder_id()?;
     let scheme = dec.read_constrained_scheme(work)?;
     let origin = dec.read_origin(work)?;
