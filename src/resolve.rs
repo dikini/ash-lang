@@ -1894,6 +1894,7 @@ fn finish_module_resolution(
     if let Some(laws) = admission.laws {
         resolved.laws = *laws;
     }
+    resolved.has_block_assumptions = admission.has_block_assumptions;
     resolved
         .retain_defining_sources(
             loaded.retained_source(),
@@ -1953,6 +1954,7 @@ enum ResolvedModuleAdmission {
 
 struct ResolvedModuleCandidate {
     laws: Option<Box<crate::contract::ResolvedLaws>>,
+    has_block_assumptions: bool,
     parts: ResolvedModuleParts,
     constructor_payload_provenance: Vec<Vec<ConstructorPayloadProvenance>>,
     written_effect_arities: Vec<WrittenEffectArity>,
@@ -2373,6 +2375,7 @@ fn resolve_module_names_with_budget<'a>(
         }
         let candidate = ResolvedModuleCandidate {
             laws,
+            has_block_assumptions: resolver.has_block_assumptions,
             parts: ResolvedModuleParts {
                 module,
                 registry,
@@ -3029,6 +3032,7 @@ struct Resolver<'state, 'inputs> {
     module: ModuleId,
     allow_synthesis_holes: bool,
     law_names: Option<Box<LawNames>>,
+    has_block_assumptions: bool,
 
     source_foreign_libraries: Vec<Arc<crate::foreign::source_contract::PreparedForeignLibrary>>,
     next_binder: u32,
@@ -3593,6 +3597,7 @@ impl Resolver<'_, '_> {
             module,
             allow_synthesis_holes: false,
             law_names: None,
+            has_block_assumptions: false,
             source_foreign_libraries: Vec::new(),
             next_binder: 0,
 
@@ -14819,6 +14824,7 @@ impl Resolver<'_, '_> {
                 })?;
                 let binder = self.allocate_binder("assume", span)?.id;
                 let proposition = self.resolve_proposition(&site.proposition)?;
+                self.has_block_assumptions = true;
                 declarations
                     .1
                     .push(crate::contract::ResolvedBlockAssumption {

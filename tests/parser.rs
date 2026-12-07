@@ -99,6 +99,39 @@ fn parse_tree(text: &str) -> (SourceFile, ash::parser::ConcreteTree) {
 }
 
 #[test]
+fn proposition_less_equal_requires_adjacent_source_tokens() {
+    for comparison in ["0 < = 0", "0 <\t= 0"] {
+        let text = format!("law Bound = {comparison}\nmain : Unit\nmain () = ()\n");
+        let (source, tree) = parse_tree(&text);
+        assert!(tree.lexical_diagnostics().is_empty());
+        assert_eq!(
+            project(&source, &tree),
+            Err(ProjectionError::RecoveryNodesPresent),
+            "{comparison:?} should be rejected by the parser"
+        );
+    }
+}
+
+#[test]
+fn proposition_comparisons_and_type_arguments_project() {
+    parse_valid(
+        "type Box<A> = Box(A)\n\
+         law Spaced = 0 <= 0\n\
+         law Compact = 0<=0\n\
+         law Strict = 0 < 1\n\
+         law Equal = 0 = 0\n\
+         keep : Box<Int> -> Box<Int>\n\
+         keep value = value\n\
+         pub syntax bound $value:expr => {\n\
+             unsafe assume 0 <= $value\n\
+             ()\n\
+         }\n\
+         main : Unit\n\
+         main () = ()\n",
+    );
+}
+
+#[test]
 fn out_of_place_dollar_is_a_parser_error() {
     for expression in [
         "$value",

@@ -30,8 +30,18 @@ mod logic;
 pub(crate) mod test_guard;
 pub(crate) mod test_oracle;
 
-pub(crate) use check::{ContractSignature, Contracts, MethodDefinitions, check_module};
+pub(crate) use check::{
+    ContractSignature, Contracts, MethodDefinitions, check_module, needs_defining_sort_sources,
+};
 pub(crate) use logic::Sort;
+
+// Defining-module authority for quantifier sorts. The ordinary source registry
+// and export summary never receive these private constructor families.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum DefiningSortSource {
+    Checked(Arc<crate::resolved::ResolvedRegistry>),
+    Verified(Arc<crate::core::VerifiedModuleSummary>),
+}
 
 /// Named facts issued by the source-backed contract producer.
 #[derive(Debug, Default, Eq, PartialEq)]

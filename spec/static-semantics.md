@@ -792,6 +792,8 @@ of the module.
 Logical terms can use `Unit`, `Bool`, mathematical `Int`, ordered tuples,
 and unrestricted module data types whose instantiated fields have admitted
 sorts. A nominal sort retains its defining identity and type arguments.
+Admission of an imported opaque nominal uses authenticated facts about its
+defining constructor family. Ordinary visibility governs constructor use.
 A recursive data case must use the same type application on each cycle.
 The logical values of a recursive sort are finite constructor trees.
 Acyclic sharing preserves finiteness. Constructor-guarded recursive
@@ -901,10 +903,12 @@ Explicit assumptions cannot establish finiteness.
 The caller establishes the precondition for an argument at each direct
 call. A contracted callable cannot be transported as an ordinary function
 value. A definition checks its body under its precondition and establishes
-the postcondition on each normal return. A normal call contributes the
-instantiated postcondition of an established contract outside the caller's
-recursive call cycle. The generated `main ()` call also checks its
-precondition.
+the postcondition on each normal return. Local callable contract checking
+follows call dependencies independently of declaration order. A normal call
+contributes the instantiated postcondition of an established contract outside
+the caller's recursive call cycle. A confirmed callback through interface
+evidence supplied to an imported callable contributes an edge to that cycle.
+The generated `main ()` call also checks its precondition.
 
 A checked postcondition records the assumptions used in its proof.
 A caller's proof of a precondition records its own assumptions.

@@ -3174,7 +3174,7 @@ fn proposition_operand(parser: &mut Parser<'_>) {
     if parser.at(&TokenKind::Equal) || parser.at(&TokenKind::Less) {
         let at_less = parser.at(&TokenKind::Less);
         let _ = parser.bump();
-        if at_less && parser.at(&TokenKind::Equal) {
+        if at_less && parser.at(&TokenKind::Equal) && parser.previous_token_is_adjacent() {
             let _ = parser.bump();
         }
         logical_term(parser);
@@ -5189,7 +5189,7 @@ mod tests {
                 syntax: &[],
                 syntax_source: Some(source),
                 syntax_selections: None,
-                allow_unissued_macro_infix: false,
+                template_admission: false,
                 syntax_spellings: None,
                 macro_nodes: None,
                 diagnostic_spans: None,

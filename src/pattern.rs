@@ -51,6 +51,45 @@ impl Drop for State {
     }
 }
 
+pub(crate) struct ProjectedPatternFamily {
+    pub(crate) constructors: Vec<ConstructorId>,
+    pub(crate) payloads: HashMap<ConstructorId, Option<Type>>,
+}
+
+impl Drop for ProjectedPatternFamily {
+    fn drop(&mut self) {
+        for payload in self.payloads.drain().filter_map(|(_, payload)| payload) {
+            discard_type_iteratively(payload);
+        }
+    }
+}
+
+pub(crate) type ProjectedPatternFamilies<'a> = HashMap<&'a Type, ProjectedPatternFamily>;
+
+#[derive(Clone, Copy)]
+struct CoverageTypes<'a> {
+    registry: &'a ResolvedRegistry,
+    projected: Option<&'a ProjectedPatternFamilies<'a>>,
+}
+
+impl<'a> CoverageTypes<'a> {
+    fn projected_family(
+        self,
+        ty: &Type,
+        budget: &mut UsefulnessBudget,
+    ) -> Result<Option<&'a ProjectedPatternFamily>, UsefulnessError> {
+        let Some(families) = self.projected.filter(|_| ty.outer_nominal().is_some()) else {
+            return Ok(None);
+        };
+        charge_types(std::slice::from_ref(ty), budget)?;
+        families
+            .get(ty)
+            .filter(|family| !family.constructors.is_empty())
+            .map(Some)
+            .ok_or(UsefulnessError::InvalidType)
+    }
+}
+
 struct TypeReplacementMap(HashMap<crate::types::TypeVariableId, Type>);
 
 impl TypeReplacementMap {
@@ -243,22 +282,26 @@ pub fn missing_witness_for_types_with_budget(
 ) -> Result<Option<Vec<WitnessPattern>>, UsefulnessError> {
     budget.charge(matrix.len())?;
     let matrix = shape_matrix(matrix, budget)?;
-    missing_witness_for_shapes_with_budget(&matrix, types, registry, budget)
+    missing_witness_for_shapes_with_budget(&matrix, types, registry, None, budget)
 }
 
 pub(crate) fn missing_witness_for_shapes_with_budget(
     matrix: &[Vec<WitnessPattern>],
     types: &[Type],
     registry: &ResolvedRegistry,
+    projected: Option<&ProjectedPatternFamilies<'_>>,
     budget: &mut UsefulnessBudget,
 ) -> Result<Option<Vec<WitnessPattern>>, UsefulnessError> {
     budget.charge(types.len())?;
     let candidate = vec![WitnessPattern::Wildcard; types.len()];
-    usefulness_shapes(
+    usefulness_with_coverage(
         matrix,
         &candidate,
         types,
-        registry,
+        CoverageTypes {
+            registry,
+            projected,
+        },
         USEFULNESS_STATE_LIMIT,
         budget,
     )
@@ -338,6 +381,27 @@ fn usefulness_shapes(
     state_limit: usize,
     budget: &mut UsefulnessBudget,
 ) -> Result<Option<Vec<WitnessPattern>>, UsefulnessError> {
+    usefulness_with_coverage(
+        matrix,
+        candidate,
+        types,
+        CoverageTypes {
+            registry,
+            projected: None,
+        },
+        state_limit,
+        budget,
+    )
+}
+
+fn usefulness_with_coverage(
+    matrix: &[Vec<WitnessPattern>],
+    candidate: &[WitnessPattern],
+    types: &[Type],
+    coverage: CoverageTypes<'_>,
+    state_limit: usize,
+    budget: &mut UsefulnessBudget,
+) -> Result<Option<Vec<WitnessPattern>>, UsefulnessError> {
     charge_state_materialization(matrix, candidate, types, budget)?;
     let root = Rc::new(State(matrix.to_vec(), candidate.to_vec(), types.to_vec()));
     let mut memo = HashMap::<Rc<State>, Option<Vec<WitnessPattern>>>::new();
@@ -370,7 +434,7 @@ fn usefulness_shapes(
                         returned = Some(result);
                     }
                     None => {
-                        let choices = choices(&state, registry, state_limit, budget)?;
+                        let choices = choices(&state, coverage, state_limit, budget)?;
                         active.insert(Rc::clone(&state));
                         frames.push(Frame::TryChoices {
                             state,
@@ -445,7 +509,7 @@ fn immediate_result(
 
 fn choices(
     state: &State,
-    registry: &ResolvedRegistry,
+    coverage: CoverageTypes<'_>,
     state_limit: usize,
     budget: &mut UsefulnessBudget,
 ) -> Result<Vec<Choice>, UsefulnessError> {
@@ -456,16 +520,20 @@ fn choices(
         // unrelated source patterns. Enumerate it only when this case group
         // actually contains a constructor admitted by that expansion.
         let syntax_family_without_pattern = first_type.outer_nominal().is_some_and(|id| {
-            registry.syntax_only_family(id)
+            coverage.registry.syntax_only_family(id)
                 && !matrix.iter().any(|row| {
                     matches!(row.first(), Some(WitnessPattern::Constructor(constructor, _))
                         if constructor.owner() == id)
                 })
         });
-        if let Some(heads) = (!syntax_family_without_pattern)
-            .then(|| heads_for_type(first_type, registry))
-            .flatten()
-        {
+        let heads = if let Some(family) = coverage.projected_family(first_type, budget)? {
+            Some(Heads::Constructors(&family.constructors))
+        } else if syntax_family_without_pattern {
+            None
+        } else {
+            heads_for_type(first_type, coverage.registry)
+        };
+        if let Some(heads) = heads {
             if heads.len() > state_limit {
                 return Err(UsefulnessError::StateLimit);
             }
@@ -476,7 +544,7 @@ fn choices(
                     state,
                     heads.at(index),
                     true,
-                    registry,
+                    coverage,
                     budget,
                 )?);
             }
@@ -496,7 +564,7 @@ fn choices(
     };
     budget.charge(matrix.len().max(1))?;
     Ok(vec![specialized_choice(
-        state, head, false, registry, budget,
+        state, head, false, coverage, budget,
     )?])
 }
 
@@ -504,11 +572,24 @@ fn specialized_choice(
     state: &State,
     head: Head,
     wildcard_candidate: bool,
-    registry: &ResolvedRegistry,
+    coverage: CoverageTypes<'_>,
     budget: &mut UsefulnessBudget,
 ) -> Result<Choice, UsefulnessError> {
     let State(matrix, candidate, types) = state;
-    let argument_types = OwnedTypeBuffer(head_types(head, &types[0], registry, budget)?);
+    let first_type = &types[0];
+    let argument_types = OwnedTypeBuffer(
+        if let Head::Constructor(id) = head
+            && let Some(family) = coverage.projected_family(first_type, budget)?
+        {
+            let payload = family
+                .payloads
+                .get(&id)
+                .ok_or(UsefulnessError::InvalidType)?;
+            clone_types(payload.as_slice(), budget)?
+        } else {
+            head_types(head, first_type, coverage.registry, budget)?
+        },
+    );
     let argument_count = argument_types.len();
     let specialized_matrix = specialize_matrix(matrix, head, argument_count, budget)?;
     let mut specialized_candidate = if wildcard_candidate {
@@ -999,6 +1080,39 @@ mod tests {
         (registry, constructor, owner)
     }
 
+    #[test]
+    fn projected_pattern_coverage_uses_the_instantiated_hidden_payload() {
+        let (_, constructor, owner) =
+            constructor_registry(1, Type::Variable(TypeVariableId::new(0)));
+        let registry = ResolvedRegistry::new(Vec::new(), Vec::new());
+        let application =
+            |argument| Type::Application(Box::new(Type::Nominal(owner)), Box::new(argument));
+        let boolean = application(Type::Bool);
+        let unit = application(Type::Unit);
+        let family = |payload| ProjectedPatternFamily {
+            constructors: vec![constructor],
+            payloads: HashMap::from([(constructor, Some(payload))]),
+        };
+        let projected =
+            HashMap::from([(&boolean, family(Type::Bool)), (&unit, family(Type::Unit))]);
+        let pattern = |payload| WitnessPattern::Constructor(constructor, Some(Box::new(payload)));
+        let missing = |ty, payload| {
+            missing_witness_for_shapes_with_budget(
+                &[vec![pattern(payload)]],
+                std::slice::from_ref(ty),
+                &registry,
+                Some(&projected),
+                &mut UsefulnessBudget::default(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            missing(&boolean, WitnessPattern::Boolean(false)),
+            Some(vec![pattern(WitnessPattern::Boolean(true))]),
+        );
+        assert_eq!(missing(&unit, WitnessPattern::Unit), None);
+    }
+
     fn wildcard(ty: Type, origin: &Origin) -> CorePattern {
         CorePattern::new(ty, origin.clone(), CorePatternKind::Wildcard)
     }
@@ -1216,7 +1330,10 @@ mod tests {
                         &state,
                         Head::Constructor(constructor),
                         true,
-                        &registry,
+                        CoverageTypes {
+                            registry: &registry,
+                            projected: None,
+                        },
                         &mut one_short,
                     ),
                     Err(UsefulnessError::WorkLimit)

@@ -24,7 +24,7 @@ use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet, hash_map::Entry},
     hash::Hash,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 #[cfg(test)]
@@ -304,6 +304,8 @@ pub struct ResolvedModule {
     span: Span,
     pub(crate) test_guard: Option<crate::contract::test_guard::TestGuard>,
     pub(crate) test_law: Option<crate::contract::test_oracle::LawTest>,
+    pub(crate) has_block_assumptions: bool,
+    defining_sort_sources: OnceLock<Box<[(ModuleId, crate::contract::DefiningSortSource)]>>,
     defining_sources: Vec<(ModuleId, Arc<crate::source::SourceFile>)>,
     effect_coordinates: Option<Arc<crate::core::validate::AdmittedEffectCoordinates>>,
     imported_lowerings: Vec<crate::elaborate::SharedModuleLowering>,
@@ -400,6 +402,8 @@ impl ResolvedModule {
             span: parts.span,
             test_guard: None,
             test_law: None,
+            has_block_assumptions: false,
+            defining_sort_sources: OnceLock::new(),
             defining_sources: Vec::new(),
             effect_coordinates: None,
             imported_lowerings: Vec::new(),
@@ -551,6 +555,98 @@ impl ResolvedModule {
     ) -> &[(ModuleId, Arc<crate::source::SourceFile>)] {
         &self.defining_sources
     }
+    pub(crate) fn retain_defining_sort_sources<'graph>(
+        &mut self,
+        mut defining_source: impl FnMut(
+            ModuleId,
+        ) -> Option<(
+            crate::contract::DefiningSortSource,
+            &'graph [DirectDependencyRoute],
+        )>,
+        work: &mut TypeWorkBudget,
+    ) -> Result<(), ()> {
+        use crate::contract::DefiningSortSource;
+        use crate::core::ImportedModulePremise;
+
+        if self.direct_dependencies.is_empty()
+            || !crate::contract::needs_defining_sort_sources(self)
+        {
+            return Ok(());
+        }
+        let mut sources = Vec::new();
+        let mut seen = HashSet::new();
+        let mut pending = Vec::new();
+        let mut enqueue = |owner: ModuleId,
+                           premise: Option<&ImportedModulePremise>,
+                           pending: &mut Vec<_>|
+         -> Result<(), ()> {
+            work.charge(1)?;
+            if seen.contains(&owner) {
+                return Ok(());
+            }
+            let Some((source, edges)) = defining_source(owner) else {
+                return Ok(());
+            };
+            let valid = match &source {
+                DefiningSortSource::Checked(_) => premise.is_none(),
+                DefiningSortSource::Verified(summary) => {
+                    summary.module_id() == owner
+                        && premise.is_none_or(|premise| {
+                            summary.canonical_id() == &premise.canonical_id
+                                && premise.matches_checking_basis(summary)
+                        })
+                }
+            };
+            if valid {
+                work.charge(3)?;
+                seen.try_reserve(1).map_err(|_| ())?;
+                pending.try_reserve(1).map_err(|_| ())?;
+                seen.insert(owner);
+                pending.push((owner, source, edges));
+            }
+            Ok(())
+        };
+
+        for route in self.direct_dependencies() {
+            enqueue(route.target(), None, &mut pending)?;
+        }
+        while let Some((owner, source, edges)) = pending.pop() {
+            match &source {
+                DefiningSortSource::Checked(_) => {
+                    for route in edges {
+                        enqueue(route.target(), None, &mut pending)?;
+                    }
+                }
+                DefiningSortSource::Verified(summary) => {
+                    // Authenticated producer premises survive a summary-only hit.
+                    for premise in summary.premises() {
+                        enqueue(premise.module_id, Some(premise), &mut pending)?;
+                    }
+                }
+            }
+            sources.try_reserve(1).map_err(|_| ())?;
+            sources.push((owner, source));
+        }
+        if !sources.is_empty() {
+            assert!(
+                self.defining_sort_sources
+                    .set(sources.into_boxed_slice())
+                    .is_ok(),
+                "defining sort sources can only be published once"
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn defining_sort_sources(
+        &self,
+    ) -> &[(ModuleId, crate::contract::DefiningSortSource)] {
+        self.defining_sort_sources
+            .get()
+            .map(Box::as_ref)
+            .unwrap_or_default()
+    }
+
     /// Returns the module's resolved local registry.
     #[must_use]
     pub fn registry(&self) -> &Arc<ResolvedRegistry> {

@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     build::module_cache::{
-        ModuleCache, ModuleCacheKey, ModuleCacheKeyInput, PrebuiltModuleError,
-        PrebuiltModuleProvider,
+        LocalArtifactWithheldReason, ModuleCache, ModuleCacheKey, ModuleCacheKeyInput,
+        PrebuiltModuleError, PrebuiltModuleProvider,
     },
     compiler_work::{
         fast_path_link_work, modular_checking_work, modular_producer_core_work, section_decode_work,
@@ -166,6 +166,8 @@ struct ModuleSlot {
     exported_syntax_names: Box<[String]>,
     artifact_hash: [u8; 32],
     contract_profile: bool,
+    // Set only after matching the complete artifact to a process-local receipt.
+    source_checked_consumer: bool,
     public_contracts: Option<[u8; 32]>,
     incomplete_interface_law_premises: bool,
     source: Option<Arc<SourceFile>>,
@@ -300,7 +302,8 @@ pub fn compile_path_with_prebuilt_modules(
 }
 
 /// Checks the source graph and retains the verified producer artifacts for later
-/// source-absent compilation in this process. This call always checks source.
+/// source-absent compilation in this process. The registry records why the local
+/// producer withheld artifacts. This call always checks source.
 ///
 /// # Errors
 /// Returns a [`FileFailure`] if source discovery, checking, or linking fails.
@@ -889,6 +892,7 @@ fn compile_path_incremental_once(
                     exported_syntax_names: decoded.exported_syntax_names,
                     artifact_hash: reader.header().artifact_hash,
                     contract_profile: false,
+                    source_checked_consumer: false,
                     public_contracts: None,
                     incomplete_interface_law_premises: false,
                     source: None,
@@ -1058,6 +1062,7 @@ fn compile_path_incremental_once(
                                 exported_syntax_names: decoded.exported_syntax_names,
                                 artifact_hash,
                                 contract_profile: consumer_receipt.is_some(),
+                                source_checked_consumer: consumer_receipt.is_some(),
                                 public_contracts: None,
                                 incomplete_interface_law_premises: false,
                                 source: source_opt,
@@ -1728,7 +1733,7 @@ fn compile_path_incremental_once(
                 if let Some(failure) = transformer_failure {
                     return Err(PrebuiltCompileError::Compile(failure).into());
                 }
-                let resolved = match resolution {
+                let mut resolved = match resolution {
                     Ok(resolved) => resolved,
                     Err(error) => {
                         let failure = match error {
@@ -1759,6 +1764,30 @@ fn compile_path_incremental_once(
                     }
                 };
                 drop(dependencies);
+                resolved
+                    .retain_defining_sort_sources(
+                        |owner| {
+                            let slot = slots.get(*slot_by_module.get(&owner)?)?;
+                            if slot.is_prebuilt
+                                || slot.independent
+                                || !(slot.checked_module.is_some() || slot.source_checked_consumer)
+                            {
+                                return None;
+                            }
+                            Some((
+                                crate::contract::DefiningSortSource::Verified(Arc::clone(
+                                    &slot.summary,
+                                )),
+                                &[],
+                            ))
+                        },
+                        &mut checking_type_work,
+                    )
+                    .map_err(|()| {
+                        PrebuiltCompileError::Compile(FileFailure::from(PipelineFailure::Typing(
+                            TypeError::Internal(ElaborationFailure::TypeResourceExhausted),
+                        )))
+                    })?;
 
                 let requested = if preliminary {
                     crate::syntax::escape_probe_binders(
@@ -2131,19 +2160,23 @@ fn compile_path_incremental_once(
                     retain_consumer_receipt(cache_key, receipt);
                 }
             }
-            if let Some(artifacts) = producer_artifacts.as_deref_mut()
-                && !source_backed_contracts
-                && !contract_profile
-            {
-                container.producer_syntax = Some(Arc::new(LocalProducerSyntax {
-                    source_id: module_source_arc.id(),
-                    syntax_source: (!verified.fragment().quote_sites.is_empty()
-                        || !syntax_declarations.is_empty())
-                    .then(|| Arc::clone(&module_source_arc)),
-                    imports: meta.imports.clone(),
-                    selected_syntax_hashes,
-                }));
-                artifacts.insert(container.clone());
+            if let Some(artifacts) = producer_artifacts.as_deref_mut() {
+                if source_backed_contracts || contract_profile {
+                    artifacts.record_local_artifact_withheld(
+                        meta.canonical_id.clone(),
+                        LocalArtifactWithheldReason::SourceBackedContractCheck,
+                    );
+                } else {
+                    container.producer_syntax = Some(Arc::new(LocalProducerSyntax {
+                        source_id: module_source_arc.id(),
+                        syntax_source: (!verified.fragment().quote_sites.is_empty()
+                            || !syntax_declarations.is_empty())
+                        .then(|| Arc::clone(&module_source_arc)),
+                        imports: meta.imports.clone(),
+                        selected_syntax_hashes,
+                    }));
+                    artifacts.insert(container.clone());
+                }
             }
 
             let summary_bytes = container
@@ -2195,6 +2228,7 @@ fn compile_path_incremental_once(
                 exported_syntax_names,
                 artifact_hash,
                 contract_profile,
+                source_checked_consumer: false,
                 public_contracts,
                 incomplete_interface_law_premises,
                 source: Some(module_source_arc),

@@ -9,24 +9,30 @@ use std::{
 
 use crate::{
     elaborate::TypeReason,
-    evidence::{PendingEvidencePublication, PendingOccurrence, SelectionFailure},
+    evidence::{
+        PendingEvidencePublication, PendingOccurrence, SelectionFailure,
+        same_applications_with_constraint_budget,
+    },
     integer::Integer,
     interface::{
-        EvidenceNode, EvidenceNodeId, ImplMethodId, InterfaceApplication, MethodId, RequirementId,
-        RequirementOwner,
+        EvidenceNode, EvidenceNodeId, EvidenceSelection, ImplMethodId, InterfaceApplication,
+        InterfaceConstraintBudget, MethodId, RequirementId, RequirementOwner,
     },
     pattern::{
-        UsefulnessBudget, UsefulnessError, WitnessPattern, missing_witness_for_shapes_with_budget,
+        ProjectedPatternFamilies, ProjectedPatternFamily, UsefulnessBudget, UsefulnessError,
+        WitnessPattern, missing_witness_for_shapes_with_budget,
     },
     resolved::{
         BinderId, CheckedGlobalScheme, CheckedImplementationFact, ResolvedBlock,
-        ResolvedDefinitionKind, ResolvedExpr, ResolvedExprKind, ResolvedLocalDeclaration,
-        ResolvedMatchExpr, ResolvedModule, ResolvedNominalDeclarationKind, ResolvedOccurrence,
-        ResolvedPattern, ResolvedPatternKind, ResolvedRegistry, ResolvedTermName,
+        ResolvedDefinitionKind, ResolvedExpr, ResolvedExprKind, ResolvedImplementationMethodGroup,
+        ResolvedLocalDeclaration, ResolvedMatchExpr, ResolvedModule,
+        ResolvedNominalDeclarationKind, ResolvedOccurrence, ResolvedPattern, ResolvedPatternKind,
+        ResolvedRegistry, ResolvedTermName,
     },
     source::Span,
     types::{
-        ConstructorId, Kind, KindedArgument, NominalTypeId, Type, TypeVariableId, TypeWorkBudget,
+        ConstructorId, IndexAtom, Kind, KindedArgument, NominalTypeId, ScopeAtom, Type,
+        TypeStructureNode, TypeVariableId, TypeWorkBudget, visit_argument_structure_with_budget,
     },
 };
 
@@ -52,6 +58,7 @@ pub(crate) struct ContractSignature {
     pub(super) clauses: Clauses<CheckedFormula>,
     pub(super) assumptions: Assumptions,
     pub(super) law_conditions: Vec<GroundLawCondition>,
+    pub(super) callbacks: Vec<(RequirementId, MethodId)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -126,6 +133,19 @@ pub(super) enum Intrinsic {
     Split,
 }
 
+#[derive(Default)]
+struct LocalCallMethods<'a> {
+    vertices: HashMap<ImplMethodId, usize>,
+    candidates: HashMap<MethodId, Vec<(usize, &'a CheckedImplementationFact)>>,
+    requirements: HashMap<RequirementId, &'a InterfaceApplication>,
+}
+
+struct LocalCallGraph {
+    binders: Vec<BinderId>,
+    calls: Vec<Vec<usize>>,
+    method_vertices: HashMap<ImplMethodId, usize>,
+}
+
 struct Checker<'a> {
     module: &'a ResolvedModule,
     registry: &'a ResolvedRegistry,
@@ -136,6 +156,7 @@ struct Checker<'a> {
     signatures: Contracts,
     established: HashMap<BinderId, Assumptions>,
     owner: Option<BinderId>,
+    owner_is_method: bool,
     scoped_assumption_probe: Option<&'a mut ScopedAssumptionProbe>,
     owner_assumptions: Assumptions,
     active_law_conditions: Vec<GroundLawCondition>,
@@ -143,7 +164,8 @@ struct Checker<'a> {
     interface_law_witnesses: Vec<Arc<InterfaceLawWitness>>,
     call_proofs: Vec<CallProof>,
     block_assumptions: HashMap<BinderId, BlockAssumptionFact>,
-    calls: HashMap<BinderId, Vec<BinderId>>,
+    call_component: HashMap<BinderId, usize>,
+    method_component: HashMap<ImplMethodId, usize>,
     law_types: HashMap<TypeVariableId, Sort>,
     law_operations: HashMap<BinderId, LawOperation>,
     total_operations: HashMap<BinderId, TotalOperation>,
@@ -161,6 +183,30 @@ struct Checker<'a> {
     formula_depth: usize,
     next_expanded_binder: u32,
     method_definitions: MethodDefinitions,
+    verified_sort_indexes: HashMap<crate::module::ModuleId, VerifiedSortIndex>,
+}
+
+struct VerifiedSortIndex {
+    nominals: HashMap<NominalTypeId, usize>,
+    constructors: HashMap<ConstructorId, usize>,
+}
+
+struct SortProjection {
+    allowed: bool,
+    used: bool,
+}
+
+pub(crate) fn needs_defining_sort_sources(module: &ResolvedModule) -> bool {
+    !module.imported_facts().contracts.is_empty()
+        || !module.laws.declarations.is_empty()
+        || !module.laws.proofs.is_empty()
+        || !module.laws.requirements.is_empty()
+        || !module.laws.implementation_assumptions.is_empty()
+        || module.has_block_assumptions
+        || module
+            .definitions()
+            .iter()
+            .any(|definition| definition.contract.is_some())
 }
 
 #[derive(Clone, Copy)]
@@ -277,6 +323,7 @@ pub(crate) fn check_module(
             .map(|(&binder, signature)| (binder, signature.assumptions.clone()))
             .collect(),
         owner: None,
+        owner_is_method: false,
         scoped_assumption_probe,
         owner_assumptions: Assumptions::default(),
         active_law_conditions: Vec::new(),
@@ -284,7 +331,8 @@ pub(crate) fn check_module(
         interface_law_witnesses: Vec::new(),
         call_proofs: Vec::new(),
         block_assumptions: HashMap::new(),
-        calls: HashMap::new(),
+        call_component: HashMap::new(),
+        method_component: HashMap::new(),
         law_types: HashMap::new(),
         law_operations: HashMap::new(),
         total_operations: HashMap::new(),
@@ -302,6 +350,7 @@ pub(crate) fn check_module(
         formula_depth: 0,
         next_expanded_binder: 0,
         method_definitions: module.laws.method_definitions.clone(),
+        verified_sort_indexes: HashMap::new(),
     };
     let (mut law_proofs, law_exports) = checker.check_laws()?;
     let interface_laws = checker.check_interface_law_schemas()?;
@@ -341,6 +390,11 @@ pub(crate) fn check_module(
             .as_ref()
             .map(|p| checker.formula(p, &terms))
             .transpose()?;
+        let callbacks = if ensures.is_some() && !scheme.scheme.requirements.is_empty() {
+            checker.checked_callbacks(&definition.kind, scheme)?
+        } else {
+            Vec::new()
+        };
         let signature = Arc::new(ContractSignature {
             argument_sort,
             result_sort,
@@ -353,16 +407,32 @@ pub(crate) fn check_module(
             },
             assumptions: Assumptions::default(),
             law_conditions: Vec::new(),
+            callbacks,
         });
         checker
             .signatures
             .insert(scheme.binder, Arc::clone(&signature));
         local.insert(scheme.binder, signature);
     }
-    if !local.is_empty() {
-        checker.collect_calls(schemes)?;
+    let mut schedule = !local.is_empty();
+    if !schedule && !implementations.is_empty() {
+        checker.meter.charge(imported.len(), module.span())?;
+        schedule = imported
+            .values()
+            .any(|signature| !signature.callbacks.is_empty());
     }
-    for (definition, scheme) in module.definitions().iter().zip(schemes) {
+    let mut declaration_proofs = Vec::new();
+    let order = if !schedule {
+        None
+    } else {
+        let order = checker.call_order(schemes, implementations)?;
+        declaration_proofs.resize_with(order.len(), Vec::new);
+        Some(order)
+    };
+    for position in 0..schemes.len() {
+        let index = order.as_ref().map_or(position, |order| order[position]);
+        let definition = &module.definitions()[index];
+        let scheme = &schemes[index];
         checker.owner = Some(scheme.binder);
         checker.owner_assumptions = Assumptions::default();
         checker.active_law_conditions.clear();
@@ -467,17 +537,15 @@ pub(crate) fn check_module(
             }
             checker.established.insert(scheme.binder, assumptions);
         }
+        // The schedule changes proof availability. Serialize the call records
+        // in declaration order, with each body's path order intact.
+        if let Some(proofs) = declaration_proofs.get_mut(index) {
+            *proofs = std::mem::take(&mut checker.call_proofs);
+        }
     }
-    for implementation in module.implementations() {
-        for group in &implementation.method_groups {
-            for equation in &group.equations {
-                if checker.uses_contract(vec![&equation.body], equation.span)? {
-                    return Err(Error::invalid(
-                        equation.span,
-                        "contract calls in an implementation require a checked first-order context",
-                    ));
-                }
-            }
+    for (source, implementation) in module.implementations().iter().zip(implementations) {
+        for group in &source.method_groups {
+            checker.check_implementation_method(group, implementation)?;
         }
     }
     // Only the local publication map retains the newly checked signatures.
@@ -503,12 +571,75 @@ pub(crate) fn check_module(
         laws: law_proofs,
         interface_laws,
         interface_law_witnesses: checker.interface_law_witnesses,
-        calls: checker.call_proofs,
+        calls: declaration_proofs
+            .into_iter()
+            .flatten()
+            .chain(checker.call_proofs)
+            .collect(),
     };
     Ok((local, proofs, checker.method_definitions, law_exports))
 }
 
 impl Checker<'_> {
+    fn check_implementation_method(
+        &mut self,
+        group: &ResolvedImplementationMethodGroup,
+        implementation: &CheckedImplementationFact,
+    ) -> Result<(), Error> {
+        let mut argument_sort = None;
+        for equation in &group.equations {
+            self.meter.charge(1, equation.span)?;
+            if !self.uses_contract_except(vec![&equation.body], equation.span, None, true)? {
+                continue;
+            }
+            if argument_sort.is_none() {
+                self.meter
+                    .charge(implementation.methods.len(), equation.span)?;
+                let checked = implementation
+                    .methods
+                    .iter()
+                    .find(|method| {
+                        group.identity == Some(method.id) && group.binder.id == method.binder
+                    })
+                    .ok_or_else(|| {
+                        Error::invalid(
+                            equation.span,
+                            "the checked implementation method is unavailable",
+                        )
+                    })?;
+                let view = checked.scheme.value_type.function_view().ok_or_else(|| {
+                    Error::invalid(
+                        equation.span,
+                        "a contract call requires a statically visible argument",
+                    )
+                })?;
+                argument_sort = Some(self.sort(view.domain(), equation.span, &mut Vec::new())?);
+            }
+            let [pattern] = equation.patterns.as_slice() else {
+                return Err(Error::invalid(
+                    equation.span,
+                    "a contract requires one whole-argument pattern",
+                ));
+            };
+            let pattern = Self::pattern(pattern)?;
+            let previous_owner = self.owner.replace(group.binder.id);
+            let previous_owner_is_method = std::mem::replace(&mut self.owner_is_method, true);
+            let previous_conditions = std::mem::take(&mut self.active_law_conditions);
+            let result = self.check_input_paths(
+                None,
+                argument_sort.as_ref().expect("checked method argument"),
+                &pattern,
+                equation.body.span,
+                |checker, path| checker.body(&equation.body, path, BodyPosition::Result),
+            );
+            self.active_law_conditions = previous_conditions;
+            self.owner_is_method = previous_owner_is_method;
+            self.owner = previous_owner;
+            result?;
+        }
+        Ok(())
+    }
+
     fn has_direct_block_assumption(definition: &ResolvedDefinitionKind) -> bool {
         match definition {
             ResolvedDefinitionKind::Equational(global) => {
@@ -731,7 +862,7 @@ impl Checker<'_> {
             || argument.global_binder() != Some(parameter.id)
             || !self.signatures.contains_key(&subject)
             || !guard.matches_target(self.module, subject)
-            || self.uses_contract_except(vec![&equation.body], at, Some(&call.function))?
+            || self.uses_contract_except(vec![&equation.body], at, Some(&call.function), false)?
         {
             return Err(invalid());
         }
@@ -783,7 +914,14 @@ impl Checker<'_> {
             let sorts = proof
                 .types
                 .iter()
-                .map(|ty| self.sort(&ty.ty, ty.span, &mut Vec::new()))
+                .map(|ty| {
+                    self.sort_in_context(
+                        &ty.ty,
+                        ty.span,
+                        &mut Vec::new(),
+                        law.parameters.is_empty(),
+                    )
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             self.law_types.extend(
                 law.types
@@ -2127,45 +2265,750 @@ impl Checker<'_> {
             total_symbol: None,
         })
     }
-    fn collect_calls(&mut self, schemes: &[CheckedGlobalScheme]) -> Result<(), Error> {
-        let local: HashSet<_> = schemes.iter().map(|scheme| scheme.binder).collect();
-        for (definition, scheme) in self.module.definitions().iter().zip(schemes) {
-            let mut pending = Self::definition_expressions(&definition.kind);
-            let mut references = Vec::new();
-            while let Some(expression) = pending.pop() {
-                self.meter.charge(1, expression.span)?;
-                if let ResolvedExprKind::Occurrence(occurrence) = &expression.kind
-                    && let Some(target) = occurrence.global_binder()
-                    && local.contains(&target)
-                {
-                    references.push(target);
-                }
-                Self::visit_children(expression, &mut pending);
+    fn checked_callbacks(
+        &mut self,
+        definition: &ResolvedDefinitionKind,
+        scheme: &CheckedGlobalScheme,
+    ) -> Result<Vec<(RequirementId, MethodId)>, Error> {
+        let module = self.module;
+        let schemes = self.schemes;
+        self.meter.charge(
+            scheme.scheme.requirements.len(),
+            scheme.origin.primary_span(),
+        )?;
+        let mut pending: Vec<_> = scheme
+            .scheme
+            .requirements
+            .iter()
+            .map(|requirement| (definition, requirement, requirement.id))
+            .collect();
+        let mut seen = HashSet::new();
+        let mut callbacks = BTreeSet::new();
+        while let Some((definition, current, root)) = pending.pop() {
+            self.meter.charge(1, current.span)?;
+            if !seen.insert((current.id, root)) {
+                continue;
             }
-            self.calls.insert(scheme.binder, references);
+            let mut expressions = Self::definition_expressions(definition);
+            while let Some(expression) = expressions.pop() {
+                let at = expression.span;
+                self.meter.charge(1, at)?;
+                Self::visit_children(expression, &mut expressions);
+                let ResolvedExprKind::Apply(call) = &expression.kind else {
+                    continue;
+                };
+                let ResolvedExprKind::Occurrence(callee) = &call.function.kind else {
+                    continue;
+                };
+                match callee.term {
+                    ResolvedTermName::Method(method)
+                        if method.interface() == current.interface() =>
+                    {
+                        let Some(checked) = Self::checked_method_occurrence(
+                            self.selections,
+                            self.evidence_work,
+                            callee,
+                            method,
+                            at,
+                        )?
+                        else {
+                            continue;
+                        };
+                        if self.uses_callback_requirement(&checked, current, Some(method), at)? {
+                            callbacks.insert((root, method));
+                        }
+                    }
+                    ResolvedTermName::Global(target) if !callee.checked_evidence().is_empty() => {
+                        if target.module() == Some(module.module()) {
+                            self.meter.charge(schemes.len(), at)?;
+                            let Some(index) =
+                                schemes.iter().position(|scheme| scheme.binder == target)
+                            else {
+                                continue;
+                            };
+                            let requirements = &schemes[index].scheme.requirements;
+                            let slots = callee.checked_evidence();
+                            if requirements.len() != slots.len() {
+                                return Err(Error::invalid(
+                                    at,
+                                    "the callable lacks its checked callback requirement",
+                                ));
+                            }
+                            self.meter.charge(requirements.len(), at)?;
+                            for (requirement, slot) in requirements.iter().zip(slots) {
+                                if requirement.interface() != current.interface() {
+                                    continue;
+                                }
+                                let checked = self
+                                    .selections
+                                    .occurrence(slot.storage_id(), None, self.evidence_work)
+                                    .map_err(|error| Self::ground_evidence_error(error, at))?;
+                                if self.uses_callback_requirement(&checked, current, None, at)? {
+                                    pending.push((
+                                        &module.definitions()[index].kind,
+                                        requirement,
+                                        root,
+                                    ));
+                                }
+                            }
+                        } else if let Some(signature) =
+                            module.imported_facts().contracts.get(&target)
+                        {
+                            self.meter.charge(signature.callbacks.len(), at)?;
+                            for &(requirement, method) in &signature.callbacks {
+                                if method.interface() != current.interface() {
+                                    continue;
+                                }
+                                let malformed = || {
+                                    Error::invalid(
+                                        at,
+                                        "the callable contract has invalid checked callback evidence",
+                                    )
+                                };
+                                if requirement.owner() != RequirementOwner::Global(target) {
+                                    return Err(malformed());
+                                }
+                                let slot = callee
+                                    .checked_evidence()
+                                    .get(requirement.declaration() as usize)
+                                    .ok_or_else(malformed)?;
+                                let checked = self
+                                    .selections
+                                    .occurrence(slot.storage_id(), None, self.evidence_work)
+                                    .map_err(|error| Self::ground_evidence_error(error, at))?;
+                                if self.uses_callback_requirement(
+                                    &checked,
+                                    current,
+                                    Some(method),
+                                    at,
+                                )? {
+                                    callbacks.insert((root, method));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(callbacks.into_iter().collect())
+    }
+
+    fn uses_callback_requirement(
+        &mut self,
+        checked: &PendingOccurrence<'_>,
+        source: &crate::interface::CheckedRequirement,
+        method: Option<MethodId>,
+        at: Span,
+    ) -> Result<bool, Error> {
+        let Some(EvidenceNode::Abstract {
+            requirement,
+            methods,
+        }) = checked.selection.node(checked.selection.root())
+        else {
+            return Ok(false);
+        };
+        if requirement != source.id {
+            return Ok(false);
+        }
+        if let Some(method) = method {
+            self.meter.charge(methods.len(), at)?;
+            if !methods.contains(&method) {
+                return Err(Error::invalid(
+                    at,
+                    "the callable lacks its checked callback method",
+                ));
+            }
+        }
+        if checked.application.interface() != source.interface() {
+            return Err(Error::invalid(
+                at,
+                "the callable lacks its checked callback requirement",
+            ));
+        }
+        Ok(true)
+    }
+
+    fn collect_calls(
+        &mut self,
+        schemes: &[CheckedGlobalScheme],
+        implementations: &[CheckedImplementationFact],
+    ) -> Result<LocalCallGraph, Error> {
+        let module = self.module;
+        self.meter.charge(schemes.len(), module.span())?;
+        let mut binders: Vec<_> = schemes.iter().map(|scheme| scheme.binder).collect();
+        let globals: HashMap<_, _> = binders
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(index, binder)| (binder, index))
+            .collect();
+        let mut methods = LocalCallMethods::default();
+        for implementation in implementations {
+            self.meter.charge(
+                implementation
+                    .methods
+                    .len()
+                    .saturating_add(implementation.prerequisites.len())
+                    .saturating_add(1),
+                implementation.span,
+            )?;
+            methods.requirements.extend(
+                implementation
+                    .prerequisites
+                    .iter()
+                    .map(|requirement| (requirement.id, requirement.application())),
+            );
+            for method in &implementation.methods {
+                methods.vertices.insert(method.id, binders.len());
+                methods
+                    .candidates
+                    .entry(method.method)
+                    .or_default()
+                    .push((binders.len(), implementation));
+                binders.push(method.binder);
+            }
+        }
+        if !methods.vertices.is_empty() {
+            for scheme in schemes {
+                self.meter
+                    .charge(scheme.scheme.requirements.len(), module.span())?;
+                methods.requirements.extend(
+                    scheme
+                        .scheme
+                        .requirements
+                        .iter()
+                        .map(|requirement| (requirement.id, requirement.application())),
+                );
+            }
+        }
+        let mut calls = vec![Vec::new(); binders.len()];
+        for (index, definition) in module.definitions().iter().enumerate() {
+            calls[index] = self.collect_body_calls(
+                Self::definition_expressions(&definition.kind),
+                &globals,
+                &methods,
+            )?;
+        }
+        for implementation in module.implementations() {
+            self.meter.charge(
+                implementation.method_groups.len().saturating_add(1),
+                implementation.span,
+            )?;
+            for group in &implementation.method_groups {
+                let index = group
+                    .identity
+                    .and_then(|method| methods.vertices.get(&method).copied())
+                    .filter(|&index| binders[index] == group.binder.id)
+                    .ok_or_else(|| {
+                        Error::invalid(
+                            group.span,
+                            "the checked implementation method is unavailable",
+                        )
+                    })?;
+                self.meter.charge(group.equations.len(), group.span)?;
+                calls[index] = self.collect_body_calls(
+                    group
+                        .equations
+                        .iter()
+                        .map(|equation| &equation.body)
+                        .collect(),
+                    &globals,
+                    &methods,
+                )?;
+            }
+        }
+        Ok(LocalCallGraph {
+            binders,
+            calls,
+            method_vertices: methods.vertices,
+        })
+    }
+
+    fn collect_body_calls(
+        &mut self,
+        mut pending: Vec<&ResolvedExpr>,
+        globals: &HashMap<BinderId, usize>,
+        methods: &LocalCallMethods<'_>,
+    ) -> Result<Vec<usize>, Error> {
+        let mut references = Vec::new();
+        while let Some(expression) = pending.pop() {
+            self.meter.charge(1, expression.span)?;
+            if let ResolvedExprKind::Occurrence(occurrence) = &expression.kind {
+                let at = expression.span;
+                match occurrence.term {
+                    ResolvedTermName::Global(target) => {
+                        if let Some(&index) = globals.get(&target) {
+                            references.push(index);
+                        } else if !methods.vertices.is_empty()
+                            && target
+                                .module()
+                                .is_some_and(|module| module != self.module.module())
+                        {
+                            // The external body can dispatch through the evidence we pass it.
+                            for slot in occurrence.checked_evidence() {
+                                self.meter.charge(1, at)?;
+                                let checked = self
+                                    .selections
+                                    .occurrence(slot.storage_id(), None, self.evidence_work)
+                                    .map_err(|error| Self::ground_evidence_error(error, at))?;
+                                self.collect_evidence_calls(
+                                    checked.selection,
+                                    &[checked.selection.root()],
+                                    methods,
+                                    &mut references,
+                                    at,
+                                )?;
+                            }
+                        }
+                    }
+                    ResolvedTermName::Method(method) if !methods.vertices.is_empty() => {
+                        self.collect_method_calls(
+                            occurrence,
+                            method,
+                            methods,
+                            &mut references,
+                            at,
+                        )?;
+                    }
+                    ResolvedTermName::Method(_) => {}
+                }
+            }
+            Self::visit_children(expression, &mut pending);
+        }
+        Ok(references)
+    }
+
+    fn collect_method_calls(
+        &mut self,
+        occurrence: &ResolvedOccurrence,
+        method: MethodId,
+        local_methods: &LocalCallMethods<'_>,
+        references: &mut Vec<usize>,
+        at: Span,
+    ) -> Result<(), Error> {
+        if let Some(checked) = Self::checked_method_occurrence(
+            self.selections,
+            self.evidence_work,
+            occurrence,
+            method,
+            at,
+        )? {
+            match checked.selection.node(checked.selection.root()) {
+                Some(EvidenceNode::Implementation {
+                    methods,
+                    prerequisites,
+                    ..
+                }) => {
+                    self.meter.charge(methods.len(), at)?;
+                    if let Some(selected) =
+                        Self::implementation_method_identity(&checked, method, at)?
+                    {
+                        if let Some(&index) = local_methods.vertices.get(&selected) {
+                            references.push(index);
+                            return Ok(());
+                        }
+                        return self.collect_evidence_calls(
+                            checked.selection,
+                            prerequisites,
+                            local_methods,
+                            references,
+                            at,
+                        );
+                    }
+                }
+                // `visit_block` already walks supplied lexical method bodies.
+                Some(EvidenceNode::Lexical { .. }) => return Ok(()),
+                Some(EvidenceNode::Abstract { .. }) => {
+                    return self.collect_method_candidates(
+                        &[method],
+                        Some(checked.application),
+                        local_methods,
+                        references,
+                        at,
+                    );
+                }
+                None => {}
+            }
+        }
+        self.collect_method_candidates(&[method], None, local_methods, references, at)
+    }
+
+    fn collect_evidence_calls(
+        &mut self,
+        selection: &EvidenceSelection,
+        roots: &[EvidenceNodeId],
+        local_methods: &LocalCallMethods<'_>,
+        references: &mut Vec<usize>,
+        at: Span,
+    ) -> Result<(), Error> {
+        self.meter.charge(roots.len(), at)?;
+        let mut pending = roots.to_vec();
+        let mut seen = HashSet::new();
+        while let Some(node) = pending.pop() {
+            if !seen.insert(node) {
+                continue;
+            }
+            let evidence = selection.node(node).ok_or_else(|| {
+                Error::invalid(
+                    at,
+                    "ordinary checking did not establish the method selection",
+                )
+            })?;
+            match evidence {
+                EvidenceNode::Implementation {
+                    methods,
+                    prerequisites,
+                    ..
+                } => {
+                    self.meter
+                        .charge(methods.len().saturating_add(prerequisites.len()), at)?;
+                    references.extend(
+                        methods
+                            .iter()
+                            .filter_map(|id| local_methods.vertices.get(id)),
+                    );
+                    pending.extend(prerequisites);
+                }
+                EvidenceNode::Abstract {
+                    requirement,
+                    methods,
+                } => {
+                    self.collect_method_candidates(
+                        methods,
+                        local_methods.requirements.get(&requirement).copied(),
+                        local_methods,
+                        references,
+                        at,
+                    )?;
+                }
+                EvidenceNode::Lexical { .. } => {}
+            }
         }
         Ok(())
     }
 
-    fn has_normal_return_premise(&mut self, target: BinderId, span: Span) -> Result<bool, Error> {
+    fn collect_method_candidates(
+        &mut self,
+        methods: &[MethodId],
+        application: Option<&InterfaceApplication>,
+        local_methods: &LocalCallMethods<'_>,
+        references: &mut Vec<usize>,
+        at: Span,
+    ) -> Result<(), Error> {
+        let mut concrete = application;
+        if let Some(application) = application {
+            for argument in application.arguments() {
+                let has_variable = visit_argument_structure_with_budget(
+                    argument,
+                    &mut |work| self.meter.charge(work, at),
+                    |node, _| {
+                        Ok(matches!(
+                            node,
+                            TypeStructureNode::Type(Type::Variable(_) | Type::Inference(_))
+                                | TypeStructureNode::Tail(_)
+                                | TypeStructureNode::Scope(
+                                    ScopeAtom::Variable(_) | ScopeAtom::Inference(_)
+                                )
+                                | TypeStructureNode::SupportParameter(_)
+                                | TypeStructureNode::Evidence(_)
+                                | TypeStructureNode::IndexAtom(
+                                    IndexAtom::Rigid(_) | IndexAtom::Inference(_)
+                                )
+                        ))
+                    },
+                )?;
+                if has_variable {
+                    concrete = None;
+                    break;
+                }
+            }
+        }
+        let mut work = InterfaceConstraintBudget::with_limit(self.meter.remaining());
+        work.charge(methods.len())
+            .map_err(|()| Error::exhausted(at))?;
+        for method in methods {
+            if let Some(candidates) = local_methods.candidates.get(method) {
+                work.charge(candidates.len())
+                    .map_err(|()| Error::exhausted(at))?;
+                for &(index, implementation) in candidates {
+                    if let Some(application) = concrete {
+                        let matches = if implementation.head_parameters.is_empty() {
+                            same_applications_with_constraint_budget(
+                                implementation.application(),
+                                application,
+                                &mut work,
+                            )
+                            .map_err(|_| Error::exhausted(at))?
+                        } else {
+                            self.generic_method_head_matches(
+                                implementation,
+                                application,
+                                &mut work,
+                                at,
+                            )?
+                        };
+                        if !matches {
+                            continue;
+                        }
+                    }
+                    references.push(index);
+                }
+            }
+        }
+        self.meter.charge(work.used(), at)
+    }
+
+    fn generic_method_head_matches(
+        &mut self,
+        implementation: &CheckedImplementationFact,
+        application: &InterfaceApplication,
+        work: &mut InterfaceConstraintBudget,
+        at: Span,
+    ) -> Result<bool, Error> {
+        use crate::interface::{
+            HeadMatchFailure, InterfaceOperationWork, authenticate_implementation_application_goal,
+            match_implementation_application_head_against_canonical_goal,
+        };
+
+        let candidate = implementation.application();
+        if candidate.interface() != application.interface()
+            || candidate.arguments().len() != application.arguments().len()
+        {
+            return Ok(false);
+        }
+
+        let candidate_count = candidate.arguments().len();
+        let goal_count = application.arguments().len();
+        let parameter_count = implementation.head_parameters.len();
+        work.charge(
+            candidate_count
+                .saturating_add(goal_count)
+                .saturating_add(parameter_count),
+        )
+        .map_err(|()| Error::exhausted(at))?;
+        let mut candidate_roots = Vec::new();
+        candidate_roots
+            .try_reserve_exact(candidate_count)
+            .map_err(|_| Error::exhausted(at))?;
+        candidate_roots.extend(candidate.arguments());
+        let mut goal_roots = Vec::new();
+        goal_roots
+            .try_reserve_exact(goal_count)
+            .map_err(|_| Error::exhausted(at))?;
+        goal_roots.extend(application.arguments());
+        let mut parameters = Vec::new();
+        parameters
+            .try_reserve_exact(parameter_count)
+            .map_err(|_| Error::exhausted(at))?;
+        parameters.extend(
+            implementation
+                .head_parameters
+                .iter()
+                .map(|parameter| parameter.id),
+        );
+
+        let matched = authenticate_implementation_application_goal(
+            self.registry,
+            InterfaceOperationWork::new(at, work, self.evidence_work),
+            &goal_roots,
+        )
+        .and_then(|goal| {
+            match_implementation_application_head_against_canonical_goal(
+                self.registry,
+                InterfaceOperationWork::new(at, work, self.evidence_work),
+                &parameters,
+                &candidate_roots,
+                &goal,
+            )
+        });
+        match matched {
+            Ok(substitution) => Ok(substitution.is_some()),
+            Err(HeadMatchFailure::ConstraintResource | HeadMatchFailure::TypeResource) => {
+                Err(Error::exhausted(at))
+            }
+            // Only a checked mismatch can remove a possible dispatch edge.
+            Err(HeadMatchFailure::InvalidState | HeadMatchFailure::Kind(_)) => Ok(true),
+        }
+    }
+
+    fn call_order(
+        &mut self,
+        schemes: &[CheckedGlobalScheme],
+        implementations: &[CheckedImplementationFact],
+    ) -> Result<Vec<usize>, Error> {
+        let at = self.module.span();
+        let LocalCallGraph {
+            binders,
+            calls,
+            method_vertices,
+        } = self.collect_calls(schemes, implementations)?;
+        let (component_of, count) = self.call_components(&calls, at)?;
+
+        let mut members = vec![Vec::new(); count];
+        let mut dependents = vec![Vec::new(); count];
+        let mut remaining = vec![0; count];
+        for (caller, callees) in calls.iter().enumerate() {
+            self.meter.charge(callees.len().saturating_add(1), at)?;
+            let component = component_of[caller];
+            members[component].push(caller);
+            for &callee in callees {
+                let dependency = component_of[callee];
+                if component != dependency {
+                    remaining[component] += 1;
+                    dependents[dependency].push(component);
+                }
+            }
+        }
+
+        // A component becomes ready after all its external callees. Choose
+        // the first declaration among ready groups and within each group.
+        self.meter.charge(count.saturating_mul(2), at)?;
+        let mut ready: BTreeSet<_> = (0..count)
+            .filter(|&component| remaining[component] == 0)
+            .map(|component| (members[component][0], component))
+            .collect();
+        let mut order = Vec::with_capacity(schemes.len());
+        while let Some((_, component)) = ready.pop_first() {
+            // Methods contribute dependency edges. Their call checks run
+            // after global postconditions because methods publish no return facts.
+            order.extend(
+                members[component]
+                    .iter()
+                    .copied()
+                    .filter(|&index| index < schemes.len()),
+            );
+            for &dependent in &dependents[component] {
+                remaining[dependent] -= 1;
+                if remaining[dependent] == 0 {
+                    ready.insert((members[dependent][0], dependent));
+                }
+            }
+        }
+
+        self.meter.charge(method_vertices.len(), at)?;
+        self.method_component = method_vertices
+            .into_iter()
+            .map(|(method, index)| (method, component_of[index]))
+            .collect();
+        self.call_component = binders.into_iter().zip(component_of).collect();
+        Ok(order)
+    }
+
+    fn call_components(
+        &mut self,
+        calls: &[Vec<usize>],
+        at: Span,
+    ) -> Result<(Vec<usize>, usize), Error> {
+        let mut callers = vec![Vec::new(); calls.len()];
+        for (caller, callees) in calls.iter().enumerate() {
+            // Charge the transpose and both passes over the vertices and edges.
+            self.meter
+                .charge(callees.len().saturating_add(1).saturating_mul(3), at)?;
+            for &callee in callees {
+                callers[callee].push(caller);
+            }
+        }
+
+        // Kosaraju's first pass finishes a vertex after its outgoing edges.
+        let mut finished = Vec::with_capacity(calls.len());
+        let mut unseen = vec![true; calls.len()];
+        let mut path = Vec::new();
+        for (root, callees) in calls.iter().enumerate() {
+            if !std::mem::take(&mut unseen[root]) {
+                continue;
+            }
+            path.push((root, callees.iter()));
+            while let Some((caller, callees)) = path.last_mut() {
+                if let Some(&callee) = callees.next() {
+                    if std::mem::take(&mut unseen[callee]) {
+                        path.push((callee, calls[callee].iter()));
+                    }
+                } else {
+                    finished.push(*caller);
+                    path.pop();
+                }
+            }
+        }
+
+        // In reverse finishing order, a walk on the transpose reaches exactly
+        // the unassigned vertices of the current strongly connected component.
+        let mut component_of = vec![usize::MAX; calls.len()];
+        let mut count = 0;
+        let mut pending = Vec::new();
+        for root in finished.into_iter().rev() {
+            if component_of[root] != usize::MAX {
+                continue;
+            }
+            component_of[root] = count;
+            pending.push(root);
+            while let Some(callee) = pending.pop() {
+                for &caller in &callers[callee] {
+                    if component_of[caller] == usize::MAX {
+                        component_of[caller] = count;
+                        pending.push(caller);
+                    }
+                }
+            }
+            count += 1;
+        }
+        Ok((component_of, count))
+    }
+
+    fn has_normal_return_premise(
+        &mut self,
+        target: BinderId,
+        occurrence: &ResolvedOccurrence,
+        signature: &ContractSignature,
+        at: Span,
+    ) -> Result<bool, Error> {
         if !self.established.contains_key(&target) {
             return Ok(false);
         }
-        let Some(owner) = self.owner.filter(|owner| owner.module() == target.module()) else {
+        let Some(owner) = self.owner else {
             return Ok(true);
         };
-        let mut pending = vec![target];
-        let mut seen = HashSet::new();
-        while let Some(binder) = pending.pop() {
-            self.meter.charge(1, span)?;
-            if binder == owner {
-                return Ok(false);
+        let caller = self.call_component.get(&owner).copied();
+        if owner.module() == target.module() {
+            // Same-module bodies may use a return fact only across known components.
+            return Ok(caller
+                .zip(self.call_component.get(&target).copied())
+                .is_some_and(|(caller, callee)| caller != callee));
+        }
+        let Some(caller) = caller else {
+            return Ok(true);
+        };
+        for &(requirement, method) in &signature.callbacks {
+            self.meter.charge(1, at)?;
+            let malformed = || {
+                Error::invalid(
+                    at,
+                    "the callable contract has invalid checked callback evidence",
+                )
+            };
+            if requirement.owner() != RequirementOwner::Global(target) {
+                return Err(malformed());
             }
-            if seen.insert(binder)
-                && let Some(references) = self.calls.get(&binder)
+            let slot = occurrence
+                .checked_evidence()
+                .get(requirement.declaration() as usize)
+                .ok_or_else(malformed)?;
+            let checked = self
+                .selections
+                .occurrence(slot.storage_id(), None, self.evidence_work)
+                .map_err(|error| Self::ground_evidence_error(error, at))?;
+            if checked.application.interface() != method.interface() {
+                return Err(malformed());
+            }
+            if let Some(EvidenceNode::Implementation { methods, .. }) =
+                checked.selection.node(checked.selection.root())
             {
-                self.meter.charge(references.len(), span)?;
-                pending.extend(references.iter().copied());
+                self.meter.charge(methods.len(), at)?;
+                let selected = Self::implementation_method_identity(&checked, method, at)?
+                    .ok_or_else(malformed)?;
+                if self.method_component.get(&selected) == Some(&caller) {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
@@ -2212,7 +3055,7 @@ impl Checker<'_> {
     }
 
     fn uses_contract(&mut self, pending: Vec<&ResolvedExpr>, at: Span) -> Result<bool, Error> {
-        self.uses_contract_except(pending, at, None)
+        self.uses_contract_except(pending, at, None, false)
     }
 
     fn uses_contract_except(
@@ -2220,7 +3063,9 @@ impl Checker<'_> {
         mut pending: Vec<&ResolvedExpr>,
         at: Span,
         permitted: Option<&ResolvedExpr>,
+        reject_transport: bool,
     ) -> Result<bool, Error> {
+        let mut needs_proof = false;
         while let Some(expression) = pending.pop() {
             self.meter.charge(1, at)?;
             if permitted.is_some_and(|permitted| std::ptr::eq(expression, permitted)) {
@@ -2236,23 +3081,32 @@ impl Checker<'_> {
                 && let Some(signature) = callee
                     .global_binder()
                     .and_then(|id| self.signatures.get(&id))
-                && signature.clauses.requires.is_none()
-                && matches!(signature.argument_sort, Sort::Unit | Sort::Bool | Sort::Int)
             {
-                self.meter.charge(1, at)?;
-                pending.push(&call.argument);
-                continue;
+                let requires_check = signature.clauses.requires.is_some()
+                    || !matches!(signature.argument_sort, Sort::Unit | Sort::Bool | Sort::Int);
+                if reject_transport || !requires_check {
+                    needs_proof |= requires_check;
+                    self.meter.charge(1, at)?;
+                    pending.push(&call.argument);
+                    continue;
+                }
             }
             if let ResolvedExprKind::Occurrence(occurrence) = &expression.kind
                 && occurrence
                     .global_binder()
                     .is_some_and(|id| self.signatures.contains_key(&id))
             {
+                if reject_transport {
+                    return Err(Error::invalid(
+                        expression.span,
+                        "a contracted callable requires a direct call",
+                    ));
+                }
                 return Ok(true);
             }
             Self::visit_children(expression, &mut pending);
         }
-        Ok(false)
+        Ok(needs_proof)
     }
 
     fn visit_children<'a>(expression: &'a ResolvedExpr, pending: &mut Vec<&'a ResolvedExpr>) {
@@ -2317,6 +3171,22 @@ impl Checker<'_> {
         let ResolvedTermName::Method(method) = occurrence.term else {
             return Ok(None);
         };
+        let Some(checked) =
+            Self::checked_method_occurrence(selections, evidence_work, occurrence, method, at)?
+        else {
+            return Ok(None);
+        };
+        let identity = Self::implementation_method_identity(&checked, method, at)?;
+        Ok(identity.map(|id| (checked, id)))
+    }
+
+    fn checked_method_occurrence<'s>(
+        selections: &'s PendingEvidencePublication,
+        evidence_work: &mut TypeWorkBudget,
+        occurrence: &ResolvedOccurrence,
+        method: MethodId,
+        at: Span,
+    ) -> Result<Option<PendingOccurrence<'s>>, Error> {
         let [slot] = occurrence.checked_evidence() else {
             return Ok(None);
         };
@@ -2329,6 +3199,14 @@ impl Checker<'_> {
                     "ordinary checking did not establish the method selection",
                 ),
             })?;
+        Ok(Some(checked))
+    }
+
+    fn implementation_method_identity(
+        checked: &PendingOccurrence<'_>,
+        method: MethodId,
+        at: Span,
+    ) -> Result<Option<ImplMethodId>, Error> {
         let Some(EvidenceNode::Implementation {
             implementation,
             methods,
@@ -2349,7 +3227,7 @@ impl Checker<'_> {
                 "selected evidence does not supply one method identity for its implementation",
             ));
         }
-        Ok(Some((checked, *identity)))
+        Ok(Some(*identity))
     }
 
     fn evaluate_selected_method(
@@ -2611,6 +3489,47 @@ impl Checker<'_> {
     }
 
     fn sort(&mut self, ty: &Type, span: Span, visiting: &mut Vec<DataSort>) -> Result<Sort, Error> {
+        let mut projection = SortProjection {
+            allowed: true,
+            used: false,
+        };
+        let sort = self.build_sort(ty, span, visiting, &mut projection)?;
+        // A newly admitted recursive shape needs finiteness evidence at each
+        // runtime crossing. A projected constructor family alone cannot supply it.
+        if projection.used && self.sort_has_recursive_reference(&sort, span)? {
+            return Err(Error::invalid(
+                span,
+                "a projected recursive logical sort requires checked finiteness at runtime",
+            ));
+        }
+        Ok(sort)
+    }
+
+    fn sort_in_context(
+        &mut self,
+        ty: &Type,
+        span: Span,
+        visiting: &mut Vec<DataSort>,
+        allow_defining_family: bool,
+    ) -> Result<Sort, Error> {
+        self.build_sort(
+            ty,
+            span,
+            visiting,
+            &mut SortProjection {
+                allowed: allow_defining_family,
+                used: false,
+            },
+        )
+    }
+
+    fn build_sort(
+        &mut self,
+        ty: &Type,
+        span: Span,
+        visiting: &mut Vec<DataSort>,
+        projection: &mut SortProjection,
+    ) -> Result<Sort, Error> {
         self.meter.charge(1, span)?;
         Ok(match ty {
             Type::Unit => Sort::Unit,
@@ -2620,10 +3539,12 @@ impl Checker<'_> {
             Type::Tuple(items) => Sort::Tuple(
                 items
                     .iter()
-                    .map(|ty| self.sort(ty, span, visiting))
+                    .map(|ty| self.build_sort(ty, span, visiting, projection))
                     .collect::<Result<_, _>>()?,
             ),
-            Type::Nominal(_) | Type::Application(_, _) => self.nominal_sort(ty, span, visiting)?,
+            Type::Nominal(_) | Type::Application(_, _) => {
+                self.nominal_sort(ty, span, visiting, projection)?
+            }
             _ => {
                 return Err(Error::invalid(
                     span,
@@ -2633,11 +3554,61 @@ impl Checker<'_> {
         })
     }
 
+    fn verified_sort_index(
+        &mut self,
+        summary: &crate::core::VerifiedModuleSummary,
+        span: Span,
+    ) -> Result<&VerifiedSortIndex, Error> {
+        use std::collections::hash_map::Entry;
+
+        Ok(
+            match self.verified_sort_indexes.entry(summary.module_id()) {
+                Entry::Occupied(index) => index.into_mut(),
+                Entry::Vacant(slot) => {
+                    self.meter.charge(
+                        summary
+                            .nominals()
+                            .len()
+                            .saturating_add(summary.constructors().len()),
+                        span,
+                    )?;
+                    let mut nominals = HashMap::new();
+                    nominals
+                        .try_reserve(summary.nominals().len())
+                        .map_err(|_| Error::exhausted(span))?;
+                    nominals.extend(
+                        summary
+                            .nominals()
+                            .iter()
+                            .enumerate()
+                            .map(|(index, fact)| (fact.id, index)),
+                    );
+                    let mut constructors = HashMap::new();
+                    constructors
+                        .try_reserve(summary.constructors().len())
+                        .map_err(|_| Error::exhausted(span))?;
+                    constructors.extend(
+                        summary
+                            .constructors()
+                            .iter()
+                            .enumerate()
+                            .map(|(index, fact)| (fact.id, index)),
+                    );
+                    slot.insert(VerifiedSortIndex {
+                        nominals,
+                        constructors,
+                    })
+                }
+            },
+        )
+    }
+
     fn nominal_sort(
         &mut self,
         ty: &Type,
         span: Span,
         visiting: &mut Vec<DataSort>,
+        projection: &mut SortProjection,
     ) -> Result<Sort, Error> {
         if visiting.len() >= 32 {
             return Err(Error::exhausted(span));
@@ -2676,35 +3647,90 @@ impl Checker<'_> {
             }
             return Ok(Sort::Reference(previous.clone()));
         }
-        let parameters = self
-            .registry
-            .nominal_parameters(owner)
-            .ok_or_else(|| Error::invalid(span, "logical data type has no resolved declaration"))?;
-        let data = self
-            .registry
-            .nominal(owner)
-            .filter(|data| {
-                !owner.is_lexical()
-                    && data.declaration_kind == ResolvedNominalDeclarationKind::Data
-                    && data.usage == crate::types::ValueUsage::Unrestricted
-                    && !data.constructors.is_empty()
-                    && parameters.len() == actuals.len()
-                    && parameters
-                        .iter()
-                        .all(|parameter| parameter.kind != Kind::Scope)
-            })
-            .ok_or_else(|| {
-                Error::invalid(
-                    span,
-                    "type has no admitted unrestricted logical constructor family",
+        let unavailable = || {
+            Error::invalid(
+                span,
+                "type has no admitted unrestricted logical constructor family",
+            )
+        };
+        fn complete_family(
+            registry: &ResolvedRegistry,
+            owner: NominalTypeId,
+        ) -> Option<(&ResolvedRegistry, &crate::resolved::ResolvedNominalType)> {
+            let data = registry.nominal(owner)?;
+            (!data.constructors.is_empty()).then_some((registry, data))
+        }
+
+        let mut resolved = complete_family(self.registry, owner);
+        let mut verified = None;
+        if resolved.is_none() && projection.allowed && !owner.is_lexical() {
+            projection.used = true;
+            let module = self.module;
+            let sources = module.defining_sort_sources();
+            self.meter.charge(sources.len(), span)?;
+            let source = sources
+                .iter()
+                .find(|(module, _)| *module == owner.module())
+                .map(|(_, source)| source);
+            match source {
+                Some(super::DefiningSortSource::Checked(registry)) => {
+                    resolved = complete_family(registry, owner);
+                }
+                Some(super::DefiningSortSource::Verified(summary))
+                    if summary.module_id() == owner.module() =>
+                {
+                    let index = self.verified_sort_index(summary, span)?;
+                    verified = index
+                        .nominals
+                        .get(&owner)
+                        .map(|&position| (summary.as_ref(), &summary.nominals()[position]));
+                }
+                _ => {}
+            }
+        }
+        let (kind, usage, family, resolved_parameters, verified_parameters) =
+            if let Some((registry, data)) = resolved {
+                (
+                    data.declaration_kind,
+                    data.usage,
+                    data.constructors.as_ref(),
+                    registry.nominal_parameters(owner).ok_or_else(unavailable)?,
+                    &[][..],
                 )
-            })?;
+            } else if let Some((_, data)) = verified
+                && data.parameter_count == data.parameters.len()
+            {
+                (
+                    data.declaration_kind,
+                    data.usage,
+                    data.constructors.as_ref(),
+                    &[][..],
+                    data.parameters.as_ref(),
+                )
+            } else {
+                return Err(unavailable());
+            };
+        if owner.is_lexical()
+            || kind != ResolvedNominalDeclarationKind::Data
+            || usage != crate::types::ValueUsage::Unrestricted
+            || family.is_empty()
+            || resolved_parameters.len() + verified_parameters.len() != actuals.len()
+        {
+            return Err(unavailable());
+        }
+        let parameters = resolved_parameters
+            .iter()
+            .map(|parameter| (parameter.id, &parameter.kind))
+            .chain(verified_parameters.iter().map(|(id, kind)| (*id, kind)));
         let mut constructor_types = HashMap::new();
-        for (parameter, actual) in parameters.iter().zip(actuals.into_iter().rev()) {
+        for ((parameter, kind), actual) in parameters.zip(actuals.into_iter().rev()) {
+            if *kind == Kind::Scope {
+                return Err(unavailable());
+            }
             let actual =
                 crate::types::clone_type_with_budget(actual, &mut TypeWorkBudget::default())
                     .map_err(|()| Error::exhausted(span))?;
-            constructor_types.insert(parameter.id, actual);
+            constructor_types.insert(parameter, actual);
         }
         let instance = DataSort {
             owner,
@@ -2712,14 +3738,25 @@ impl Checker<'_> {
         };
         visiting.push(instance.clone());
         let mut constructors = Vec::new();
-        for id in &data.constructors {
+        for id in family {
             self.meter.charge(1, span)?;
-            let constructor = self
-                .registry
-                .constructor(*id)
-                .ok_or_else(|| Error::invalid(span, "logical constructor is unavailable"))?;
-            let payload = constructor
-                .payload
+            let payload = if let Some((registry, _)) = resolved {
+                registry
+                    .constructor(*id)
+                    .filter(|constructor| constructor.owner == owner)
+                    .map(|constructor| &constructor.payload)
+            } else if let Some((summary, _)) = verified {
+                self.verified_sort_indexes
+                    .get(&owner.module())
+                    .and_then(|index| index.constructors.get(id))
+                    .map(|&index| &summary.constructors()[index])
+                    .filter(|constructor| constructor.owner == owner)
+                    .map(|constructor| &constructor.payload)
+            } else {
+                None
+            }
+            .ok_or_else(|| Error::invalid(span, "logical constructor is unavailable"))?;
+            let payload = payload
                 .as_ref()
                 .map(|ty| {
                     let payload = crate::types::substitute_type_variables_with(
@@ -2728,7 +3765,8 @@ impl Checker<'_> {
                         |units| self.meter.charge(units, span),
                         || Error::exhausted(span),
                     )?;
-                    self.sort(&payload, span, visiting).map(Box::new)
+                    self.build_sort(&payload, span, visiting, projection)
+                        .map(Box::new)
                 })
                 .transpose()?;
             constructors.push((*id, payload));
@@ -2824,7 +3862,12 @@ impl Checker<'_> {
         payload: Option<(Term, Sort)>,
         span: Span,
     ) -> Result<(Term, Sort), Error> {
-        let sort = self.sort(&Type::Nominal(id.owner()), span, &mut Vec::new())?;
+        let sort = self.sort_in_context(
+            &Type::Nominal(id.owner()),
+            span,
+            &mut Vec::new(),
+            self.replaying_defining_law(),
+        )?;
         let Sort::Data(_, constructors) = &sort else {
             unreachable!("nominal logical sort")
         };
@@ -3152,7 +4195,12 @@ impl Checker<'_> {
 
     fn logical_match_sort(&mut self, sort: Sort, at: Span) -> Result<Sort, Error> {
         if let Sort::Reference(data) = sort {
-            self.sort(&data.application, at, &mut Vec::new())
+            self.sort_in_context(
+                &data.application,
+                at,
+                &mut Vec::new(),
+                self.replaying_defining_law(),
+            )
         } else {
             Ok(sort)
         }
@@ -3184,6 +4232,73 @@ impl Checker<'_> {
         Ok(())
     }
 
+    fn replaying_defining_law(&self) -> bool {
+        self.inherited_law
+            .as_ref()
+            .is_some_and(|law| law.source.binder.module() != Some(self.module.module()))
+    }
+
+    fn logical_coverage_families<'sort>(
+        &mut self,
+        sort: &'sort Sort,
+        at: Span,
+    ) -> Result<ProjectedPatternFamilies<'sort>, Error> {
+        let mut families = HashMap::new();
+        let mut pending = vec![sort];
+        while let Some(sort) = pending.pop() {
+            self.meter.charge(1, at)?;
+            match sort {
+                Sort::Tuple(items) => {
+                    self.meter.charge(items.len(), at)?;
+                    pending.extend(items);
+                }
+                Sort::Data(data, members) => {
+                    let application = data.application.as_ref();
+                    crate::types::charge_type_cells(application, &mut |work| {
+                        self.meter.charge(work, at)
+                    })?;
+                    if families.contains_key(application) {
+                        continue;
+                    }
+                    if members.is_empty() {
+                        return Err(Error::invalid(
+                            at,
+                            "logical match requires a complete constructor family",
+                        ));
+                    }
+                    self.meter.charge(members.len(), at)?;
+                    families.try_reserve(1).map_err(|_| Error::exhausted(at))?;
+                    let mut family = ProjectedPatternFamily {
+                        constructors: Vec::new(),
+                        payloads: HashMap::new(),
+                    };
+                    family
+                        .constructors
+                        .try_reserve_exact(members.len())
+                        .map_err(|_| Error::exhausted(at))?;
+                    family
+                        .payloads
+                        .try_reserve(members.len())
+                        .map_err(|_| Error::exhausted(at))?;
+                    for (id, payload) in members {
+                        family.constructors.push(*id);
+                        let payload = payload
+                            .as_deref()
+                            .map(|payload| {
+                                pending.push(payload);
+                                payload.coverage_type(&mut self.meter, at)
+                            })
+                            .transpose()?;
+                        family.payloads.insert(*id, payload);
+                    }
+                    families.insert(application, family);
+                }
+                _ => {}
+            }
+        }
+        Ok(families)
+    }
+
     fn check_logical_match_coverage<T>(
         &mut self,
         sort: &Sort,
@@ -3195,6 +4310,11 @@ impl Checker<'_> {
             .iter()
             .map(|(pattern, _)| Ok(vec![self.coverage_shape(pattern, at)?]))
             .collect::<Result<Vec<_>, Error>>()?;
+        let projected = if self.replaying_defining_law() {
+            Some(self.logical_coverage_families(sort, at)?)
+        } else {
+            None
+        };
         let ty = sort.coverage_type(&mut self.meter, at)?;
         let remaining = self.meter.remaining();
         let mut budget = UsefulnessBudget::with_limit(remaining);
@@ -3202,6 +4322,7 @@ impl Checker<'_> {
             &matrix,
             std::slice::from_ref(&ty),
             self.registry,
+            projected.as_ref(),
             &mut budget,
         );
         crate::types::discard_type_iteratively(ty);
@@ -3354,7 +4475,9 @@ impl Checker<'_> {
                 let mut variables = variables.clone();
                 let mut bound = Vec::new();
                 for (id, ty) in parameters {
-                    let sort = self.sort(&ty.ty, ty.span, &mut Vec::new())?;
+                    // Quantifiers range over finite logical values without
+                    // crossing a runtime argument or result boundary.
+                    let sort = self.sort_in_context(&ty.ty, ty.span, &mut Vec::new(), true)?;
                     variables.insert(*id, sort.clone());
                     bound.push((*id, sort));
                 }
@@ -4343,6 +5466,79 @@ impl Checker<'_> {
         Ok(None)
     }
 
+    fn sort_has_recursive_reference(&mut self, sort: &Sort, at: Span) -> Result<bool, Error> {
+        let mut sorts = vec![sort];
+        while let Some(sort) = sorts.pop() {
+            self.meter.charge(1, at)?;
+            match sort {
+                Sort::Reference(_) => return Ok(true),
+                Sort::Tuple(items) => {
+                    self.meter.charge(items.len(), at)?;
+                    sorts.extend(items);
+                }
+                Sort::Data(_, members) => {
+                    self.meter.charge(members.len(), at)?;
+                    sorts.extend(members.iter().filter_map(|(_, payload)| payload.as_deref()));
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
+    fn check_method_argument_finiteness(
+        &mut self,
+        root: &Sort,
+        argument: &Value,
+        at: Span,
+    ) -> Result<(), Error> {
+        if !self.sort_has_recursive_reference(root, at)? {
+            return Ok(());
+        }
+        let open = || {
+            Error::invalid(
+                at,
+                "the method call does not establish finiteness of its argument",
+            )
+        };
+        let mut pending = vec![(root, argument)];
+        while let Some((sort, value)) = pending.pop() {
+            self.meter.charge(1, at)?;
+            if matches!(value, Value::Unknown(_) | Value::Uninterpreted(..)) {
+                if self.sort_has_recursive_reference(sort, at)? {
+                    return Err(open());
+                }
+                continue;
+            }
+            match (sort, value) {
+                (Sort::Reference(instance), value) => {
+                    root.charge_copy(|work| self.meter.charge(work, at))?;
+                    let family = root.find_data(instance).ok_or_else(open)?;
+                    pending.push((family, value));
+                }
+                (Sort::Tuple(sorts), Value::Tuple(values)) if sorts.len() == values.len() => {
+                    self.meter.charge(sorts.len(), at)?;
+                    pending.extend(sorts.iter().zip(values));
+                }
+                (Sort::Data(_, members), Value::Constructor(id, payload)) => {
+                    self.meter.charge(members.len(), at)?;
+                    let (_, field) = members
+                        .iter()
+                        .find(|(constructor, _)| constructor == id)
+                        .ok_or_else(open)?;
+                    match (field.as_deref(), payload.as_deref()) {
+                        (Some(sort), Some(value)) => pending.push((sort, value)),
+                        (None, None) => {}
+                        _ => return Err(open()),
+                    }
+                }
+                (Sort::Unit | Sort::Bool | Sort::Int | Sort::Parameter(_), _) => {}
+                _ => return Err(open()),
+            }
+        }
+        Ok(())
+    }
+
     fn call(
         &mut self,
         occurrence: &ResolvedOccurrence,
@@ -4363,6 +5559,9 @@ impl Checker<'_> {
                 "this call has no checked contract or intrinsic interpretation",
             )
         })?);
+        if self.owner_is_method {
+            self.check_method_argument_finiteness(&signature.argument_sort, &argument, span)?;
+        }
         let mut bindings = Bindings::from([(signature.arg, argument)]);
         let mut assumptions = match &signature.clauses.requires {
             Some(requires) => {
@@ -4379,11 +5578,12 @@ impl Checker<'_> {
             }
             None => Assumptions::default(),
         };
-        let mut postcondition = if self.has_normal_return_premise(binder, span)? {
-            signature.clauses.ensures.as_ref()
-        } else {
-            None
-        };
+        let mut postcondition =
+            if self.has_normal_return_premise(binder, occurrence, &signature, span)? {
+                signature.clauses.ensures.as_ref()
+            } else {
+                None
+            };
         if postcondition.is_some() {
             let retained = self
                 .established
@@ -4599,6 +5799,7 @@ mod tests {
             incremental_cache::compile_path_incremental_with_stats,
         },
         elaborate::{TypeError, TypeReason, check_module},
+        interface::MethodId,
         module::{CanonicalModuleId, ModuleRoots, discover_headers},
         resolve::{DependencyExports, resolve_module},
         resolved::CheckedModule,
@@ -5208,6 +6409,77 @@ main () = Right.step(Second)
     }
 
     #[test]
+    fn opaque_quantifier_follows_source_checked_consumer_cache_hits() {
+        use crate::driver::incremental_cache::PrebuiltCompileError;
+
+        const PROVIDER: &str = r#"no prelude
+import contracts as C
+pub opaque type Box<A> = Pack(A)
+check : Unit -> Unit
+check () = C.ready(())
+"#;
+        const ENTRY: &str = r#"no prelude
+import facade as F
+verify : Unit -> Unit ensures $proposition
+verify () = ()
+main : Unit -> Unit
+main () = verify(())
+"#;
+        let fixture = Fixture::new();
+        fs::write(
+            fixture.0.join("contracts.ash"),
+            "no prelude\npub ready : Unit -> Unit requires true\nready () = ()\n",
+        )
+        .unwrap();
+        let provider = fixture.0.join("provider.ash");
+        let facade = fixture.0.join("facade.ash");
+        let entry = fixture.0.join("entry.ash");
+        fs::write(&provider, PROVIDER).unwrap();
+        fs::write(&facade, "no prelude\npub import provider (Box)\n").unwrap();
+        fs::write(&entry, ENTRY.replace("$proposition", "true")).unwrap();
+
+        let configuration = RunConfiguration::new(entry.clone(), ModuleRoots::empty())
+            .with_cache_dir(fixture.0.join("cache"));
+        let compile = |stats: &mut IncrementalCacheStats| {
+            compile_path_incremental_with_stats(
+                configuration.clone(),
+                ProvenanceRetention::Retain,
+                None,
+                Some(stats),
+                None,
+            )
+        };
+        compile(&mut IncrementalCacheStats::default()).unwrap();
+
+        fs::write(
+            &entry,
+            ENTRY.replace("$proposition", "forall (value : F.Box<Int>). value = value"),
+        )
+        .unwrap();
+        let mut warm = IncrementalCacheStats::default();
+        let program = compile(&mut warm);
+        for owner in [
+            CanonicalModuleId::CanonicalPath(provider.clone()),
+            CanonicalModuleId::CanonicalPath(facade),
+        ] {
+            assert!(warm.hit_modules.contains(&owner), "{warm:#?}");
+            assert!(!warm.checked_modules.contains(&owner), "{warm:#?}");
+        }
+        let entry = CanonicalModuleId::CanonicalPath(entry);
+        assert!(warm.checked_modules.contains(&entry), "{warm:#?}");
+        assert!(!warm.hit_modules.contains(&entry), "{warm:#?}");
+        program.unwrap();
+
+        fs::write(&provider, PROVIDER.replace("Pack(A)", "Pack(String)")).unwrap();
+        let Err(PrebuiltCompileError::Compile(failure)) =
+            compile(&mut IncrementalCacheStats::default())
+        else {
+            panic!("a changed defining payload must invalidate the old proof");
+        };
+        assert_eq!(failure.reason_code(), "contract.fragment", "{failure}");
+    }
+
+    #[test]
     fn warm_unsupported_interface_schema_rechecks_changed_tuple_actual() {
         use crate::driver::incremental_cache::PrebuiltCompileError;
 
@@ -5565,6 +6837,250 @@ main () = 42
                 public_digest(Arc::clone(outer)),
                 public_digest(Arc::new(clean))
             );
+        }
+    }
+
+    #[test]
+    fn call_proof_audit_retains_declaration_order_after_dependency_checking() {
+        const SOURCE: &str = r#"no prelude
+use : Int -> Int requires 0 <= arg ensures result = arg
+use value = id(value)
+id : Int -> Int requires 0 <= arg ensures result = arg
+id value = leaf(value)
+leaf : Int -> Int requires 0 <= arg ensures result = arg
+leaf value = value
+"#;
+        let fixture = Fixture::new();
+        let entry = fixture.0.join("entry.ash");
+        fs::write(&entry, SOURCE).unwrap();
+        let mut graph = discover_headers(&entry, &ModuleRoots::empty()).unwrap();
+        let loaded = graph.next_module().unwrap().unwrap();
+        let mut checked = check_module(resolve_module(loaded, &[]).unwrap()).unwrap();
+        let binder = |spelling| {
+            checked
+                .schemes()
+                .iter()
+                .find(|scheme| scheme.spelling == spelling)
+                .unwrap()
+                .binder
+        };
+        let expected = [
+            (binder("use"), binder("id"), "id(value)"),
+            (binder("id"), binder("leaf"), "leaf(value)"),
+        ];
+        assert_eq!(checked.contract_proofs.calls.len(), expected.len());
+        for (proof, (caller, callee, call)) in checked.contract_proofs.calls.iter().zip(expected) {
+            assert_eq!(proof.kind, CallProofKind::Precondition);
+            assert_eq!((proof.caller, proof.callee), (caller, callee));
+            assert_eq!(proof.span.source(), loaded.source().id());
+            let range = proof.span.range();
+            assert_eq!(&SOURCE[range.start() as usize..range.end() as usize], call);
+        }
+
+        let owner = CanonicalModuleId::CanonicalPath(entry);
+        let identities = [(loaded.id(), owner.clone())].into_iter().collect();
+        let source_identities = [(loaded.source().id(), (owner.clone(), SOURCE.len() as u32))]
+            .into_iter()
+            .collect();
+        let encode = |checked: &CheckedModule| {
+            audit::checked(
+                checked,
+                &owner,
+                &identities,
+                loaded.source(),
+                [0; 32],
+                &source_identities,
+            )
+            .unwrap()
+        };
+        let recorded = encode(&checked);
+        checked.contract_proofs.calls.swap(0, 1);
+        assert_ne!(recorded.bytes, encode(&checked).bytes);
+    }
+
+    #[test]
+    fn implementation_method_precondition_audit_keeps_the_exact_owner_and_assumption() {
+        const PROVIDER: &str = r#"no prelude
+pub seed : Unit -> Int ensures 0 <= result by unsafe assume
+seed () = 0
+pub unused : Unit -> Int ensures 0 <= result by unsafe assume
+unused () = 0
+"#;
+        const ENTRY: &str = r#"no prelude
+import provider as Origin
+accept : Int -> Int requires 0 <= arg
+accept value = value
+interface Step<A> {
+    step : A -> Int
+}
+impl Step<Bool> {
+    step input = 0
+}
+impl Step<Int> {
+    step input = {
+        let ignored = Origin.unused(())
+        accept(Origin.seed(()))
+    }
+}
+main : Unit -> Int
+main () = step(19)
+"#;
+        let fixture = Fixture::new();
+        let provider_path = fixture.0.join("provider.ash");
+        let entry_path = fixture.0.join("entry.ash");
+        fs::write(&provider_path, PROVIDER).unwrap();
+        fs::write(&entry_path, ENTRY).unwrap();
+        let mut graph = discover_headers(&entry_path, &ModuleRoots::empty()).unwrap();
+        let provider_input = graph.next_module().unwrap().unwrap();
+        let provider_id = provider_input.id();
+        let provider_source = provider_input.source().id();
+        let provider = check_module(resolve_module(provider_input, &[]).unwrap()).unwrap();
+        let entry_input = graph.next_module().unwrap().unwrap();
+        let [edge] = entry_input.dependencies() else {
+            panic!("expected exactly one provider");
+        };
+        let imports = [DependencyExports::new(edge, provider.exports()).unwrap()];
+        let mut entry = check_module(resolve_module(entry_input, &imports).unwrap()).unwrap();
+
+        let [control, implementation] = entry.implementation_facts() else {
+            panic!("expected both implementations of Step");
+        };
+        let [method] = implementation.methods.as_ref() else {
+            panic!("expected the checked Step<Int> method");
+        };
+        let [other] = control.methods.as_ref() else {
+            panic!("expected the checked Step<Bool> method");
+        };
+        assert_eq!(method.method, other.method);
+        assert_ne!(method.binder, other.binder);
+        let seed = provider
+            .schemes()
+            .iter()
+            .find(|scheme| scheme.spelling == "seed")
+            .unwrap()
+            .binder;
+        let accept = entry
+            .schemes()
+            .iter()
+            .find(|scheme| scheme.spelling == "accept")
+            .unwrap()
+            .binder;
+        let [proof] = entry.contract_proofs.calls.as_slice() else {
+            panic!("expected exactly one call proof");
+        };
+        assert_eq!(proof.kind, CallProofKind::Precondition);
+        assert_eq!(proof.caller, method.binder);
+        assert_eq!(proof.callee, accept);
+        assert_eq!(proof.span.source(), entry_input.source().id());
+        let range = proof.span.range();
+        assert_eq!(
+            &ENTRY[range.start() as usize..range.end() as usize],
+            "accept(Origin.seed(()))",
+        );
+        assert!(proof.assumptions.iter().eq([seed]));
+
+        let owner = CanonicalModuleId::CanonicalPath(entry_path);
+        let origin = CanonicalModuleId::CanonicalPath(provider_path);
+        let identities = HashMap::from([
+            (entry_input.id(), owner.clone()),
+            (provider_id, origin.clone()),
+        ]);
+        let source_identities = HashMap::from([
+            (
+                entry_input.source().id(),
+                (owner.clone(), ENTRY.len() as u32),
+            ),
+            (provider_source, (origin, PROVIDER.len() as u32)),
+        ]);
+        let encode = |entry: &CheckedModule| {
+            audit::checked(
+                entry,
+                &owner,
+                &identities,
+                entry_input.source(),
+                [0; 32],
+                &source_identities,
+            )
+            .unwrap()
+        };
+        let recorded = encode(&entry);
+        entry.contract_proofs.calls[0].assumptions = Assumptions::default();
+        let without_assumption = encode(&entry);
+        assert_ne!(recorded.bytes, without_assumption.bytes);
+        assert_eq!(
+            recorded.public_semantics,
+            without_assumption.public_semantics
+        );
+    }
+
+    #[test]
+    fn checked_callbacks_change_the_public_contract_digest() {
+        const PROVIDER: &str = r#"no prelude
+pub interface Other<A> {
+    other : A -> Int
+}
+pub interface Step<A> {
+    step : A -> Int
+    alternative : A -> Int
+}
+pub seed : Unit -> Int where Other<Int>, Step<Bool>, Step<Int> ensures result = 17
+seed () = match false {
+    true => step(0)
+    false => 17
+}
+"#;
+        let fixture = Fixture::new();
+        let path = fixture.0.join("provider.ash");
+        let forwarded = PROVIDER
+            .replace(
+                "pub seed :",
+                "helper : Int -> Int where Step<Int>\nhelper value = step(value)\npub seed :",
+            )
+            .replace("true => step(0)", "true => helper(0)");
+        for source in [PROVIDER, forwarded.as_str()] {
+            fs::write(&path, source).unwrap();
+            let modules = fixture.check_graph("provider.ash");
+            let [provider] = modules.as_slice() else {
+                panic!("expected only the defining module");
+            };
+            let scheme = provider
+                .schemes()
+                .iter()
+                .find(|scheme| scheme.spelling == "seed")
+                .unwrap();
+            let [_, other_step, requirement] = scheme.scheme.requirements.as_ref() else {
+                panic!("expected the three requirements in source order");
+            };
+            let signature = &provider.exports().contracts[&scheme.binder];
+            let [(recorded_requirement, method)] = signature.callbacks.as_slice() else {
+                panic!("expected only the reached method");
+            };
+            assert_eq!(*recorded_requirement, requirement.id);
+            assert_eq!(*method, MethodId::new(requirement.interface(), 0));
+
+            let identities = HashMap::from([(
+                provider.module(),
+                CanonicalModuleId::CanonicalPath(path.clone()),
+            )]);
+            let digest = |signature| {
+                audit::public_premise_digest(
+                    &Contracts::from([(scheme.binder, signature)]),
+                    None,
+                    &[],
+                    &[],
+                    &identities,
+                )
+                .unwrap()
+                .unwrap()
+            };
+            let recorded = digest(Arc::clone(signature));
+            let mut different_method = signature.as_ref().clone();
+            different_method.callbacks[0].1 = MethodId::new(requirement.interface(), 1);
+            assert_ne!(recorded, digest(Arc::new(different_method)));
+
+            let mut different_requirement = signature.as_ref().clone();
+            different_requirement.callbacks[0].0 = other_step.id;
+            assert_ne!(recorded, digest(Arc::new(different_requirement)));
         }
     }
 

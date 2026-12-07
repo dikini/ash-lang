@@ -206,8 +206,13 @@ impl Checker<'_> {
             .iter()
             .zip(&instance.types)
             .map(|(formal, actual)| {
-                self.sort(&actual.ty, actual.span, &mut Vec::new())
-                    .map(|sort| (formal.id, sort))
+                self.sort_in_context(
+                    &actual.ty,
+                    actual.span,
+                    &mut Vec::new(),
+                    source.parameters.is_empty(),
+                )
+                .map(|sort| (formal.id, sort))
             })
             .collect::<Result<_, _>>()?;
         self.meter.charge(instance.arguments.len(), at)?;

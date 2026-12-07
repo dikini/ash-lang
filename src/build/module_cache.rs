@@ -412,6 +412,13 @@ impl fmt::Display for PrebuiltModuleError {
 
 impl Error for PrebuiltModuleError {}
 
+/// Reason a local producer check withheld a Core artifact.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LocalArtifactWithheldReason {
+    /// The graph or module requires source-backed contract checking.
+    SourceBackedContractCheck,
+}
+
 /// Registry of explicit Core artifacts for source-absent reuse.
 ///
 /// Used for source-absent consumer admission (`AD-0019` / `TASK-0078`) and
@@ -420,6 +427,7 @@ impl Error for PrebuiltModuleError {}
 #[derive(Clone, Debug, Default)]
 pub struct PrebuiltModuleProvider {
     entries: HashMap<CanonicalModuleId, PrebuiltModuleSource>,
+    local_withheld: HashMap<CanonicalModuleId, LocalArtifactWithheldReason>,
 }
 
 impl PrebuiltModuleProvider {
@@ -511,6 +519,23 @@ impl PrebuiltModuleProvider {
             PrebuiltModuleSource::Local(artifact) => Some(artifact),
             PrebuiltModuleSource::File { .. } | PrebuiltModuleSource::Independent { .. } => None,
         }
+    }
+
+    /// Returns the reason the local producer check withheld this module's artifact.
+    #[must_use]
+    pub fn local_artifact_withheld_reason(
+        &self,
+        canonical_id: &CanonicalModuleId,
+    ) -> Option<LocalArtifactWithheldReason> {
+        self.local_withheld.get(canonical_id).copied()
+    }
+
+    pub(crate) fn record_local_artifact_withheld(
+        &mut self,
+        canonical_id: CanonicalModuleId,
+        reason: LocalArtifactWithheldReason,
+    ) {
+        self.local_withheld.insert(canonical_id, reason);
     }
 
     /// Reports whether `canonical_id` has a registered prebuilt container.

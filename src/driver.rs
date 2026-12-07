@@ -2673,7 +2673,7 @@ where
                 }
                 #[allow(clippy::needless_late_init)]
                 // Keep one destination for the large success payload.
-                let resolved;
+                let mut resolved;
                 match resolution {
                     Ok(module) => resolved = module,
                     Err(error) => {
@@ -2706,6 +2706,25 @@ where
                     resolution_type_work.limit(),
                 );
                 drop(dependencies);
+                resolved
+                    .retain_defining_sort_sources(
+                        |owner| {
+                            let index = *checked_by_module.get(&owner)?;
+                            let dependency = checked.get(index)?;
+                            Some((
+                                crate::contract::DefiningSortSource::Checked(Arc::clone(
+                                    dependency.registry(),
+                                )),
+                                dependency.direct_dependencies(),
+                            ))
+                        },
+                        &mut checking_type_work,
+                    )
+                    .map_err(|()| {
+                        FileFailure::from(PipelineFailure::Typing(TypeError::Internal(
+                            crate::elaborate::ElaborationFailure::TypeResourceExhausted,
+                        )))
+                    })?;
                 let requested = if preliminary {
                     crate::syntax::escape_probe_binders(
                         module.surface(),

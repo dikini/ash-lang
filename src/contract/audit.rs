@@ -60,7 +60,7 @@ pub(super) fn public_premise_digest(
         return Ok(None);
     }
     let mut export = Encoder::new(identities);
-    export.bytes(b"Ash public contract premises v15")?;
+    export.bytes(b"Ash public contract premises v16")?;
     export.count(exposed.len())?;
     for (owner, local, signature) in exposed {
         export.definition(owner, local, signature)?;
@@ -146,7 +146,7 @@ fn checked_audit(
     let incomplete_interface_law_premises = !include_generic_definitions
         || (public_semantics.is_none() && !module.exports().interface_laws.is_empty());
     let mut audit = Encoder::new(identities);
-    audit.bytes(b"Ash private contract audit v15")?;
+    audit.bytes(b"Ash private contract audit v16")?;
     audit.bytes(&owner.canonical_bytes())?;
     audit.bytes(&source_hash)?;
     audit.tag(u8::from(public_semantics.is_some()))?;
@@ -386,7 +386,15 @@ impl<'a> Encoder<'a> {
         self.optional(signature.clauses.ensures.as_ref(), Self::formula)?;
         self.tag(u8::from(signature.clauses.assumed))?;
         self.assumptions(&signature.assumptions)?;
-        self.list(&signature.law_conditions, Self::ground_law_condition)
+        self.list(&signature.law_conditions, Self::ground_law_condition)?;
+        self.list(&signature.callbacks, |this, &(requirement, method)| {
+            let crate::interface::RequirementOwner::Global(owner) = requirement.owner() else {
+                return Err(ContainerError::InvalidRecord);
+            };
+            this.identity(owner)?;
+            this.word(requirement.declaration())?;
+            this.method_identity(method)
+        })
     }
 
     fn ground_law_condition(
@@ -406,14 +414,7 @@ impl<'a> Encoder<'a> {
         condition: &GroundLawCondition,
     ) -> Result<(), ContainerError> {
         self.word(condition.requirement.declaration())?;
-        let interface = condition.method.interface();
-        let module = self
-            .identities
-            .get(&interface.module())
-            .ok_or(ContainerError::InvalidRecord)?;
-        self.bytes(&module.canonical_bytes())?;
-        self.word(interface.declaration())?;
-        self.word(condition.method.declaration())?;
+        self.method_identity(condition.method)?;
         self.word(condition.ordinal)?;
         self.identity(condition.law)?;
         self.law_types.clear();
@@ -423,6 +424,20 @@ impl<'a> Encoder<'a> {
             this.identity(*binder)?;
             this.value(value)
         })
+    }
+
+    fn method_identity(
+        &mut self,
+        method: crate::interface::MethodId,
+    ) -> Result<(), ContainerError> {
+        let interface = method.interface();
+        let module = self
+            .identities
+            .get(&interface.module())
+            .ok_or(ContainerError::InvalidRecord)?;
+        self.bytes(&module.canonical_bytes())?;
+        self.word(interface.declaration())?;
+        self.word(method.declaration())
     }
 
     fn assumptions(&mut self, assumptions: &Assumptions) -> Result<(), ContainerError> {

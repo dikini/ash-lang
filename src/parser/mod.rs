@@ -1862,7 +1862,7 @@ fn parse_macro_tree_with_expression_scratch(
         syntax: &[],
         syntax_source: Some(source),
         syntax_selections: Some(&syntax_selections),
-        allow_unissued_macro_infix: matches!(
+        template_admission: matches!(
             position,
             MacroOutputPosition::ExpressionTemplateAdmission
                 | MacroOutputPosition::DeclarationTemplateAdmission
@@ -2342,7 +2342,7 @@ pub(crate) fn parse_module_header(
             syntax: &[],
             syntax_source: None,
             syntax_selections: None,
-            allow_unissued_macro_infix: false,
+            template_admission: false,
             syntax_spellings: None,
             macro_nodes: None,
             diagnostic_spans: None,
@@ -2439,7 +2439,7 @@ fn finish_module(
         syntax,
         syntax_source: source,
         syntax_selections: None,
-        allow_unissued_macro_infix: false,
+        template_admission: false,
         syntax_spellings: None,
         macro_nodes: None,
         diagnostic_spans: None,
@@ -2598,7 +2598,7 @@ pub(crate) struct Parser<'tokens> {
     syntax_source: Option<&'tokens SourceFile>,
     syntax_selections:
         Option<&'tokens std::collections::HashMap<usize, crate::syntax::SelectedSyntax>>,
-    allow_unissued_macro_infix: bool,
+    template_admission: bool,
     syntax_spellings: Option<&'tokens std::collections::HashMap<usize, std::sync::Arc<str>>>,
     macro_nodes: Option<&'tokens std::collections::HashMap<usize, crate::syntax::MacroOutputNode>>,
     diagnostic_spans: Option<&'tokens std::collections::HashMap<usize, Span>>,
@@ -2694,7 +2694,7 @@ impl Parser<'_> {
             }
             // Template admission checks grouping with placeholders. At use,
             // extracted punctuation from a named matcher has no infix binding.
-            return if !self.allow_unissued_macro_infix
+            return if !self.template_admission
                 || matches!(
                     self.macro_nodes.and_then(|nodes| nodes.get(&self.position)),
                     Some(crate::syntax::MacroOutputNode::Token(
@@ -2822,6 +2822,29 @@ impl Parser<'_> {
     fn at(&self, expected: &TokenKind) -> bool {
         self.current()
             .is_some_and(|kind| same_variant(kind, expected))
+    }
+
+    fn previous_token_is_adjacent(&self) -> bool {
+        use crate::syntax::{MacroOrigin, MacroOutputNode};
+
+        let previous = self.position - 1;
+        let (left, right) = match self.macro_nodes {
+            None => (self.tokens[previous].span, self.tokens[self.position].span),
+            // Template tokens have authored byte spans behind their parser anchors.
+            Some(nodes) if self.template_admission => {
+                let (
+                    Some(MacroOutputNode::Token(_, _, MacroOrigin::Source(left))),
+                    Some(MacroOutputNode::Token(_, _, MacroOrigin::Source(right))),
+                ) = (nodes.get(&previous), nodes.get(&self.position))
+                else {
+                    return true;
+                };
+                (*left, *right)
+            }
+            // Expanded token streams have order, with origins used for diagnostics.
+            Some(_) => return true,
+        };
+        left.source() == right.source() && left.range().end() == right.range().start()
     }
 
     fn bump(&mut self) -> bool {

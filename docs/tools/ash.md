@@ -299,10 +299,10 @@ keeps receipts and reusable results until the result directory is removed.
 ## Known checker issue with opaque logical sorts
 
 An imported `pub opaque type` retains its nominal identity and hides its
-constructors. A proposition that uses such a type for quantification and
-equality only needs the defining module's sort admission. The current checker
-tries to derive admission from the importer's constructor metadata and rejects
-the type with `contract.fragment`.
+constructors. Quantifiers and type-only law arguments can use the defining
+module's checked logical sort. Replayed laws can use the constructor
+expressions and patterns written in the defining module. The ordinary
+visibility rules apply to importer-authored expressions and patterns.
 [Propositions and laws](../../spec/static-semantics.md#propositions-and-laws)
 and [public, private, and opaque declarations](../../spec/name-resolution.md#public-private-and-opaque-declarations)
 describe the sort and visibility rules.
@@ -330,96 +330,14 @@ main () = ()
 ```
 
 Run `ash check-skeleton --workspace . --no-cache main.ash` from that directory.
-The provider's own proof checks. The importer's proposition is rejected even
-though it only mentions the type and compares a value with itself. Replacing
-the two local law and proof lines with `prove imported = P.Reflexive` reproduces
-the rejection through the public law. Changing `pub opaque type` to `pub type`
-makes both importer variants check.
+The provider's proof and the importer's local proof check. Replacing the two
+local law and proof lines with `prove imported = P.Reflexive` also checks.
 
-## Known checker issue with preconditions in methods
-
-The checker rejects a direct call from an implementation method to a global
-with an explicit `requires` clause. It reports `contract.fragment` before
-trying to prove the precondition, even for an effect-free method over `Int`.
-The [ordinary caller rule](../../spec/static-semantics.md#callable-contracts)
-requires a proof for the actual argument at each direct call.
-
-Save this as `main.ash`.
-
-```ash
-no prelude
-id : Int -> Int requires 0 <= arg
-id x = x
-
-interface Step<A> {
-    step : A -> A
-}
-impl Step<Int> {
-    step input = id(0)
-}
-
-main : Unit -> Unit
-main () = ()
-```
-
-Run `ash check-skeleton --workspace . --no-cache main.ash`. The method call
-reports `contract.fragment` with either `requires 0 <= arg` or `requires true`.
-The same direct call in a top-level function checks with either clause. With
-`requires 0 < arg`, that top-level call reports `contract.precondition`. The
-method call also checks when `id` has only `ensures result = arg`.
-
-## Known checker issue with postcondition order
-
-The checker reads local contract signatures before checking bodies, then
-checks bodies in source order. A caller on a normal return can use a callee's
-postcondition only after the callee's proof is established. The current
-schedule can reject a valid caller whose callee appears later in the file.
-[Callable contracts](../../spec/static-semantics.md#callable-contracts)
-defines when a postcondition is available to a caller.
-
-Save this as `main.ash`.
-
-```ash
-no prelude
-use : Int -> Int ensures result = arg
-use x = id(x)
-
-id : Int -> Int ensures result = arg
-id x = x
-
-main : Unit -> Unit
-main () = ()
-```
-
-Run `ash check-skeleton --workspace . --no-cache main.ash`. The checker reports
-`contract.postcondition` at `use`. Moving `id` above `use` makes both proofs
-check.
-
-The agreed correction is to check callee groups before callers, independent
-of declaration order. Check mutually recursive functions as one group so
-the checker terminates. Calls within the group still establish preconditions,
-and proofs inside the group may only use postconditions from established
-contracts outside it.
-
-## Known parser issue with `<=`
-
-The [proposition grammar](../../spec/syntax.md#grammar) spells the
-comparison operator `<=`. The parser also accepts a space or tab between
-`<` and `=` and treats the pair as `<=`.
-
-```ash
-no prelude
-law Bound = 0 < = 0
-prove bound = Bound
-
-main : Unit -> Unit
-main () = ()
-```
-
-Save this as `main.ash` and run
-`ash check-skeleton --workspace . --no-cache main.ash`. The checker accepts
-the spaced spelling. The correct behavior is to reject whitespace inside
-`<=` and continue to accept whitespace around it, as in `0 <= 0`.
+Nonrecursive imported opaque sorts can also appear in callable contracts.
+A caller can pass a checked value returned by the provider. Runtime sort
+admission reports `contract.fragment` if admitting an imported opaque
+sort requires a defining constructor family and the resulting sort reaches
+recursion. This boundary requires checked finiteness evidence for the value.
 
 ## Incremental module cache
 
@@ -484,9 +402,8 @@ checking for laws, contracts, or explicit assumptions. This can prevent
 exporting a dependency with none of those declarations when another module
 in the graph requires source-backed checking.
 
-**Known diagnostic bug.** When this restriction withholds the requested
-artifact, `export-core` can report that the module is "outside the checked
-source graph" even when the module was checked and belongs to that graph.
+`export-core` reports why it withheld a requested artifact. It reports when a
+requested module is outside the checked source graph.
 
 The source-free profile admits ordinary monomorphic runtime terms with
 primitive, tuple and function types. Strict assumption admission and

@@ -14,7 +14,7 @@ use {
     ash::build::BuildConfiguration,
     ash::build::NativeLinkInput,
     ash::build::build_path_with_synthesis,
-    ash::build::module_cache::PrebuiltModuleProvider,
+    ash::build::module_cache::{LocalArtifactWithheldReason, PrebuiltModuleProvider},
     ash::driver::FileFailure,
     ash::driver::Observation,
     ash::driver::PipelineFailure,
@@ -218,9 +218,14 @@ where
             let result = canonical_core_input(&module)
                 .map_err(|error| error.to_string())
                 .and_then(|identity| {
-                    let artifact = artifacts
-                        .artifact(&identity)
-                        .ok_or_else(|| format!("{identity} is outside the checked source graph"))?;
+                    let artifact = artifacts.artifact(&identity).ok_or_else(|| {
+                        match artifacts.local_artifact_withheld_reason(&identity) {
+                            Some(LocalArtifactWithheldReason::SourceBackedContractCheck) => format!(
+                                "Core artifact for {identity} was withheld because the graph requires source-backed contract checking"
+                            ),
+                            None => format!("{identity} is outside the checked source graph"),
+                        }
+                    })?;
                     artifact
                         .publish(&output)
                         .map_err(|error| format!("{}: {error}", output.display()))
