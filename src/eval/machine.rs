@@ -2391,6 +2391,28 @@ fn invoke_native_value(
         (NativeResult::PointerPair, NativeReply::PointerPair(pair)) => {
             publish_native_pair_reply(heap, pair_reply.expect("prepared native pair"), pair)
         }
+        (NativeResult::Bytes, NativeReply::Bytes(bytes)) => {
+            charge_effect_work(work, bytes.len().saturating_add(1), RuntimePhase::Access)?;
+            Value::Bytes(Arc::from(bytes))
+        }
+        (NativeResult::Bytes, NativeReply::BytesCapacityExceeded(requested)) => {
+            return Err(resource_failure(
+                ResourceFailureCause::ConfiguredCapacity,
+                RuntimePhase::Access,
+                RuntimeResource::PackedBytes,
+                Some(requested),
+                Some(crate::foreign::source_runtime::MAX_FOREIGN_BYTES),
+            ));
+        }
+        (NativeResult::Bytes, NativeReply::BytesAllocationFailed(requested)) => {
+            return Err(resource_failure(
+                ResourceFailureCause::AllocatorRefused,
+                RuntimePhase::Access,
+                RuntimeResource::PackedBytes,
+                Some(requested),
+                None,
+            ));
+        }
         _ => return Err(RuntimeFailure::ForeignBinding),
     };
     drop(retained);

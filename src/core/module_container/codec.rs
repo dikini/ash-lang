@@ -2693,6 +2693,7 @@ impl SectionEncoder<'_> {
                 self.body.write_u8(scalar_kind_tag(k));
             }
             NativeResult::Void => self.body.write_u8(3),
+            NativeResult::Bytes => self.body.write_u8(4),
         }
         self.write_span(sym.operation_span())?;
         Ok(())
@@ -3859,6 +3860,7 @@ impl SectionDecoder<'_> {
             1 => NativeResult::PointerPair,
             2 => NativeResult::Scalar(scalar_kind_from_tag(self.reader.read_u8()?)?),
             3 => NativeResult::Void,
+            4 => NativeResult::Bytes,
             _ => return Err(ContainerError::InvalidRecord),
         };
         let op_span = self.read_span()?;

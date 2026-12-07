@@ -1398,6 +1398,31 @@ impl Context<'_> {
                         }
                     }
             }
+            Invoke::NativeBytes {
+                import,
+                ref arguments,
+            } => {
+                let Some(import) = program.imports.get(import) else {
+                    return Err(Failure::Invalid("unknown standalone native import"));
+                };
+                if import.result != NativeReturn::Bytes
+                    || result != BYTES
+                    || arguments.len() != import.arguments.len()
+                {
+                    return Ok(false);
+                }
+                for (&reg, &argument) in arguments.iter().zip(&import.arguments) {
+                    let expected = match argument {
+                        NativeArgument::Address => Repr::Address,
+                        NativeArgument::Bytes => Repr::Bytes,
+                        NativeArgument::Scalar(kind) => Repr::Machine(kind),
+                    };
+                    if self.repr(program, reg)? != expected {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
             Invoke::Reserve { layout, .. } => result == STORAGE && layout < program.layouts.len(),
             Invoke::ReserveRecursive { group, .. } => {
                 result == STORAGE && group < program.recursive_groups.len()

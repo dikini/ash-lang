@@ -1597,16 +1597,17 @@ ABI. A scalar slot must have a canonical machine scalar type.
 | Flat tuple of admitted slots | One argument per component in source order. |
 | Address-like result | Data pointer, preserving null, under its authenticated erasure. |
 | Flat pair of Address-like results | Fixed C pair of two data pointers in source order. |
+| Whole `Bytes` result, for an unscoped symbol | Fixed two-word C slice `{ const uint8_t *ptr; size_t len; }`, synchronously copied into a fresh managed `Bytes`. |
 | Machine scalar result, for an unscoped symbol | One scalar by value. |
 | `Unit` result | Actual C void; no native result is read. |
 
-Bytes results, mathematical `Int` slots, String inputs, out-pointers, Unit tuple
+Tuple results containing `Bytes`, mathematical `Int` slots, String inputs, out-pointers, Unit tuple
 components, nested tuples, variadics, callbacks and other structs by value are
 unsupported. An ordinary same-shaped nominal does not become Address.
 There is no implicit
 length, encoding, NUL, scalar conversion or ABI output storage.
 
-Bytes arguments and scalar slots are admitted only when the symbol has no
+Bytes arguments, Bytes results and scalar slots are admitted only when the symbol has no
 Scope parameters and an empty phase contract. Flattening a source tuple
 into arguments does not pass its managed representation to C.
 

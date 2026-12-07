@@ -32,6 +32,38 @@ struct Packed *__ash_s0_packed_copy(void *invocation, const struct Packed *sourc
     return copy;
 }
 
+#define ASH_MAX_FOREIGN_BYTES (UINT64_C(1) << 30)
+
+struct Packed *__ash_s0_packed_from_foreign(void *invocation, const uint8_t *ptr,
+                                            size_t len, int forced) {
+    if (len == 0) {
+        struct Packed *copy = __ash_s0_reserve_backing(
+            invocation, sizeof(*copy), 1, forced != 0, ASH_PACKED, 0);
+        if (copy == NULL)
+            return NULL;
+        copy->len = 0;
+        return copy;
+    }
+    if (ptr == NULL) {
+        __ash_s0_record_failure(invocation, ASH_FOREIGN);
+        return NULL;
+    }
+    if (len > ASH_MAX_FOREIGN_BYTES) {
+        __ash_s0_failure(invocation, ASH_HEAP, (struct AshResourceFailure){
+            ASH_CAPACITY, ASH_EVALUATION, ASH_PACKED_BYTES, true, true,
+            len, ASH_MAX_FOREIGN_BYTES
+        });
+        return NULL;
+    }
+    struct Packed *copy = __ash_s0_reserve_backing(
+        invocation, sizeof(*copy) + len, len + 1, forced != 0, ASH_PACKED, len);
+    if (copy == NULL)
+        return NULL;
+    copy->len = len;
+    memcpy(copy->bytes, ptr, len);
+    return copy;
+}
+
 /* Status 0 is terminal exhaustion. Ordinary false/true use 1 and 2. */
 uint8_t __ash_s0_packed_utf8(void *invocation, const struct Packed *source) {
     if (!__ash_s0_charge(invocation, source->len))

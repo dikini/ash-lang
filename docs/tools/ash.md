@@ -770,14 +770,20 @@ Address has no constructor, integer conversion, arithmetic, dereference or
 automatic release. It carries no ownership or resource escape authority.
 
 Whole Unit means zero C arguments. Whole Address or Bytes means one pointer.
-Bytes pointers and by-value canonical machine scalar arguments or results
+Bytes pointers, Bytes results and by-value canonical machine scalar arguments or results
 require an unscoped symbol with an empty phase contract. A flat tuple supplies
 its arguments in source order. Address results preserve pointers including
 null. Unit results use actual C void. A flat
 `(Address, Address)` result uses the supported two-pointer ABI. Its actual
 managed fields and heap slot are prepared before C; after a successful call,
-publication is infallible. Exact symbol bindings, ABI and explicit Scope checks
-still apply. Bytes is argument-only. Mathematical `Int` slots, String inputs,
+publication is infallible. A whole `Bytes` result uses a fixed two-word C slice
+`{ const uint8_t *ptr; size_t len; }` returned by value (`rax`/`rdx` on
+x86-64 SysV) and synchronously copied into a fresh managed `Bytes`: `len == 0`
+produces an empty `Bytes` without reading `ptr`, `ptr == NULL && len > 0` fails
+with a foreign-binding diagnostic, and lengths above 1 GiB or refused
+allocations fail with a capacity/heap diagnostic; Ash never frees `ptr`. Exact
+symbol bindings, ABI and explicit Scope checks still apply. Tuple results
+containing `Bytes`, mathematical `Int` slots, String inputs,
 Unit tuple slots, nested tuples, out-pointers, callbacks, variadics and general
 structs by value are unsupported.
 

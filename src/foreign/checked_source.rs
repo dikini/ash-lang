@@ -43,6 +43,7 @@ pub enum NativeResult {
     PointerPair,
     Scalar(ScalarKind),
     Void,
+    Bytes,
 }
 
 pub struct CheckedForeignSymbol {
@@ -565,6 +566,7 @@ pub(crate) fn bind_foreign_symbol(
         }
         other => match argument(other, context, work, span)? {
             NativeArgument::Address => NativeResult::Address,
+            NativeArgument::Bytes if !scoped => NativeResult::Bytes,
             NativeArgument::Scalar(kind) if !scoped => NativeResult::Scalar(kind),
             _ => return Err(failure(ForeignAdmissionReason::InvalidSignature, span)),
         },

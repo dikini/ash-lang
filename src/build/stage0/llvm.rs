@@ -1002,6 +1002,17 @@ fn emit_simple_invoke(
         } => {
             packed::emit_test(ir, block_id, *test, *source, *other);
         }
+        Invoke::NativeBytes { import, arguments } => {
+            let forced = i32::from(refuse == Some(Reservation::Packed));
+            native::emit_bytes_call(
+                ir,
+                &program.imports[*import],
+                *import,
+                block_id,
+                arguments,
+                forced,
+            );
+        }
         Invoke::Instantiate(_) | Invoke::Call { .. } => unreachable!("call has a continuation"),
     }
 }

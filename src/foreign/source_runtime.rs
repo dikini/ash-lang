@@ -18,13 +18,29 @@ pub struct NativePointerPair {
     pub first: *mut core::ffi::c_void,
     pub second: *mut core::ffi::c_void,
 }
-/// The direct C result, with no implicit conversion or policy wrapper.
+/// Maximum foreign byte slice length admitted for synchronous copy into managed `Bytes`.
+pub const MAX_FOREIGN_BYTES: usize = 1 << 30;
+
+/// A flat C struct with a readonly data pointer and byte length, returned by value.
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeForeignSlice {
+    pub ptr: *const u8,
+    pub len: usize,
+}
+/// The direct C result, with no implicit conversion or policy wrapper.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NativeReply {
     Address(*mut core::ffi::c_void),
     PointerPair(NativePointerPair),
     /// An inline scalar returned by value.
     Scalar(Scalar),
+    /// An owned copy of a synchronous foreign byte slice.
+    Bytes(Box<[u8]>),
+    /// A foreign byte slice exceeded the managed capacity limit.
+    BytesCapacityExceeded(usize),
+    /// Allocating managed storage for a foreign byte slice failed.
+    BytesAllocationFailed(usize),
     Void,
 }
 /// The generated callback was supplied an incompatible argument vector.

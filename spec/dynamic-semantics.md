@@ -741,6 +741,13 @@ steps using that prepared storage; it adds no source operation or Core form.
 An admitted scalar reply returns the value with its declared Ash scalar
 identity. Its integer representation or floating encoding is preserved as
 transported by the C ABI. A scalar reply uses no managed pair storage.
+A `Bytes` reply returns a fixed two-word C slice `{ const uint8_t *ptr; size_t len; }`
+in SysV integer return registers (`rax`/`rdx`). If `len == 0`, the runtime returns
+an empty managed `Bytes` without dereferencing `ptr`. If `ptr == NULL` and
+`len > 0`, the runtime terminates with a foreign-binding failure. Otherwise, the
+runtime checks the bounded copy capacity (1 GiB), charges runtime work proportional
+to `len + 1`, reserves managed packed-byte storage, and copies `len` bytes
+synchronously before returning; Ash does not take ownership of or free `ptr`.
 These rules consume only the request frame and return to the same continuation,
 including every crossed and selected boundary. They create no clause owner, captured continuation, resume or discard capability.
 

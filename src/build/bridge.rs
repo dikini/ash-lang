@@ -128,6 +128,7 @@ pub(super) fn render_bridge_named(
             NativeResult::Void => "()",
             NativeResult::Address => "*mut core::ffi::c_void",
             NativeResult::PointerPair => "ash::foreign::source_runtime::NativePointerPair",
+            NativeResult::Bytes => "ash::foreign::source_runtime::NativeForeignSlice",
             NativeResult::Scalar(kind) => kind.abi_type(),
         }
     )?;
@@ -154,6 +155,25 @@ pub(super) fn render_bridge_named(
             .write_str("    Ok(ash::foreign::source_runtime::NativeReply::Address(result))\n}\n"),
         NativeResult::PointerPair => output.write_str(
             "    Ok(ash::foreign::source_runtime::NativeReply::PointerPair(result))\n}\n",
+        ),
+        NativeResult::Bytes => output.write_str(
+            "    if result.len == 0 {\n\
+             \x20       return Ok(ash::foreign::source_runtime::NativeReply::Bytes(Vec::new().into_boxed_slice()));\n\
+             \x20   }\n\
+             \x20   if result.ptr.is_null() {\n\
+             \x20       return Err(ash::foreign::source_runtime::NativeCallError);\n\
+             \x20   }\n\
+             \x20   if result.len > ash::foreign::source_runtime::MAX_FOREIGN_BYTES {\n\
+             \x20       return Ok(ash::foreign::source_runtime::NativeReply::BytesCapacityExceeded(result.len));\n\
+             \x20   }\n\
+             \x20   let mut owned = Vec::new();\n\
+             \x20   if owned.try_reserve_exact(result.len).is_err() {\n\
+             \x20       return Ok(ash::foreign::source_runtime::NativeReply::BytesAllocationFailed(result.len));\n\
+             \x20   }\n\
+             \x20   // SAFETY: the Ash declaration guarantees `result.ptr` is readable for `result.len` bytes.\n\
+             \x20   owned.extend_from_slice(unsafe { core::slice::from_raw_parts(result.ptr, result.len) });\n\
+             \x20   Ok(ash::foreign::source_runtime::NativeReply::Bytes(owned.into_boxed_slice()))\n\
+             }\n",
         ),
         NativeResult::Scalar(kind) => {
             let result = match kind {

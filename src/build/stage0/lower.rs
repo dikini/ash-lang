@@ -965,6 +965,10 @@ impl<'a> Lowering<'a> {
         let result = match symbol.result() {
             NativeResult::Address if ty == ADDRESS => NativeReturn::Address,
             NativeResult::Void if ty == UNIT => NativeReturn::Void,
+            NativeResult::Bytes if ty == BYTES => {
+                self.program.uses_packed = true;
+                NativeReturn::Bytes
+            }
             NativeResult::Scalar(kind) if self.program.types[ty] == Repr::Machine(kind) => {
                 NativeReturn::Scalar(kind)
             }
@@ -1051,6 +1055,9 @@ impl<'a> Lowering<'a> {
                     .collect()
             }
         };
+        if result == NativeReturn::Bytes {
+            return Ok(body.invoke(block, BYTES, Invoke::NativeBytes { import, arguments }));
+        }
         let backing = if result == NativeReturn::PointerPair {
             let Repr::Tuple(layout) = self.program.types[ty] else {
                 unreachable!()

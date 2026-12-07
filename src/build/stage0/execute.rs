@@ -984,6 +984,63 @@ impl Invocation {
                     }
                 },
                 End::Invoke {
+                    operation: Invoke::NativeBytes { import, ref arguments },
+                    success,
+                    failure: target,
+                } => {
+                    let import = &program.imports[import];
+                    let arguments: Vec<_> = arguments
+                        .iter()
+                        .zip(&import.arguments)
+                        .map(|(&reg, argument)| {
+                            use crate::foreign::checked_source::NativeArgument as Kind;
+                            match argument {
+                                Kind::Address => {
+                                    NativeArgument::Pointer(active.values[reg].address())
+                                }
+                                Kind::Bytes => NativeArgument::Pointer(
+                                    self.bytes(program, active.values[reg])
+                                        .as_ptr()
+                                        .cast_mut()
+                                        .cast(),
+                                ),
+                                Kind::Scalar(kind) => {
+                                    NativeArgument::Scalar(active.values[reg].scalar(*kind))
+                                }
+                            }
+                        })
+                        .collect();
+                    let native = self.native.expect("native test provider");
+                    let outcome = match native(import, &arguments) {
+                        Ok(NativeReply::Bytes(bytes))
+                            if import.result == NativeReturn::Bytes =>
+                        {
+                            self.charge(bytes.len() + 1).and_then(|()| {
+                                if self.refuse == Some(Reservation::Packed) {
+                                    return Err(HEAP_CAPACITY);
+                                }
+                                self.packed.try_reserve(1).map_err(|_| HEAP_CAPACITY)?;
+                                let index = self.packed.len();
+                                self.packed.push(bytes);
+                                Ok(Value::Packed(index))
+                            })
+                        }
+                        Ok(
+                            NativeReply::BytesCapacityExceeded(_)
+                            | NativeReply::BytesAllocationFailed(_),
+                        ) if import.result == NativeReturn::Bytes => Err(HEAP_CAPACITY),
+                        Err(NativeCallError) => Err(FOREIGN_BINDING),
+                        _ => unreachable!("native provider matches admitted ABI"),
+                    };
+                    match outcome {
+                        Ok(value) => active.transfer(program, success, value),
+                        Err(reason) => {
+                            failure = Some(reason);
+                            active.block = target;
+                        }
+                    }
+                }
+                End::Invoke {
                     operation: Invoke::Call { callee, arguments },
                     success,
                     failure: failed,

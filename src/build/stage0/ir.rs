@@ -158,6 +158,7 @@ pub struct IntegerLiteral {
 pub enum NativeReturn {
     Void,
     Address,
+    Bytes,
     PointerPair,
     Scalar(ScalarKind),
 }
@@ -177,6 +178,7 @@ impl NativeImport {
         let result = match symbol.result() {
             NativeResult::Void => NativeReturn::Void,
             NativeResult::Address => NativeReturn::Address,
+            NativeResult::Bytes => NativeReturn::Bytes,
             NativeResult::PointerPair => NativeReturn::PointerPair,
             NativeResult::Scalar(kind) => NativeReturn::Scalar(kind),
         };
@@ -391,6 +393,10 @@ pub enum Invoke {
         test: PackedTest,
         source: Reg,
         other: Option<Reg>,
+    },
+    NativeBytes {
+        import: usize,
+        arguments: Vec<Reg>,
     },
     Reserve {
         layout: LayoutId,
@@ -761,6 +767,9 @@ pub(super) fn end_operands(end: &End, mut visit: impl FnMut(Reg)) {
             } => {
                 visit(*source);
                 suffix.iter().copied().for_each(visit);
+            }
+            Invoke::NativeBytes { arguments, .. } => {
+                arguments.iter().copied().for_each(visit);
             }
             Invoke::Call { callee, arguments } => call_operands(*callee, *arguments, visit),
         },

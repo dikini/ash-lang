@@ -3563,6 +3563,7 @@ impl<'a> SemanticHasher<'a> {
                 self.u8(kind as u8);
             }
             NativeResult::Void => self.u8(3),
+            NativeResult::Bytes => self.u8(4),
         }
     }
 

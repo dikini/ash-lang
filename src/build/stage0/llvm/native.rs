@@ -46,6 +46,7 @@ fn return_type(result: NativeReturn) -> String {
     match result {
         NativeReturn::Void => "void".into(),
         NativeReturn::Address => "ptr".into(),
+        NativeReturn::Bytes => "{ ptr, i64 }".into(),
         NativeReturn::PointerPair => "{ ptr, ptr }".into(),
         NativeReturn::Scalar(kind) => {
             let lane = scalar_lane(kind);
@@ -317,6 +318,7 @@ pub(super) fn emit_call(
         NativeReturn::Address => {
             writeln!(ir, "  %r{reg} = call ptr {name}({operands})").unwrap();
         }
+        NativeReturn::Bytes => unreachable!("bytes return uses invoke"),
         NativeReturn::PointerPair => {
             let (record, layout) = backing.expect("checked pair backing");
             writeln!(ir, "  %reply{reg} = call {{ ptr, ptr }} {name}({operands})").unwrap();
@@ -341,4 +343,42 @@ pub(super) fn emit_call(
             }
         }
     }
+}
+
+pub(super) fn emit_bytes_call(
+    ir: &mut String,
+    import: &NativeImport,
+    index: usize,
+    block_id: usize,
+    arguments: &[Reg],
+    forced: i32,
+) {
+    let index = import.binding_slot(index);
+    let name = match import.target {
+        Target::Direct if shares_llvm_declaration(&import.name) => format!("@{}", import.name),
+        Target::Direct => link_name(&import.name),
+        Target::Archive(_) | Target::Shared(_) => {
+            writeln!(
+                ir,
+                "  %native_bytes_target{block_id} = load ptr, ptr @__ash_s0_provider{index}"
+            )
+            .unwrap();
+            format!("%native_bytes_target{block_id}")
+        }
+    };
+    let mut operands = Vec::with_capacity(arguments.len());
+    for (arg_index, (&value, &argument)) in arguments.iter().zip(&import.arguments).enumerate() {
+        operands.push(operand(
+            ir,
+            argument,
+            value,
+            &format!("native_bytes{block_id}_{arg_index}"),
+        ));
+    }
+    let operands = operands.join(", ");
+    writeln!(
+        ir,
+        "  %native_slice{block_id} = call {{ ptr, i64 }} {name}({operands})\n  %native_ptr{block_id} = extractvalue {{ ptr, i64 }} %native_slice{block_id}, 0\n  %native_len{block_id} = extractvalue {{ ptr, i64 }} %native_slice{block_id}, 1\n  %result{block_id} = call ptr @__ash_s0_packed_from_foreign(ptr %ctx, ptr %native_ptr{block_id}, i64 %native_len{block_id}, i32 {forced})\n  %test{block_id} = icmp ne ptr %result{block_id}, null"
+    )
+    .unwrap();
 }
