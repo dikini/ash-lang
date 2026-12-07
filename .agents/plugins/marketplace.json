@@ -1,0 +1,20 @@
+{
+  "name": "ash-lang",
+  "interface": {
+    "displayName": "Ash Language Plugins"
+  },
+  "plugins": [
+    {
+      "name": "ash-mcp",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex/ash-mcp"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

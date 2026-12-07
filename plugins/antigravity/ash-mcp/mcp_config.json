@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "ash-mcp": {
+      "command": "/home/dikini/Projects/ash-lang/target/debug/ash",
+      "args": [
+        "mcp",
+        "--workspace",
+        "/home/dikini/Projects/ash-lang"
+      ]
+    }
+  }
+}

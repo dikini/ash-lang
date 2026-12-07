@@ -1,0 +1,36 @@
+{
+  "name": "ash-mcp",
+  "version": "0.1.0",
+  "description": "Author, test, and audit Ash programs and libraries using the revision-bound ash mcp compiler service.",
+  "author": {
+    "name": "ash-lang",
+    "url": "https://github.com/dikini/ash-lang"
+  },
+  "repository": "https://github.com/dikini/ash-lang",
+  "keywords": [
+    "ash",
+    "ash-lang",
+    "mcp",
+    "holes",
+    "property-testing",
+    "contracts"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Ash MCP",
+    "shortDescription": "Hole-driven authoring, spec testing, and trust audits for Ash",
+    "longDescription": "Connect Codex to the revision-bound ash mcp compiler service for skeleton-first hole authoring, contract and law property testing with counterexample shrinking, and strict assumption_policy deny auditing.",
+    "developerName": "ash-lang",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Author this Ash module skeleton-first with ?holes and fill each hole via ash mcp",
+      "Run contract and law property tests with boundary cases and shrink any counterexample",
+      "Audit local and transitive unsafe assume notices and harden this entry for assumption_policy deny"
+    ]
+  }
+}

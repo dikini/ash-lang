@@ -1,0 +1,15 @@
+{
+  "name": "ash-mcp",
+  "displayName": "Ash MCP",
+  "version": "0.1.0",
+  "description": "Author, test, and audit Ash programs and libraries using the revision-bound ash mcp compiler service.",
+  "author": {
+    "name": "ash-lang"
+  },
+  "repository": "https://github.com/dikini/ash-lang",
+  "suggestedPrompts": [
+    "Author this Ash module skeleton-first with ?holes and fill each hole via ash mcp",
+    "Run contract and law property tests with boundary cases and shrink any counterexample",
+    "Audit local and transitive unsafe assume notices and harden this entry for assumption_policy deny"
+  ]
+}
