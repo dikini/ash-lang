@@ -5,13 +5,13 @@
 - Related: [DN-0072](DN-0072-stage-0-native-executable-requirements.md),
   [DN-0074](DN-0074-algebraic-indices-laws-and-program-calculation.md),
   [DN-0077](DN-0077-standalone-llvm-core-parity.md),
-  [CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md),
   [AD-0021](../decisions/AD-0021-revision-bound-compiler-services.md),
-  [AD-0022](../decisions/AD-0022-on-demand-property-testing.md)
+  [AD-0022](../decisions/AD-0022-on-demand-property-testing.md),
+  [TASK-0092](../tasks/TASK-0092-late-stage-0-delivery.md)
 
-> Acceptance covers the integrated delivery target and its connected cases.
-> The existing compiler foundation is recorded in the audit. The additional
-> Stage-0 capabilities await implementation.
+> Late Stage-0 passed the integrated delivery target and its connected cases
+> on `main` at `f95540a226cebb86c7d02738969c373e75b765fd`.
+> [Main qualification](../tasks/TASK-0092-late-stage-0-delivery.md#main-qualification)
 
 ## Question
 
@@ -32,6 +32,9 @@ workload and handoff.
 
 ## Audit of the plan
 
+This audit records the compiler foundation and the gaps identified before
+late Stage-0 delivery.
+
 [DN-0072](DN-0072-stage-0-native-executable-requirements.md) describes the
 original native-executable objective. The standalone backend now has an accepted
 target and retained parity evidence. This note uses **late Stage-0** for the
@@ -41,9 +44,9 @@ additional readiness milestone proposed in the plan.
 
 | Plan item | Finding | Design owner |
 | --- | --- | --- |
-| Trace and Dimension procedures | Main already defines normalization, restricted inference, closure, index-free interface and effect keys, and work charging. Reuse these judgments for types. Logical propositions about programs need a separate judgment. [Specification](../../spec/static-semantics.md#algebraic-indices) | [DN-0081](DN-0081-stage-0-laws-and-contracts.md) |
-| Polymorphic laws, interface obligations, and function contracts | These are proposed semantics. Runtime purity alone leaves divergence and failure open. A law declaration needs a separate derivation or an explicit premise. Provenance must survive erasure and reach program admission. [DN-0059](DN-0059-compositional-contracts-and-evidence.md#propositions-laws-and-their-justification) | [DN-0081](DN-0081-stage-0-laws-and-contracts.md) |
-| Typed hole inspection and candidate checking | Main already checks named source holes, reviews choices, and replays fills through producer verification. A separate inspection operation, structured snapshots, relevance projection, and a deterministic batch contract are the additions. [Specification](../../spec/elaboration.md#checked-source-hole-lowering) · [Tool guide](../tools/ash.md#source-hole-synthesis) | [DN-0082](DN-0082-source-hole-snapshots-and-candidate-checking.md) |
+| Trace and Dimension procedures | The foundation already defined normalization, restricted inference, closure, index-free interface and effect keys, and work charging. Logical propositions about programs needed a separate judgment. [Specification](../../spec/static-semantics.md#algebraic-indices) | [DN-0081](DN-0081-stage-0-laws-and-contracts.md) |
+| Polymorphic laws, interface obligations, and function contracts | Runtime purity leaves divergence and failure open. The design required a checked derivation or an explicit premise to justify a law instance and provenance that survives erasure and reaches program admission. [DN-0059](DN-0059-compositional-contracts-and-evidence.md#propositions-laws-and-their-justification) | [DN-0081](DN-0081-stage-0-laws-and-contracts.md) |
+| Typed hole inspection and candidate checking | The compiler already checked named source holes, reviewed choices, and replayed fills through producer verification. Late Stage-0 added revision-bound inspection, structured snapshots, relevance projection, and deterministic batch checking. [Specification](../../spec/elaboration.md#checked-source-hole-lowering) · [Tool guide](../tools/ash.md#source-hole-synthesis) | [DN-0082](DN-0082-source-hole-snapshots-and-candidate-checking.md) |
 | Four MCP tools and existing clients | The adapter can use the hole services and ordinary linked Core execution. Static checks avoid target execution. Running a test is a separate operation with explicit inputs and authority. Each client needs compatibility evidence. [DN-0046](DN-0046-agent-semantic-exploration-and-feedback.md#shared-compiler-services) | [DN-0083](DN-0083-stdio-compiler-harness.md) |
 | Executable qualification | Compare the Rust compiler's Core and standalone ELF lanes. Use the historical Mini-Ash corpus for smoke tests and current fixtures for modern language boundaries. [DN-0016](DN-0016-first-mini-ash-corpus.md) · [DN-0077](DN-0077-standalone-llvm-core-parity.md#evidence-required) | [DN-0084](DN-0084-stage-0-bootstrap-qualification.md) |
 
@@ -100,11 +103,12 @@ implementation and rejects an incorrect instance.
 
 ## Decisions before implementation
 
-[CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md) specifies
-the accepted language change. [AD-0021][hole-contract] and
-[AD-0022][test-contract] record the accepted inspection, replay, and test
-decisions. Use these contracts and the connected cases to define the
-authorized delivery work.
+[CP-0045 (history)](https://github.com/dikini/ash-lang/blob/358faa59803e24b349c398a7e4212dc94df5cf01/docs/proposals/CP-0045-first-order-laws-and-contracts.md)
+defined the accepted language transition. The specification defines the
+resulting [propositions and laws](../../spec/static-semantics.md#propositions-and-laws)
+and [callable contracts](../../spec/static-semantics.md#callable-contracts).
+[AD-0021][hole-contract] and [AD-0022][test-contract] govern inspection,
+replay, and testing.
 
 Leave representation and implementation order to delivery where they
 preserve the agreed behavior. Examples include storing or reconstructing a

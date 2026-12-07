@@ -88,8 +88,8 @@ and exclusions remain at their linked owners.
 ### Late Stage-0 readiness
 
 - [DN-0080: Late Stage-0 readiness](DN-0080-late-stage-0-readiness.md)
-  records the plan audit, the complete delivery target, and the connected
-  acceptance cases.
+  records the plan audit, the delivery target, and the connected acceptance
+  cases qualified on `main`.
 - [DN-0081: Stage-0 laws and contracts](DN-0081-stage-0-laws-and-contracts.md)
   explores a total specification fragment, bounded discharge, and assumption
   provenance across modules.
@@ -98,7 +98,7 @@ and exclusions remain at their linked owners.
 - [DN-0083: A stdio compiler harness](DN-0083-stdio-compiler-harness.md)
   proposes four compiler tools for use from existing clients.
 - [DN-0084: Stage-0 qualification](DN-0084-stage-0-bootstrap-qualification.md)
-  proposes acceptance evidence for the Rust compiler and its tools.
+  describes the qualification evidence for the Rust compiler and its tools.
 
 ### Standard library
 

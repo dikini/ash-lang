@@ -11,14 +11,14 @@ The name identifies the current language on `main`; it adds no compiler mode or
 compatibility grammar. Earlier milestone tags retain their original contents.
 
 Ash is a rank-1 language whose programs are acyclic graphs of passive source
-modules. Each `.ash` source file defines one unnamed module containing an
-optional prelude directive and imports, followed by nominal data or `newtype` declarations, method-only
-interface declarations, anonymous implementation
-declarations, foreign-library declarations, public expression-syntax
-declarations, and global function definitions. Global signatures may state
-explicit interface constraints and latent effect rows, and implementation
-heads may state explicit prerequisite constraints. A module has no result
-expression, runtime module value, or initialization.
+modules. Each `.ash` source file defines one unnamed module with an optional
+prelude directive and imports, followed by declarations. A module can declare
+nominal data, newtypes, indices, interfaces, effects, anonymous implementations,
+foreign symbols, syntax, named laws, proofs, explicit assumptions, and global
+functions. Global signatures may state interface constraints, latent effect
+rows, and logical contracts. Implementation heads may state prerequisite
+constraints. A module has no result expression, runtime module value, or
+initialization.
 
 Imports expose only public facts. A private complete import places a
 dependency's public namespaces under a module alias. A private targeted import
@@ -103,20 +103,26 @@ after evaluation returns. Source region acquisition, allocation selection and
 the public provider API are not admitted. Ordinary function arrows and
 construction introduce no implicit allocation requirement.
 
-An interface declares one or more ordered, fixed-kinded type parameters and an
-ordered set of method signatures. It may declare one total forward
-determination edge from a nonempty parameter key to the entire dependent
-complement. A method may bind an explicit ordered list of fixed-kinded local
-parameters, and every method value type has `Function` as its top-level
-constructor. Each occurrence instantiates the complete interface vector and
-the method parameters, while only the complete interface application creates
-an evidence obligation. Its methods are constrained terms. An implementation
+An interface declares one or more ordered, fixed-kinded type parameters, at
+least one method signature, and optional law requirements. It may declare one
+total forward determination edge from a nonempty parameter key to the entire
+dependent complement. A method may bind an explicit ordered list of
+fixed-kinded local parameters. Every method value type has `Function` as its
+top-level constructor. Each occurrence instantiates the complete interface
+vector and the method parameters. The complete interface application creates
+the evidence obligation. Its methods are constrained terms. An implementation
 supplies the complete method set for one complete interface application but
 introduces no source name. Private implementations remain available only in
 their defining module; `pub impl` publishes a body-free fact that dependents or
 later facades may select explicitly. Body-free summaries preserve canonical
 interface parameter and determination records, complete applications, method
 schemes, and their defining identities.
+
+[Propositions and laws](static-semantics.md#propositions-and-laws) describe
+first-order logical terms and checked law instances. An interface law
+requirement applies to the exact selected implementation evidence.
+[Callable contracts](static-semantics.md#callable-contracts) give static
+preconditions and normal-return postconditions.
 
 Ash's monomorphic kind language contains `Type`, `Scope`, `EffectRow`, and
 right-associative function kinds such as `Type -> Type`. Declaration parameters
@@ -193,12 +199,13 @@ instantiation; Effect retains lexical instantiation for exact operation
 matching across generic calls and returned closures. Evaluation has no runtime
 module object, implementation registry, interface lookup, or handler registry.
 
-Ordinary source value positions remain rank-1.
-No source annotation denotes a nested scheme. Source code cannot write
-`forall` or expression type arguments; give a parameter, result, tuple field,
-or constructor field a polymorphic annotation; store or return an
-uninstantiated method scheme; pass one to an ordinary parameter; add implicit
-method binders or method requirements; or use polymorphic recursion.
+Ordinary source value positions remain rank-1. In a proposition, `forall`
+quantifies over admitted logical values. Source type annotations cannot
+introduce a polymorphic scheme. Ordinary expressions cannot supply explicit
+type arguments. Parameters, results, tuple fields, and constructor fields
+have monomorphic types. An uninstantiated method scheme cannot be stored,
+returned, or passed as an ordinary argument. Implicit method binders, method
+requirements, and polymorphic recursion remain outside the source language.
 Core admits a nested scheme only where authenticated compiler-generated method
 evidence requires it. Every other source value position remains monomorphic;
 the internal lexical polymorphic functions retained by Effect execution do not
@@ -216,10 +223,11 @@ or foreign-representation guarantee. Its canonical conversion establishes no
 interface, proof, provider, handler, or hook authority.
 
 Within a module, Ash provides global and explicit local recursion, rank-1
-polymorphism, nominal data, allocation-free module and local `newtype`, structural tuples, constructor values, typed
-patterns, exhaustive matches and equations, sequential bindings, method-only
-interfaces, explicit constraints, anonymous implementations, and pure and
-primitive calls with exact typed requirements and lexical authority.
+polymorphism, nominal data, allocation-free module and local `newtype`,
+structural tuples, constructor values, typed patterns, exhaustive matches and
+equations, sequential bindings, interfaces with optional law requirements,
+explicit constraints, anonymous implementations, and pure and primitive calls
+with exact typed requirements and lexical authority.
 
 The language supplies no automatic destructor, implicit stack capture or
 worker runtime. A linked row left nonempty after exact native discharge is a

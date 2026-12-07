@@ -5,7 +5,6 @@
 - Related: [DN-0046](DN-0046-agent-semantic-exploration-and-feedback.md),
   [DN-0080](DN-0080-late-stage-0-readiness.md),
   [DN-0082](DN-0082-source-hole-snapshots-and-candidate-checking.md),
-  [CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md),
   [AD-0021](../decisions/AD-0021-revision-bound-compiler-services.md),
   [AD-0022](../decisions/AD-0022-on-demand-property-testing.md),
   [DN-0084](DN-0084-stage-0-bootstrap-qualification.md)
@@ -223,4 +222,4 @@ execution, and retention limits against the qualification fixtures.
 [stdio]: https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
 [program]: ../../spec/static-semantics.md#globals-and-modules
 [replay]: DN-0082-source-hole-snapshots-and-candidate-checking.md#selection-and-replay
-[propositions]: ../proposals/CP-0045-first-order-laws-and-contracts.md#publication-erasure-and-test-interpretation
+[propositions]: ../decisions/AD-0022-on-demand-property-testing.md#decision

@@ -125,9 +125,10 @@ and reports how many visible bindings are outside the page.
 
 Responses have `schema_version`, pinned `revision`, `status`, the last
 completed stage, coverage, diagnostics and separate assumption notices.
-Use coverage to see which workspace producers the compiler validated and
-their corresponding Core and execution metadata digests. The digests
-provide stable producer identities for comparing replay and trial results.
+Coverage lists the workspace producers the compiler validated.
+`coverage.producer_artifacts` maps each checked module path to one artifact
+digest computed from both its Core and execution metadata digests. Use this
+combined digest to compare producers across replay and trial results.
 A canceled request can have partial coverage. A changed import route or
 source makes a live revision stale. An evicted revision or an unreached
 hole is unavailable.
@@ -186,6 +187,12 @@ expected observation to check bounded execution. `ash test` emits JSON.
 Target execution starts on this explicit request. Compiler syntax
 transformers retain their compile-time boundary.
 
+`ash test` and MCP `run_spec_test` run fixture manifests in the Core
+interpreter. For a fixture that requires an explicit native provider,
+supply the provider to `ash build`, run the resulting executable, and compare
+its result or failure with the expected observation.
+[Native link inputs](#native-link-inputs)
+
 ### Property manifests
 
 Use a property manifest to evaluate a checked contract against a subject
@@ -212,8 +219,14 @@ For a provider reached through a configured root, use a route such as
 
 Pass the manifest through `ash test --spec-input` or the MCP
 `run_spec_test` request. Set `--result-dir DIR` to choose where to write
-receipts and reusable results. With a module cache selected, the default
-property result directory is its `spec-test-results` subdirectory.
+receipts and reusable results. Otherwise the runner uses the module cache's
+`spec-test-results` subdirectory when a module cache is selected. With
+`--no-cache` or no selected module cache, it falls back to
+`$XDG_CACHE_HOME/ash/spec-test-results` if `XDG_CACHE_HOME` is absolute, then
+`$HOME/.cache/ash/spec-test-results` if `HOME` is absolute. If neither base
+path is available, a property request needs `--result-dir`. The `--no-cache`
+flag disables module caching. Property receipts and cached test results
+still use the selected result directory.
 Contract declaration and subject names can use a pinned named-root route
 such as `@std.math.split`. That route must reach a public term in the
 checked revision.
@@ -283,6 +296,131 @@ Requests can specify up to 256 generated attempts, 256 boundary cases,
 2,048 shrink attempts and 10,000,000 work units per case. The runner
 keeps receipts and reusable results until the result directory is removed.
 
+## Known checker issue with opaque logical sorts
+
+An imported `pub opaque type` retains its nominal identity and hides its
+constructors. A proposition that uses such a type for quantification and
+equality only needs the defining module's sort admission. The current checker
+tries to derive admission from the importer's constructor metadata and rejects
+the type with `contract.fragment`.
+[Propositions and laws](../../spec/static-semantics.md#propositions-and-laws)
+and [public, private, and opaque declarations](../../spec/name-resolution.md#public-private-and-opaque-declarations)
+describe the sort and visibility rules.
+
+Save this as `provider.ash`.
+
+```ash
+no prelude
+pub opaque type Token = Token(Int)
+pub law Reflexive = forall (t : Token). t = t
+prove checked = Reflexive
+```
+
+Save this as `main.ash` in the same directory.
+
+```ash
+no prelude
+import provider as P
+
+law LocalReflexive = forall (t : P.Token). t = t
+prove check_local = LocalReflexive
+
+main : Unit -> Unit
+main () = ()
+```
+
+Run `ash check-skeleton --workspace . --no-cache main.ash` from that directory.
+The provider's own proof checks. The importer's proposition is rejected even
+though it only mentions the type and compares a value with itself. Replacing
+the two local law and proof lines with `prove imported = P.Reflexive` reproduces
+the rejection through the public law. Changing `pub opaque type` to `pub type`
+makes both importer variants check.
+
+## Known checker issue with preconditions in methods
+
+The checker rejects a direct call from an implementation method to a global
+with an explicit `requires` clause. It reports `contract.fragment` before
+trying to prove the precondition, even for an effect-free method over `Int`.
+The [ordinary caller rule](../../spec/static-semantics.md#callable-contracts)
+requires a proof for the actual argument at each direct call.
+
+Save this as `main.ash`.
+
+```ash
+no prelude
+id : Int -> Int requires 0 <= arg
+id x = x
+
+interface Step<A> {
+    step : A -> A
+}
+impl Step<Int> {
+    step input = id(0)
+}
+
+main : Unit -> Unit
+main () = ()
+```
+
+Run `ash check-skeleton --workspace . --no-cache main.ash`. The method call
+reports `contract.fragment` with either `requires 0 <= arg` or `requires true`.
+The same direct call in a top-level function checks with either clause. With
+`requires 0 < arg`, that top-level call reports `contract.precondition`. The
+method call also checks when `id` has only `ensures result = arg`.
+
+## Known checker issue with postcondition order
+
+The checker reads local contract signatures before checking bodies, then
+checks bodies in source order. A caller on a normal return can use a callee's
+postcondition only after the callee's proof is established. The current
+schedule can reject a valid caller whose callee appears later in the file.
+[Callable contracts](../../spec/static-semantics.md#callable-contracts)
+defines when a postcondition is available to a caller.
+
+Save this as `main.ash`.
+
+```ash
+no prelude
+use : Int -> Int ensures result = arg
+use x = id(x)
+
+id : Int -> Int ensures result = arg
+id x = x
+
+main : Unit -> Unit
+main () = ()
+```
+
+Run `ash check-skeleton --workspace . --no-cache main.ash`. The checker reports
+`contract.postcondition` at `use`. Moving `id` above `use` makes both proofs
+check.
+
+The agreed correction is to check callee groups before callers, independent
+of declaration order. Check mutually recursive functions as one group so
+the checker terminates. Calls within the group still establish preconditions,
+and proofs inside the group may only use postconditions from established
+contracts outside it.
+
+## Known parser issue with `<=`
+
+The [proposition grammar](../../spec/syntax.md#grammar) spells the
+comparison operator `<=`. The parser also accepts a space or tab between
+`<` and `=` and treats the pair as `<=`.
+
+```ash
+no prelude
+law Bound = 0 < = 0
+prove bound = Bound
+
+main : Unit -> Unit
+main () = ()
+```
+
+Save this as `main.ash` and run
+`ash check-skeleton --workspace . --no-cache main.ash`. The checker accepts
+the spaced spelling. The correct behavior is to reject whitespace inside
+`<=` and continue to accept whitespace around it, as in `0 <= 0`.
+
 ## Incremental module cache
 
 `ash` and `ash build` use the private incremental cache at
@@ -340,6 +478,15 @@ identity under the usual owning-root rules. The producer's source file may
 be absent. Supply one `--prebuilt SOURCE ARTIFACT` pair per supplied dependency.
 Both commands accept the usual diagnostic options and repeatable
 `--root name=path` options before the entry path.
+
+`export-core` withholds artifacts from graphs that require source-backed
+checking for laws, contracts, or explicit assumptions. This can prevent
+exporting a dependency with none of those declarations when another module
+in the graph requires source-backed checking.
+
+**Known diagnostic bug.** When this restriction withholds the requested
+artifact, `export-core` can report that the module is "outside the checked
+source graph" even when the module was checked and belongs to that graph.
 
 The source-free profile admits ordinary monomorphic runtime terms with
 primitive, tuple and function types. Strict assumption admission and

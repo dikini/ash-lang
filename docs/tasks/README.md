@@ -36,9 +36,9 @@ workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
 
-[TASK-0092: Late Stage-0 delivery](TASK-0092-late-stage-0-delivery.md#acceptance-evidence)
+[TASK-0092: Late Stage-0 delivery](TASK-0092-late-stage-0-delivery.md#main-qualification)
 records the workspace gate, Inspector workflow, and paired Core and
-standalone ELF qualification for laws, contracts, and compiler services.
+standalone ELF qualification on `main` at `f95540a2`.
 
 [TASK-0091 (history)](https://github.com/dikini/ash-lang/blob/a73a327a4c038ad23987b798ca752f57bc86a660/docs/tasks/TASK-0091-algebraic-index-checking.md#acceptance-evidence)
 delivered [algebraic index checking](../../spec/static-semantics.md#algebraic-indices)

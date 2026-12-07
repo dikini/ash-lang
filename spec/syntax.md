@@ -156,8 +156,8 @@ string_literal ::= /double-quoted-UTF-8-with-defined-escapes/ ;
 interface_declaration ::=
   [ "pub" ] "interface" upper_identifier interface_parameters
   [ interface_determination ] [ interface_implications ]
-  "{" line_end
-  interface_member { line_end interface_member } [ line_end ]
+  "{" line_end { interface_law line_end }
+  interface_method { line_end interface_member } [ line_end ]
   "}" ;
 interface_member ::= interface_method | interface_law ;
 interface_parameters ::= "<" type_parameter { "," type_parameter } ">" ;
@@ -372,7 +372,8 @@ unit ::= "(" ")" ;
 line_end ::= /logical-newline-in-module-or-block-context/ ;
 ```
 
-An interface body contains at least one method declaration.
+An interface body contains at least one method signature. Law requirements can
+appear before, between, or after method signatures.
 
 The spellings `index`, `event` and `unit` are contextual in an index
 declaration. `Trace` and `Dimension` are contextual kind names. Index
@@ -488,10 +489,11 @@ normalize with the ordinary finite support union. `support` is contextual only
 inside this bound; resolution and kind checking authenticate its parameter.
 
 An interface declaration has one or more ordered parameters, an optional
-determination edge, and a nonempty body of method signatures. Each side of an
-edge is nonempty. Parentheses are optional for a one-name side and required for
-a multiple-name side. A method may place one `type_parameters` list between
-its name and colon. It has no visibility modifier, requirement, or body. An
+determination edge, optional interface implications, and a body of method
+signatures and optional law requirements. Each side of a determination edge
+is nonempty. Parentheses are optional for a one-name side and required for a
+multiple-name side. A method may place one `type_parameters` list between its
+name and colon. It has no visibility modifier, requirement, or body. An
 implementation has no source name. Its body contains equations and explicit
 assumptions of required laws. An equation has no separate visibility modifier,
 signature, type-parameter list, or requirement. Implementation equations use
@@ -711,7 +713,8 @@ main () = (same_equational (1, 1), same_operational (1, 1))
 A contract can follow the type and ordinary `where` clause in either global
 presentation. The precondition uses `arg` for the whole argument. The
 postcondition also uses `result` for the normal result. `not`, `and`, `or`,
-and `implies` bind from strongest to weakest. See
+and `implies` bind from strongest to weakest. `implies` associates to the
+right. Parentheses in a proposition group ordinary expression terms. See
 [the static contract rules](static-semantics.md#callable-contracts) for the
 admitted terms and comparisons.
 
@@ -719,10 +722,19 @@ A module can declare a named proposition with `law` and name an instance
 with `prove` or `unsafe assume`. A law may take type parameters and
 typed value or operation parameters. `forall` introduces its own ordered
 data binders and extends through the proposition following the period.
+Begin a law body on the same logical line as its `=`. Begin the body of
+a `forall` on the same logical line as its period.
 Use `law Name<T>(args)` as a proposition operand to refer to a specialized
 law declaration. The marker selects the law namespace.
 The `using` list names earlier established premises. See
 [Propositions and laws](static-semantics.md#propositions-and-laws).
+
+This law binds a binary operation in its header and three arbitrary values in
+its proposition.
+
+```ash
+law Associative<A>(op : (A, A) -> A) = forall (x : A, y : A, z : A). op(op(x, y), z) = op(x, op(y, z))
+```
 
 An equational clause has a positive pattern count, and every contiguous clause
 for one name has the same count. Each pattern consumes one arrow layer, so

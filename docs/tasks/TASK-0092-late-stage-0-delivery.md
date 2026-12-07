@@ -2,7 +2,7 @@
 
 - ID: `TASK-0092`
 - Status: complete
-- Related: [CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md),
+- Related: [CP-0045 (history)](https://github.com/dikini/ash-lang/blob/358faa59803e24b349c398a7e4212dc94df5cf01/docs/proposals/CP-0045-first-order-laws-and-contracts.md),
   [AD-0021](../decisions/AD-0021-revision-bound-compiler-services.md),
   [AD-0022](../decisions/AD-0022-on-demand-property-testing.md),
   [DN-0080](../design/DN-0080-late-stage-0-readiness.md),
@@ -126,6 +126,36 @@ selected-method path.
 
 ## Acceptance evidence
 
+### Main qualification
+
+Late Stage-0 passed the integrated [DN-0080 delivery target](../design/DN-0080-late-stage-0-readiness.md#delivery-target)
+on `main` at `f95540a226cebb86c7d02738969c373e75b765fd`. All seven workspace
+stages passed without reusing stage results. The workspace test log reports
+3,893 passed, 0 failed, and 82 ignored. The qualification ran the focused
+native and paired cases separately.
+
+| Capability | Verified observations |
+| --- | --- |
+| Propositions, laws, and contracts | The Inspector exposed the imported split contract at the hole, rejected a type-correct bad fill, and replayed the accepted fill to `257 : Int` through ordinary checking and independent Core validation. The selected-interface case verified the law against the exact selected implementation and rejected the wrong instance. |
+| Explicit trust | A private transitive assumption and an assumption-dependent fill were exercised under allowing and strict policies. Warm checking and an existing allowing-policy result did not bypass strict admission. Paired checks covered execution and native emission. |
+| Typed hole inspection and checking | Contract goals, residual `Plan` index equations, row, Scope, and remaining linear uses were inspected. Ordered candidate checks and exact replay ran through ordinary checking. A stale selection was rejected. |
+| Compiler harness | MCP Inspector 2.18.0 completed skeleton checking, inspection, candidate checking, replay, and explicit test execution against the same CLI services. The client also checked that an incomplete entry could not execute. |
+| On-demand tests | The split proposition passed with its checked subject and found a counterexample with a separately well-typed faulty subject. The client exercised fresh seed persistence, seeded replay, concrete replay, a cache hit, and invalidation after a provider-body edit. The paired property run included the failing inputs `11034` and `1`. |
+| Specification and qualification | The full workspace gate and focused corpus, continuation, scalar ABI, and native-provider checks passed. The paired workflow recorded 43 successful checks of expected outcomes, and the property lane compared 17 concrete observations in Core and standalone ELF. |
+
+The paired report pins the clean `main` commit and the Inspector report hash.
+Receipt paths below are relative to the repository root.
+
+| Receipt | SHA-256 |
+| --- | --- |
+| `target/verification/run-1796576580194756224-28.json` | `1b82fb7faae4593cc830bcd618069835e246d4d5adc7d96aa9d61e6e5e3336d3` |
+| `target/stage0-qualification/main-f95540a2/client/result.json` | `3cf2a00db7c089dd2e92ee943f1a5ff31be0c0278e6979d518d4f0e62957c8b4` |
+| `target/stage0-qualification/main-f95540a2/paired/result.json` | `59b750ad6a52f71c0a1460a5e75eb8d4e986075933476bd248e645fceac06b3c` |
+| `target/stage0-qualification/main-f95540a2/property-links.json` | `8d8d4d45d3569e5a3bc34afc4b2143638c6c3bbbd3696306e2d1447bb3040dc7` |
+| `target/stage0-qualification/main-f95540a2/scalar/result.json` | `1d59e999132c7a9106af40ef14e5bb12c8b11e457eccdac8820158ed2aa402e4` |
+
+### Reviewed delivery candidate
+
 The qualified delivery commit `358faa59803e24b349c398a7e4212dc94df5cf01`
 passed all seven fresh workspace stages. The gate receipt is
 `target/verification/run-1796574244178865107-27.json` with SHA-256
@@ -146,13 +176,13 @@ passed. The receipts are under `target/stage0-qualification/final-358faa59/`.
 
 The independent reviewer returned recursive logical values and residual
 property-oracle quantifiers to the governing artifacts. The delivery
-authorization now requires checked finiteness at crossings into the logic
-and limits case substitution to leading universal binders. CP-0045 and
-AD-0022 were updated and repinned. [DN-0081](../design/DN-0081-stage-0-laws-and-contracts.md#delivery-findings)
+required checked finiteness at crossings into the logic and limited case
+substitution to leading universal binders. CP-0045 and AD-0022 were updated
+and repinned. [DN-0081](../design/DN-0081-stage-0-laws-and-contracts.md#delivery-findings)
 
 The delivery authorization also retains independent source-free Core as a
 runtime-only input. Strict and proof-bearing admission require authenticated
-producer provenance. CP-0045 now describes that boundary and the stripped
+producer provenance. CP-0045 recorded that boundary and the stripped
 artifact regression.
 
 The first client property probe reached the parser depth limit in a

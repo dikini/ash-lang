@@ -4,7 +4,6 @@
 - Status: accepted
 - Related: [AD-0019](AD-0019-verified-core-modules-and-incremental-cache.md),
   [AD-0021](AD-0021-revision-bound-compiler-services.md),
-  [CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md),
   [DN-0083](../design/DN-0083-stdio-compiler-harness.md),
   [DN-0084](../design/DN-0084-stage-0-bootstrap-qualification.md)
 
@@ -20,14 +19,20 @@ and work limits. A contract request names its resolved subject. For a law
 request, the instance specifies every operation, and a law with no operation
 parameters need not name a subject.
 
+Fixtures that require an explicit native provider use ordinary native
+admission. Supply the provider as a link input to `ash build`, run the
+resulting executable, and check its observations through the ordinary native
+workflow. `ash test` and `run_spec_test` use interpreter-backed Core execution.
+[Native link inputs](../tools/ash.md#native-link-inputs)
+
 Prepare one independently validated Core entry for a property batch.
-The entry passes typed cases through ordinary calls, including any
-precondition guard whose correspondence the compiler checks under CP-0045.
-Apply CP-0045's leading-binder specialization and residual-quantifier check
-before preparing an executable oracle.
-The property profile uses no native providers. A fixture with an explicit
-native provider uses the ordinary admission path. The delivery chooses how
-to prepare and pass the batch while preserving that boundary.
+The entry passes typed cases through ordinary calls. A guard may establish
+the subject call's precondition only after the compiler checks that the guard
+corresponds to that precondition and the actual argument. Specialize the
+proposition and expand its law references. Pass typed case values to the
+leading universal binders in declaration order. Reject a quantifier that
+remains in the precondition or oracle. The property profile uses no native
+providers. [Property manifests](../tools/ash.md#property-manifests)
 
 The generator maps the recorded seed and ordered case index to a typed
 input. Evaluate explicit boundary cases before generated attempts. The
@@ -65,10 +70,11 @@ result reuse.
 
 ## Consequences
 
-This decision is accepted for late Stage-0 delivery. The CLI test command,
-runner, receipts, and result cache await implementation. Document execution
-and retention limits. Cancellation must leave the service able to accept
-the next request and report which observations or cleanup completed.
+The CLI test command and stdio service use the shared runner, receipts, and
+result cache. Cancellation must leave the service able to accept the next
+request and report which observations or cleanup completed.
+[Execution and retention limits](../tools/ash.md#property-manifests) ·
+[Stage-0 acceptance evidence](../tasks/TASK-0092-late-stage-0-delivery.md#main-qualification)
 
 ## Verification
 

@@ -22,6 +22,11 @@ defines the language and runtime behavior. The
 [feature inventory](docs/project/implemented-features.md) links capabilities
 to their implementation evidence.
 
+The Rust Stage-0 compiler and tools qualified on `main` at `f95540a2`.
+The qualification covered the workspace gate, the MCP Inspector workflow,
+and matching observations in Core and standalone ELF.
+[Stage-0 acceptance evidence](docs/tasks/TASK-0092-late-stage-0-delivery.md#main-qualification)
+
 - **Values and functions.** Arbitrary-precision `Int`, `Bool`, `Unit`, immutable
   `Bytes`, UTF-8 `String`, tuples, nominal data, module and local `newtype`,
   exhaustive pattern matching, lexical closures, and recursion.
@@ -29,6 +34,12 @@ to their implementation evidence.
   opaque types, higher-kinded parameters, constrained functions, explicit
   implementation selection, method-local type parameters, relational interface
   determination, and exact lexical method evidence through `with`.
+- **Indices and contracts.** Trace and Dimension indices support bounded
+  inference. First-order laws can quantify over data and bind exact selected
+  interface evidence. The compiler checks preconditions and normal-return
+  postconditions, records explicit assumptions, and rejects transitive
+  assumptions under strict admission.
+  [Static rules](spec/static-semantics.md#propositions-and-laws)
 - **Resources and control.** Linear, affine, and unrestricted values and
   captures. Qualified values track the lexical dependencies they retain.
   `scope<S>` introduces a fresh scope, and callable `state` contracts check
@@ -48,9 +59,12 @@ to their implementation evidence.
   binding modules express checks and release policy in ordinary code.
   [Foreign rules](spec/static-semantics.md#source-foreign-declarations)
 - **Tools.** The `ash` interpreter runs a source entry module. `ash build`
-  packages independently validated Core with an evaluator in a generated Rust
-  host, with explicit native link inputs. The CLI supports human, short, and
-  JSON diagnostics, including English and Bulgarian localization.
+  supports generated evaluator hosts and standalone ELF, with explicit native
+  link inputs. The CLI and stdio MCP service share revision-bound hole
+  inspection, bounded candidate checking, and exact replay. The on-demand
+  runner checks fixtures and properties. Property runs support seeded replay
+  and typed counterexample replay. The CLI supports human, short, and JSON
+  diagnostics in English and Bulgarian.
   [`ash` tool guide](docs/tools/ash.md)
 
 ## Historical features and checkpoints

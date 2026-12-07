@@ -251,15 +251,15 @@ The module-level term namespace contains global functions, interface methods,
 and constructors. Interface and effect spellings occupy the nominal-type name
 namespace, although neither denotes an ordinary value type. Operations remain
 inside their owning effect and do not enter the module-level term namespace.
-Module aliases occupy a distinct syntactic role but may not share their
-file-wide spelling with another alias, targeted binding, or local module
-declaration. Imported
-globals, methods, and constructors may not conflict in the expression
-namespace, and imported nominal types, interfaces, and effects may not conflict
-in their shared uppercase namespace. A second import or later module
-declaration never
-silently shadows an imported file-wide binding. Block-local binders retain
-their ordinary lexical shadowing behavior.
+Module aliases occupy a distinct syntactic role and may share a spelling with
+a local law. An alias must have a different file-wide spelling from every
+other alias, targeted binding, and local declaration in the ordinary term or
+nominal-type namespace. Imported globals, methods, and constructors may not
+conflict in the expression namespace, and imported nominal types, interfaces,
+and effects may not conflict in their shared uppercase namespace. A second
+import or later module declaration never silently shadows an imported
+file-wide binding. Block-local binders retain their ordinary lexical
+shadowing behavior.
 
 A repeated module alias is rejected with
 `resolve.duplicate-module-alias`. A targeted binding or other imported
@@ -818,11 +818,15 @@ match `Token.Token`; the implementation body remains in the defining module.
 
 ## Propositions and laws
 
-A law name resolves in the law namespace. A proof name and the name of an
-explicitly assumed instance resolve in the premise namespace. Specialization
-resolves the law name, type arguments, and value and operation terms in their
-ordinary scopes. An operation argument denotes the resolved callable and
-selected evidence for that occurrence.
+An unqualified law name resolves in the local law namespace. In `M.L`, `M`
+resolves as a module alias and `L` as a public law of that module. A proof name
+and the name of an explicitly assumed instance resolve in the premise
+namespace. A complete import exposes public names from these namespaces
+through its module alias.
+[Targeted name items](#imports-and-namespaces) select ordinary name namespaces.
+Specialization resolves the law name, type arguments, and value and operation
+terms in their ordinary scopes. An operation argument denotes the resolved
+callable and selected evidence for that occurrence.
 
 A law's header binds its types and parameters in the proposition.
 A `law Name<T>(args)` operand resolves the requested declaration in the law

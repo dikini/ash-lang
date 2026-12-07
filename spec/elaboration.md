@@ -870,9 +870,11 @@ transforms traverse the effect operation family, preserve or rebuild its
 authentication data, and return the result to the same independent validator.
 Effect nodes presented to Pure Core, or forged rows, identities, owners, or
 scope relations presented to Effect Core, fail before evaluation.
-Capture validation independently derives actual ordinary captured dependencies
-and callable contracts from linked Core. Elaborator permissions and imported
-summaries do not replace that derivation; transformations re-establish it.
+Capture validation independently derives ordinary captured dependencies from
+linked Core and checks callable capture bounds and authority-phase contracts.
+Transformations re-establish those checks. Logical `requires` and `ensures`
+clauses and their proofs erase at the
+[source contract boundary](dynamic-semantics.md#contract-erasure-and-observations).
 
 For every resolved global bound in retained Core with a nonempty outer binder list, validation
 requires its `TypeAbstraction` to be the immediate initializer of exactly one

@@ -6,12 +6,14 @@
   [DN-0073](DN-0073-refinement-types-and-local-entailment.md),
   [DN-0074](DN-0074-algebraic-indices-laws-and-program-calculation.md),
   [DN-0080](DN-0080-late-stage-0-readiness.md),
-  [CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md)
+  [CP-0045 (history)](https://github.com/dikini/ash-lang/blob/358faa59803e24b349c398a7e4212dc94df5cf01/docs/proposals/CP-0045-first-order-laws-and-contracts.md)
 
 > This note records an exploratory design.
 
-[CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md) states the
-accepted proposal. The alternatives here explain its design.
+The alternatives here explain the design behind the first-order fragment
+delivered in Stage-0. The specification defines the current rules.
+[Propositions and laws](../../spec/static-semantics.md#propositions-and-laws) ·
+[Callable contracts](../../spec/static-semantics.md#callable-contracts)
 
 ## Question
 
@@ -240,25 +242,25 @@ and measurements with the Stage-0 qualification evidence.
 
 Current Ash can construct `let rec ones : Stream = Next(1, ones)`. A
 recursive call on the matched tail receives the same value again.
-CP-0045 now requires checked finiteness at ordinary Ash crossings into
-recursive logical sorts. This gives the proper-subterm rule a finite
+The delivered fragment requires checked finiteness at ordinary Ash crossings
+into recursive logical sorts. This gives the proper-subterm rule a finite
 value on which to descend.
 [Recursive group checks](../../spec/static-semantics.md#recursive-block-groups) ·
 [Recursive evaluation](../../spec/dynamic-semantics.md#recursive-bindings) ·
-[CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md#logic)
+[Logical sorts](../../spec/static-semantics.md#propositions-and-laws)
 
 Sampling a universal binder under negation can misreport a false oracle.
 `not (forall (x : Int). x = 0)` is true even though the body evaluates to
-true at zero. CP-0045 now limits executable specialization to the leading
+true at zero. The test runner limits executable specialization to the leading
 universal binders and requires a quantifier-free residual proposition.
-[CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md#publication-erasure-and-test-interpretation)
+[AD-0022](../decisions/AD-0022-on-demand-property-testing.md#decision)
 
 Re-encoding Core after removing its private audit can leave independently
 valid mandatory sections. Those sections cannot establish the assumption
-inventory of the original source producer. CP-0045 retains this independent
-admission for runtime-only graphs and requires authenticated producer
-provenance for strict or proof-bearing admission.
-[CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md#publication-erasure-and-test-interpretation)
+inventory of the original source producer. Independent admission supports
+runtime-only graphs. Strict or proof-bearing admission requires authenticated
+producer provenance.
+[Explicit Core artifacts](../tools/ash.md#explicit-core-artifacts)
 
 ## Open questions
 - Which total user operations and interface-law shapes do the Stage-0

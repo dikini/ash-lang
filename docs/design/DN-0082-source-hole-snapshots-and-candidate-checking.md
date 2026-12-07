@@ -5,7 +5,6 @@
 - Related: [DN-0074](DN-0074-algebraic-indices-laws-and-program-calculation.md),
   [DN-0080](DN-0080-late-stage-0-readiness.md),
   [DN-0081](DN-0081-stage-0-laws-and-contracts.md),
-  [CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md),
   [AD-0021](../decisions/AD-0021-revision-bound-compiler-services.md),
   [AD-0019](../decisions/AD-0019-verified-core-modules-and-incremental-cache.md)
 

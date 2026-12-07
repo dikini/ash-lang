@@ -55,17 +55,19 @@ host boundary. Target execution starts on an explicit test request.
 
 ## Context
 
-The CLI already checks and replays fills through the normal source driver.
-The accepted services add immutable checking requests, deterministic
-concurrent trials, and exact replay for clients. Programming-language
-obligations come from [CP-0045](../proposals/CP-0045-first-order-laws-and-contracts.md).
+The normal source driver supplies the checks used by both the CLI and the
+revision-bound services. Client requests add immutable input revisions,
+deterministic concurrent trials, and exact replay. The specification defines
+the language obligations reported by these services.
+[Checked source holes](../../spec/elaboration.md#checked-source-hole-lowering) ·
+[Callable contracts](../../spec/static-semantics.md#callable-contracts)
 
 ## Consequences
 
-This decision is accepted for late Stage-0 delivery. The service and adapter
-await implementation. Reuse verified producer artifacts under AD-0019 when
-inputs match. Choose whether to retain a checkpoint or reconstruct the
-checking context during delivery.
+The CLI and stdio adapter implement this decision. Reuse of verified
+producer artifacts follows AD-0019 and requires matching inputs.
+[Compiler service commands](../tools/ash.md#revision-bound-compiler-services) ·
+[Stage-0 acceptance evidence](../tasks/TASK-0092-late-stage-0-delivery.md#main-qualification)
 
 ## Verification
 

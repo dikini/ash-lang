@@ -1,9 +1,15 @@
 # Development trajectory
 
-This is a dependency and implementation-status view. `ffi-ash` names the
-accepted current dialect on `main`. The [specification](../spec/README.md)
-defines its language rules; the [feature inventory](project/implemented-features.md)
-records implementation and execution support.
+This view records dependencies and implementation status. `ffi-ash` names
+the current dialect on `main`. The [specification](../spec/README.md)
+defines its language rules. The [feature inventory](project/implemented-features.md)
+links capabilities to implementation evidence.
+
+The Rust Stage-0 compiler and tools qualified on `main` at
+`f95540a226cebb86c7d02738969c373e75b765fd`. The qualification covered the
+workspace gate, the MCP Inspector workflow, and paired Core and standalone
+ELF cases. Stage-1 workload design follows this checkpoint.
+[TASK-0092 acceptance evidence](tasks/TASK-0092-late-stage-0-delivery.md#main-qualification)
 
 ## Current ffi-ash
 
@@ -11,6 +17,10 @@ records implementation and execution support.
 | --- | --- | --- |
 | Passive modules, interfaces, explicit kinds, method parameters and relational determination | Implemented | [Modular closure](design/modular-ash/closure.md) and [Lib Ash evidence](design/lib-ash/relational-interfaces-evidence.md) |
 | Interface-level `implies` prerequisites alongside relational determination | Implemented | [Static rules](../spec/static-semantics.md#interfaces-and-constrained-schemes), [DN-0069](design/DN-0069-interface-level-prerequisites.md) |
+| Algebraic indices | Ordered traces and dimensions support bounded inference, including residual index equations in checked source holes. | [Static rules](../spec/static-semantics.md#algebraic-indices), [TASK-0091 retained evidence](tasks/README.md#retained-delivery-evidence) |
+| First-order propositions, laws, and callable contracts | Bounded local checking supports explicit `forall`, laws bound to exact selected evidence, and caller and normal-return obligations. Strict admission checks transitive explicit assumptions. | [Propositions and laws](../spec/static-semantics.md#propositions-and-laws), [Callable contracts](../spec/static-semantics.md#callable-contracts), [TASK-0092](tasks/TASK-0092-late-stage-0-delivery.md#acceptance-evidence) |
+| Revision-bound hole inspection, candidate checking, and replay | The CLI and stdio MCP services share ordinary compiler checking. Bounded concurrent trials select the first accepted candidate in input order. Exact replay repeats ordinary checking and independent Core validation. | [AD-0021](decisions/AD-0021-revision-bound-compiler-services.md), [Compiler services](tools/ash.md#revision-bound-compiler-services) |
+| On-demand fixture and property testing | Explicit requests run typed cases through a validated entry. The runner records the seed, retains typed counterexamples, supports seeded and concrete replay, and checks current admission and executable inputs before result reuse. | [AD-0022](decisions/AD-0022-on-demand-property-testing.md), [Property manifests](tools/ash.md#property-manifests) |
 | Module/local newtypes, scoped evidence and exact primitive requirements | Implemented | [Specification](../spec/README.md) |
 | Human/localized diagnostics and JSON output | Implemented | [AD-0010](decisions/AD-0010-human-diagnostic-presentation-and-localization.md) and [tool guide](tools/ash.md) |
 | Passive pointer/void foreign declarations, Address and synchronous readonly Bytes | Accepted and implemented | [DN-0037](design/DN-0037-ash-authored-foreign-library-interfaces.md); [M1 Main integration](https://github.com/dikini/ash-lang/pull/143) |
@@ -18,7 +28,7 @@ records implementation and execution support.
 | Generated Rust bridges and evaluator hosts with explicit static/shared linkage | Accepted and implemented | [AD-0013](decisions/AD-0013-generated-native-bridges-and-program-builds.md); [native tests](../tests/program_build_native.rs) |
 | Standalone LLVM executable builds on x86-64 GNU | Implemented through the opt-in `standalone` backend. Evaluator builds remain the default. | [AD-0018](decisions/AD-0018-standalone-llvm-builds.md), [TASK-0077](tasks/TASK-0077-standalone-llvm-builds.md#retained-integration) |
 | Verified Core module cache | Private cache enabled by default for CLI evaluation and builds. `--no-cache` bypasses it. | [AD-0019](decisions/AD-0019-verified-core-modules-and-incremental-cache.md), [TASK-0078](tasks/TASK-0078-verified-core-modules-and-incremental-cache.md#acceptance-evidence), [TASK-0087](tasks/TASK-0087-default-cache-rollout.md) |
-| Source-free Core admission | Explicit export and independent admission support a bounded monomorphic runtime profile on the matching toolchain. | [TASK-0085](tasks/TASK-0085-independent-source-free-core-admission.md), [CLI guide](tools/ash.md#explicit-core-artifacts) |
+| Source-free Core admission | Explicit export and independent admission support a bounded monomorphic runtime profile on the matching toolchain. Strict admission and proof-bearing use require authenticated producer provenance. | [TASK-0085](tasks/TASK-0085-independent-source-free-core-admission.md), [CLI guide](tools/ash.md#explicit-core-artifacts) |
 | Incremental standalone native modules on x86-64 GNU | Eligible modules link as separate same-toolchain ELF objects. Warm builds reuse the runtime archive. The native object profile includes scalar entries, eligible closures, and defining-module observers for nominal results. | [AD-0020](decisions/AD-0020-incremental-standalone-native-modules.md), [TASK-0079](tasks/TASK-0079-incremental-standalone-native-modules.md#local-evidence), [TASK-0080](tasks/TASK-0080-cross-module-native-closures.md), [TASK-0081](tasks/TASK-0081-native-observers-for-module-nominals.md) |
 | Ordinary managed construction, actual closure/evidence environments, recursive graphs, Bytes/String and unbounded integer backing | Implemented | [Specification](../spec/README.md); [construction tests](../tests/region_scope_runtime.rs), [managed/native storage](../tests/region_native_storage.rs) |
 | Qualified captures, fresh lexical Scope, live authority and explicit continuation protocols | Bounded foundation and legacy removal accepted on local `main` | [TASK-0065 acceptance](tasks/TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21), [TASK-0069 proof follow-up](tasks/TASK-0069-effects-foundation-proof-correspondence.md) |
@@ -41,10 +51,10 @@ retired by the integrated wholesale removal checkpoint.
 | Worker migration, shared Stores, general cancellation and automatic checkpoint insertion | Not implemented | [DN-0051](design/DN-0051-userspace-concurrency-and-scheduling.md), [DN-0056](design/DN-0056-scoped-continuation-retention-and-library-scheduling.md) |
 | Full SQLite, out-pointers, callbacks, variadics, general structs by value and foreign text readback | Not implemented | [Foreign slot limits](../spec/static-semantics.md#source-foreign-declarations), [DN-0037](design/DN-0037-ash-authored-foreign-library-interfaces.md) |
 | Protected or isolated FFI execution and checked-host deployment | Not implemented; earlier programme superseded | [DN-0057](design/DN-0057-checked-ffi-module-boundaries.md) |
-| Source propositions/proofs, proof-plan integration and law-derived test generation | Not implemented | [Proof direction](design/DN-0001-reboot-foundations.md#14-propositions-laws-and-proofs), [DN-0056](design/DN-0056-scoped-continuation-retention-and-library-scheduling.md) |
+| Source proof terms, proof-plan integration, and automatic derivation of test generators from laws | Not implemented | [Proof direction](design/DN-0001-reboot-foundations.md#14-propositions-laws-and-proofs) |
 | Broader numerical contracts and ambient floating-point environment controls, filesystem and serialization APIs | Not implemented | [DN-0040](design/DN-0040-floating-point-semantics-and-representation.md), [DN-0039](design/DN-0039-files-and-filesystem-resources.md), [DN-0041](design/DN-0041-typed-serialization-and-data-pipelines.md) |
 | Selectable runtime services and interactive native execution | Not implemented | [DN-0044](design/DN-0044-no-default-runtime.md), [DN-0045](design/DN-0045-native-compilation-and-interactive-execution.md) |
-| LSP and agent semantic exploration interface | Not implemented | [DN-0046](design/DN-0046-agent-semantic-exploration-and-feedback.md) |
+| Language Server Protocol support and broader agent orchestration | Not implemented | [DN-0046](design/DN-0046-agent-semantic-exploration-and-feedback.md) |
 | Standard-library packaging and tooling for packages and third-party libraries | A source-backed standard-library installation and a workspace package workflow have been worked through. Product delivery awaits decisions on identity, discovery, and the compiler handoff. | [TASK-0086](tasks/TASK-0086-standard-library-boundaries-and-packaging.md), [TASK-0089](tasks/TASK-0089-design-package-and-library-tooling.md), [DN-0025](design/DN-0025-library-and-package-milestones.md) |
 | Wider source-free Core profiles and package distribution | Initial admission covers explicit runtime artifacts. Source-dependent syntax and interface evidence require additional admission work. | [TASK-0085](tasks/TASK-0085-independent-source-free-core-admission.md), [TASK-0089](tasks/TASK-0089-design-package-and-library-tooling.md) |
 | Native module ABI for polymorphic evidence and caller-provided control | Design evidence is recorded. Ordinary pure continuations already cross objects. Polymorphic evidence and effect-bearing control await separate profile decisions. | [TASK-0083](tasks/TASK-0083-native-polymorphic-evidence-profile.md), [TASK-0084](tasks/TASK-0084-native-handler-and-continuation-profile.md) |
@@ -89,9 +99,9 @@ current Work/Ack protocol and handles its errors.
 ## Historical checkpoints and proof evidence
 
 `mini-ash`, `modular-ash`, `lib-ash`, `effect-ash`, `diag-ash` and `ffi-base`
-retain earlier checkpoints. Their names and contents are unchanged. The signed
-annotated `ffi-ash` tag retains the official current checkpoint; its
-[closure report](design/ffi-ash/closure.md) records scope and verification.
+retain earlier checkpoints. The signed annotated `ffi-ash` tag preserves
+the earlier ffi-ash milestone. Its [closure report](design/ffi-ash/closure.md)
+records that checkpoint's scope and verification.
 There is no current compiler dialect selector or compatibility grammar.
 The historical Mini-Ash and Modular Ash closure reports retain their original
 inventories and verification. The [migration repair evidence](design/migration-repair-evidence.md)
