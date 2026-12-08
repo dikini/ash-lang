@@ -7,26 +7,30 @@
     "Cargo.lock": "497b1fd9c648e7d4b080156f90a611e9f35ff603892d625b6dc4eeac1ac8128c",
     "Cargo.toml": "e22503e0c151210e334f431d583c7e938d7c242b08d69b059bb12a286d097bd0",
     "src/bin/ash-diff.rs": "8164f4af6549a9db186f1741d544a7bb76cb1d2babb4129e1b7a1f2017eadb9d",
-    "stage1/Ash.toml": "6ec1305ff164d28735be9aa42dffdbc73cbd62b2c2b9276a0558a10c2f2b2f45",
+    "stage1/Ash.toml": "093f30f5f60a36ff9e70b8f350bf4f4f4454752d02b43be7ce216343b116650c",
     "stage1/native/stage1_host.c": "41d7cad8b367228ed31889508c61e092b79b3149eadd6e45636549d1dc75b331",
     "stage1/scripts/ash1": "f5a55377ff7c5dddf9a71b1d072374ad4f25f4a1e41e1039fcd9ecbb2c3f2897",
     "stage1/scripts/build.sh": "1e57d533ed1de7521a160a132bd40b8b38fc8209eacd6e06611ceb1018c06dfd",
     "stage1/scripts/test.py": "200958947efab1fd8aec30028a0446ee80e56468f4e22de1430f94d9d0d748c9",
-    "stage1/src/cli.ash": "0af3ad8101d5c54535b2966bceac9f570d03079c194e62bd3227e479bb2a0077",
-    "stage1/src/diff_json.ash": "0d37593c4118f50afa5acc340ae4a2b90d9bcf30d6230aed6cbaa69b1e004e61",
+    "stage1/src/cli.ash": "e2c70ccb705e7da152475cb999d7ccee4ee620b7131d6090076e53e1e1fc20ce",
+    "stage1/src/diff_json.ash": "c3b807c709fc9ba6e31efb6ba7223067cbd16e654cfa1b55f950c01bd1eddfc5",
     "stage1/src/lex/lexer.ash": "a4555478d72f9b9d6c3419a0233d3d6fa9c6ca3f5a5eeb512b086723be5801e3",
     "stage1/src/lex/token.ash": "551237ebf1e980847e2aa1cd548618df14b9b25e50e46e81961dfcf4ef9e3d7c",
     "stage1/src/main.ash": "12eae6313d7ffe74e7b2773bfcef2533a4cd957630c32ad8dfdb8f3a6a749ddf",
     "stage1/src/parse/cst.ash": "241204a1b5a18320958af1a8af5e0d7dffdca337a5ff5c370095c67f998ff9fe",
     "stage1/src/parse/limits.ash": "c9789fe3dbcd14a90a2a992c84cec9fc677bb85e372ed86ad8ec009dd2742569",
     "stage1/src/parse/matcher.ash": "54f8e9a72da38ac1ba131e397e626eedf742e2e38f0b27d847361b19db16a309",
-    "stage1/src/parse/parser.ash": "6507b35fd6a4a69dcbf892ab00789ae20e0de2f915e30fa1a7e5ab0612a8d239",
-    "stage1/src/parse/state.ash": "49cc5c5aaa9ad59b227c19a70d1e4419003377179c970e87068407c58e091d32",
+    "stage1/src/parse/parser.ash": "a46051b603eca66fa29bd4c341c75587189576e40a35bb217a632ae5abfadcf3",
+    "stage1/src/parse/state.ash": "d6e119abb436dffdb4fa65a5e292cde6c3398183e4df40c89bbb2a398f9bf6b0",
     "stage1/src/source.ash": "32a2c078775c952cb13e634c5f3f78b06931c0f300c68f1a6504a43d58885120",
     "stage1/tests/expected_true.json": "e267e334b54d32f679904f5be05aab511c4707e03d4a349e586e1d9fc0b6bb76",
     "stage1/tests/lexer_smoke.ash": "7858c73c170f0aedcac12b9a7261b2915456f22aa4179de07505fbf1e8e5ab8c",
     "stage1/tests/parser_cases.ash": "62cf6c6d4cd3cd28264acc019cca76f6e733483c1c62bab24875fe2379a66f9e",
     "stage1/tests/parser_cli.ash": "6c673552014ffdab4e538f25d74d3a25894cdb3a046461bbc89089e7ecd760a1",
+    "stage1/tests/parser_conformance_declarations.ash": "6014b2580cebdf282ebcf37961f3116b90fd6c408aa6682387ff67632be5362d",
+    "stage1/tests/parser_conformance_expressions.ash": "6a62db48888524560e9a5ffc63a9975669726c6a8cbf9eabedf4b42fcae89042",
+    "stage1/tests/parser_conformance_impls.ash": "446335d80cb40cca0fdc34c410ef17bf891e36b8bb63c894a2a833817c0513d3",
+    "stage1/tests/parser_conformance_syntax.ash": "40c7f6b4e5cd533bd62e5b731663385d89658d9eeac55a7d747bf9505109eeb2",
     "stage1/tests/parser_declarations.ash": "fc9c1c486095102db06ce56ca85f2ca3a418c6e4870954602b1cc48e0d2b44e9",
     "stage1/tests/parser_diagnostics.ash": "92be65463fe723a7dcb888f3e0f1f2b5ff3c7037bc6f3c18e070d697720971ad",
     "stage1/tests/parser_expressions.ash": "a9b30f5c1e77ac368201b6c97f591e81bc8faaeae99319d9a0867567e215c4a0",
@@ -49,7 +53,7 @@
         "doctor"
       ],
       "exit_code": 0,
-      "elapsed_seconds": 0.237,
+      "elapsed_seconds": 0.231,
       "log": "doctor.log"
     },
     {
@@ -62,7 +66,7 @@
         "--deny-assumed"
       ],
       "exit_code": 0,
-      "elapsed_seconds": 1.467,
+      "elapsed_seconds": 1.699,
       "log": "check.log"
     },
     {
@@ -75,7 +79,7 @@
         "--deny-assumed"
       ],
       "exit_code": 0,
-      "elapsed_seconds": 12.601,
+      "elapsed_seconds": 17.575,
       "log": "test.log"
     },
     {
@@ -85,7 +89,7 @@
         "stage1/scripts/test.py"
       ],
       "exit_code": 0,
-      "elapsed_seconds": 22.042,
+      "elapsed_seconds": 30.682,
       "log": "fixtures.log"
     },
     {
@@ -108,6 +112,10 @@
         "stage1/tests/lexer_smoke.ash",
         "stage1/tests/parser_cases.ash",
         "stage1/tests/parser_cli.ash",
+        "stage1/tests/parser_conformance_declarations.ash",
+        "stage1/tests/parser_conformance_expressions.ash",
+        "stage1/tests/parser_conformance_impls.ash",
+        "stage1/tests/parser_conformance_syntax.ash",
         "stage1/tests/parser_declarations.ash",
         "stage1/tests/parser_diagnostics.ash",
         "stage1/tests/parser_expressions.ash",
@@ -121,7 +129,7 @@
         "stage1/tests/parser_syntax_styles.ash"
       ],
       "exit_code": 0,
-      "elapsed_seconds": 0.061,
+      "elapsed_seconds": 0.066,
       "log": "indent.log"
     },
     {
@@ -130,7 +138,7 @@
         "./stage1/scripts/build.sh"
       ],
       "exit_code": 0,
-      "elapsed_seconds": 23.364,
+      "elapsed_seconds": 23.869,
       "log": "build.log"
     },
     {
@@ -145,7 +153,7 @@
         "stage1/scripts/ash1"
       ],
       "exit_code": 0,
-      "elapsed_seconds": 15.947,
+      "elapsed_seconds": 16.062,
       "log": "parse.log"
     },
     {
@@ -161,7 +169,7 @@
         "stage1/scripts/ash1"
       ],
       "exit_code": 0,
-      "elapsed_seconds": 32.139,
+      "elapsed_seconds": 31.897,
       "log": "parse-tree.log"
     },
     {
@@ -176,12 +184,12 @@
         "stage1/scripts/ash1"
       ],
       "exit_code": 0,
-      "elapsed_seconds": 37.431,
+      "elapsed_seconds": 37.6,
       "log": "lex.log"
     }
   ],
-  "retained_source_commit": "0784fbb4cbd6acc5bab8c9e1eb2832a23ea12d4c",
-  "retaining_branch": "t3/implement-task-0098",
+  "retained_source_commit": "dbcea2d947132e645cb81a3c8a1c2fae49d8d858",
+  "retaining_branch": "t3/review-task-0098-implementation",
   "retained_sources_match_pins": true,
   "oracle_version": "0.1.2",
   "oracle_runtime_fingerprint": "375d53d680cd387bd7e828f2ad6afd1e6c220a6cb4e40d1af78a98d8d2383a08",
@@ -189,23 +197,23 @@
   "diff_binary_sha256": "133fa6c204c8725175eae23e7e5836c9d0c5afee8f038560d1ca6b884f70e63d",
   "standard_library_sha256": "aca04839a114e7571af9d740fddf24fe45a09873a8812a9f3446675e8063f93c",
   "standard_library_matches_retained_sources": true,
-  "candidate_sha256": "6eacbdeb00f25532c014df56c277ea143bf54106df1dadca43d497d7818152ae",
-  "completed_at_utc": "2026-12-08T14:50:55.833189+00:00",
+  "candidate_sha256": "8f92ddd2f3d57a1cf35797205e222e0943b03ffb0b8abb34359d24c3c7c1e129",
+  "completed_at_utc": "2026-12-08T15:36:20.050382+00:00",
   "independent_review": {
     "result": "no substantive blocker",
     "reviewed_sources": {
-      "parser.ash": "6507b35fd6a4a69dcbf892ab00789ae20e0de2f915e30fa1a7e5ab0612a8d239",
+      "parser.ash": "a46051b603eca66fa29bd4c341c75587189576e40a35bb217a632ae5abfadcf3",
       "matcher.ash": "54f8e9a72da38ac1ba131e397e626eedf742e2e38f0b27d847361b19db16a309",
-      "state.ash": "49cc5c5aaa9ad59b227c19a70d1e4419003377179c970e87068407c58e091d32"
+      "state.ash": "d6e119abb436dffdb4fa65a5e292cde6c3398183e4df40c89bbb2a398f9bf6b0"
     },
     "cst_whitespace_cleanup": "format-cleanup.json",
-    "native_cases": 42,
-    "native_distinct_sources": 33
+    "native_cases": 62,
+    "native_distinct_sources": 53
   },
   "acceptance_review": {
     "result": "confirmed local TASK-0098 closure",
-    "retained_source_commit": "0784fbb4cbd6acc5bab8c9e1eb2832a23ea12d4c",
-    "verified_source_pins": 35,
+    "retained_source_commit": "dbcea2d947132e645cb81a3c8a1c2fae49d8d858",
+    "verified_source_pins": 39,
     "records_to_retain": true
   }
 }

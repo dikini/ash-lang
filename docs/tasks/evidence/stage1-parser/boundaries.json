@@ -1,7 +1,7 @@
 {
   "oracle_version": "0.1.2",
   "oracle_commit": "668104110baea3eeae7018f2615fa74651fc7afc",
-  "candidate_sha256": "6eacbdeb00f25532c014df56c277ea143bf54106df1dadca43d497d7818152ae",
+  "candidate_sha256": "8f92ddd2f3d57a1cf35797205e222e0943b03ffb0b8abb34359d24c3c7c1e129",
   "cases": [
     {
       "name": "bad-index",
@@ -50,7 +50,7 @@
       "source_sha256": "c680d4751b937513fc0b2e1559d2abc7c071746d8329bf99c6712ebd5cb4fbda",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.016,
+      "elapsed_seconds": 0.017,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 2,
@@ -91,7 +91,7 @@
       "source_sha256": "b28ffe1f4dc1858de271db76202a965360e70cac3402e32b35138a2dda433a2c",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.019,
+      "elapsed_seconds": 0.018,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 6,
@@ -202,7 +202,7 @@
       "source_sha256": "96fad8fd0b4399725a0eb7d89e0873eff9b3400bc70148a3db4375dc47eae51b",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.018,
+      "elapsed_seconds": 0.017,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 5,
@@ -243,7 +243,7 @@
       "source_sha256": "4cdcafc73f84ee77e18ccd992bdf1fe5f8ff238c0ab4769c58e72dbdd48f1b20",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.018,
+      "elapsed_seconds": 0.017,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 4,
@@ -324,7 +324,7 @@
       "source_sha256": "ca5c338375eda639d6f1a97a84c663aac2eba2e5cca8e8c6dbe07c7ff8987ea1",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.046,
+      "elapsed_seconds": 0.045,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 0,
@@ -355,7 +355,7 @@
       "source_sha256": "dd7c6ff92128000dbf801324d708ab2b9ee45be3de3208042a551f7e11c7b287",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.065,
+      "elapsed_seconds": 0.061,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 293,
@@ -384,7 +384,7 @@
       "source_sha256": "be072a79905a341021b96fa1377df73be2bc9a232aa754c0c26d00619c287b75",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.018,
+      "elapsed_seconds": 0.019,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 3,
@@ -476,7 +476,7 @@
       "source_sha256": "538fd0b406957dbe8470fed73a26c898ad5977e28a0c44b7199c8f6257da3801",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.017,
+      "elapsed_seconds": 0.015,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 3,
@@ -517,7 +517,7 @@
       "source_sha256": "5740bd83a75b4026db758e35c613da5e2739b0fa05203b9f2bca81a1dba2f3d0",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.016,
+      "elapsed_seconds": 0.017,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 4,
@@ -558,7 +558,7 @@
       "source_sha256": "d4ffd4197ec6c7baa0c337fb1c52efc6455ecfd4352c3faac5236d798004d09c",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.019,
+      "elapsed_seconds": 0.018,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 5,
@@ -599,7 +599,7 @@
       "source_sha256": "538fd0b406957dbe8470fed73a26c898ad5977e28a0c44b7199c8f6257da3801",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.017,
+      "elapsed_seconds": 0.016,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 3,
@@ -640,7 +640,7 @@
       "source_sha256": "f0fd5a861778288ea8d94209cb30db42e628ade8fcfc9da224bd34e67fe688a5",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.017,
+      "elapsed_seconds": 0.016,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 6,
@@ -681,7 +681,7 @@
       "source_sha256": "f0fd5a861778288ea8d94209cb30db42e628ade8fcfc9da224bd34e67fe688a5",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.017,
+      "elapsed_seconds": 0.015,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 6,
@@ -722,7 +722,7 @@
       "source_sha256": "6a7f824ea0ea28dbf6e385c424e52e3123e9615f8f8af9ea94fd21b8ae866328",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.018,
+      "elapsed_seconds": 0.019,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 12,
@@ -773,7 +773,7 @@
       "source_sha256": "6a7f824ea0ea28dbf6e385c424e52e3123e9615f8f8af9ea94fd21b8ae866328",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.018,
+      "elapsed_seconds": 0.017,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 12,
@@ -865,7 +865,7 @@
       "source_sha256": "944dd5d1d59a71fe1a6e64807f0962d9841ecdeb2376bdf0ea0ddb75c9021753",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.018,
+      "elapsed_seconds": 0.017,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 9,
@@ -954,7 +954,7 @@
       "source_sha256": "01bce50eebf3cc37f7b2d7f1861f05d9cbd74290aded2cb9f14b077bef7d9d1d",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.072,
+      "elapsed_seconds": 0.071,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 271,
@@ -1065,7 +1065,7 @@
       "source_sha256": "651a558c1aa45f160d8b138ad392771ea2587eaba0d3b3c82218743d25b924f2",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.019,
+      "elapsed_seconds": 0.017,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 5,
@@ -1106,7 +1106,7 @@
       "source_sha256": "89826333f8b2e7d400835ebaa656136d07dc2dae0fbd56cbcfb741b6338444f2",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.017,
+      "elapsed_seconds": 0.016,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 6,
@@ -1157,7 +1157,7 @@
       "source_sha256": "5aa786a1819e5e60237541bed12fa529e40bded329249c93aef1f99367f697c2",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.017,
+      "elapsed_seconds": 0.016,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 3,
@@ -1198,7 +1198,7 @@
       "source_sha256": "a7f5272695a0853bacc8e6106ca155fc9346aea546600f7113a240ea548766d1",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.018,
+      "elapsed_seconds": 0.016,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 6,
@@ -1249,7 +1249,7 @@
       "source_sha256": "b26b26e49ea62b9b09523bede9b398045985ccbb178a2734374d331cb2d07414",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.02,
+      "elapsed_seconds": 0.019,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 31,
@@ -1339,7 +1339,7 @@
       "source_sha256": "1b43a1c72ebeb6e0a75c082e1c41f253e6651d2a1d8d22d31edce9f740b24755",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.019,
+      "elapsed_seconds": 0.018,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 15,
@@ -1441,7 +1441,7 @@
       "source_sha256": "f6dcfc73ba6c16ea8fd241ce615c914f17fcfb37d6c2a2d1689d8b8e1a5914e2",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.015,
+      "elapsed_seconds": 0.017,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 2,
@@ -1482,7 +1482,7 @@
       "source_sha256": "a40598bdcab10b22cc4ccf8d177e58529007a627fcfe5820f0f7423fdafb4c40",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.017,
+      "elapsed_seconds": 0.018,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 21,
@@ -1511,7 +1511,7 @@
       "source_sha256": "a40598bdcab10b22cc4ccf8d177e58529007a627fcfe5820f0f7423fdafb4c40",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.019,
+      "elapsed_seconds": 0.018,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 21,
@@ -1540,7 +1540,7 @@
       "source_sha256": "14010dc1bd567224ce8950b73b74ed0fa997deb027843dbed564be4e9141d9b2",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.018,
+      "elapsed_seconds": 0.017,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 4,
@@ -1581,7 +1581,7 @@
       "source_sha256": "14010dc1bd567224ce8950b73b74ed0fa997deb027843dbed564be4e9141d9b2",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.018,
+      "elapsed_seconds": 0.017,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 4,
@@ -1806,7 +1806,7 @@
       "source_sha256": "c03e7bdcfc18aa90b5fab71c734dc4a662c99be8fde18b84e0338d14f84199b5",
       "matched": true,
       "candidate_exit": 0,
-      "elapsed_seconds": 0.018,
+      "elapsed_seconds": 0.019,
       "expected": {
         "lexical_diagnostics": [],
         "node_count": 18,
@@ -1836,6 +1836,792 @@
             "reason": "parse.expected-form",
             "start": 40,
             "end": 43
+          }
+        ]
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "quote_identifier_match",
+      "source": "main : Unit -> Int\nmain () = {\n    let quote = 1\n    match quote {\n        _ => 0\n    }\n}\n",
+      "source_sha256": "6ff952b0c47323c033295f4b882697efd25edda4d7731f2c8bf60350a72c046b",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.021,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 23,
+        "ok": true,
+        "parse_diagnostics": [],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 30
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": true,
+        "root_kind": "Module",
+        "node_count": 23,
+        "token_count": 30,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": []
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "deriving_global_after_type",
+      "source": "type Foo = Bar\nderiving : Int -> Int\nderiving x = x\n",
+      "source_sha256": "1ed3c6b97413637ba8129604074bd2e33c2a2716dfd229608a4a56235e34a3e3",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.02,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 15,
+        "ok": true,
+        "parse_diagnostics": [],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 17
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": true,
+        "root_kind": "Module",
+        "node_count": 15,
+        "token_count": 17,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": []
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "deriving_call_after_local_newtype",
+      "source": "deriving : Int -> Int\nderiving x = x\nmain : Unit -> Int\nmain () = {\n    newtype Wrap = Wrap(Int)\n    deriving (1)\n}\n",
+      "source_sha256": "54460541651c031082ebc9a1e73c407d38520852e9dc8b0cd9373d88c27c6209",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.021,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 34,
+        "ok": true,
+        "parse_diagnostics": [],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 39
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": true,
+        "root_kind": "Module",
+        "node_count": 34,
+        "token_count": 39,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": []
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "local_newtype_deriving_rejected",
+      "source": "main : Unit -> Int\nmain () = {\n    newtype Wrap = Wrap(Int)\n    deriving (eq)\n    1\n}\n",
+      "source_sha256": "7efe74d3add148c2fdb8e079a9aec74850b93c9ebc844d1759090bf5bd84a13c",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.021,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 23,
+        "ok": false,
+        "parse_diagnostics": [
+          {
+            "end": 83,
+            "reason": "parse.expected-form",
+            "start": 82
+          },
+          {
+            "end": 83,
+            "reason": "parse.expected-form",
+            "start": 82
+          },
+          {
+            "end": 85,
+            "reason": "parse.unexpected-token",
+            "start": 84
+          }
+        ],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 30
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": false,
+        "root_kind": "Module",
+        "node_count": 23,
+        "token_count": 30,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": [
+          {
+            "reason": "parse.expected-form",
+            "start": 82,
+            "end": 83
+          },
+          {
+            "reason": "parse.expected-form",
+            "start": 82,
+            "end": 83
+          },
+          {
+            "reason": "parse.unexpected-token",
+            "start": 84,
+            "end": 85
+          }
+        ]
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "prove_global_function",
+      "source": "prove : Int -> Int\nprove x = x\n",
+      "source_sha256": "266f7b669bf49424ca80917d0a5780377646dab008bbc3cf5071d80e907db79e",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.019,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 13,
+        "ok": true,
+        "parse_diagnostics": [],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 12
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": true,
+        "root_kind": "Module",
+        "node_count": 13,
+        "token_count": 12,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": []
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "unsafe_global_function",
+      "source": "unsafe : Int -> Int\nunsafe x = x\n",
+      "source_sha256": "c731ac4372511f1616ebf7503d7a0e41dda84321d63c53edfcc4a21984421e1b",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.019,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 13,
+        "ok": true,
+        "parse_diagnostics": [],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 12
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": true,
+        "root_kind": "Module",
+        "node_count": 13,
+        "token_count": 12,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": []
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "impl_method_named_unsafe",
+      "source": "interface I<A> {\n    unsafe : A -> A\n}\nimpl I<Int> {\n    unsafe x = x\n}\n",
+      "source_sha256": "f63f65dad6a4f6e3710059631723702aebc96c27dd23a7e8cd4bf257249ec346",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.021,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 19,
+        "ok": true,
+        "parse_diagnostics": [],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 30
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": true,
+        "root_kind": "Module",
+        "node_count": 19,
+        "token_count": 30,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": []
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "impl_method_unsafe_assume_ctor",
+      "source": "interface I<A> {\n    unsafe : A -> A -> A -> A\n}\nimpl I<Int> {\n    unsafe assume X = 1\n}\n",
+      "source_sha256": "fad8f6c0ce50e8debbe8d39c4f04ba328906b9f10d86d35555a023418c4bfef6",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.021,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 25,
+        "ok": true,
+        "parse_diagnostics": [],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 35
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": true,
+        "root_kind": "Module",
+        "node_count": 25,
+        "token_count": 35,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": []
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "syntax_prefix_named_declaration",
+      "source": "pub syntax declaration : $x:expr => { $x }\n",
+      "source_sha256": "e211ea8587bb0301f5a7855aacfc2a7763c929a874cf1cebddf6931854f8cf96",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.02,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 4,
+        "ok": true,
+        "parse_diagnostics": [],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 15
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": true,
+        "root_kind": "Module",
+        "node_count": 4,
+        "token_count": 15,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": []
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "syntax_prefix_named_derive",
+      "source": "pub syntax derive : $x:expr => { $x }\n",
+      "source_sha256": "5a5c62c77f82175e9a00dff5ab88f253af94b73c14fefad7218af0b96050e751",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.019,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 4,
+        "ok": true,
+        "parse_diagnostics": [],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 15
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": true,
+        "root_kind": "Module",
+        "node_count": 4,
+        "token_count": 15,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": []
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "law_parenthesized_or",
+      "source": "law L(or : Int, g : Int -> Bool) = (g or)\n",
+      "source_sha256": "0a1d1d0600cc15647800922e60c14cfe70adc4a7e1c216dc4bfc0c55abc4bdfa",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.02,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 18,
+        "ok": true,
+        "parse_diagnostics": [],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 20
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": true,
+        "root_kind": "Module",
+        "node_count": 18,
+        "token_count": 20,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": []
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "law_parenthesized_implies",
+      "source": "law L(implies : Int, g : Int -> Bool) = (g implies)\n",
+      "source_sha256": "004fe2c28e99836da9cd7afe1e031d458e5a5ef031a5aecc349ad32e2bce72d7",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.021,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 18,
+        "ok": true,
+        "parse_diagnostics": [],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 20
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": true,
+        "root_kind": "Module",
+        "node_count": 18,
+        "token_count": 20,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": []
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "generator_seed_parenthesized_step",
+      "source": "pub syntax declaration: (g) $x:ident => {\n    $x\n} with {\n    $n from (f step) step next\n}\n",
+      "source_sha256": "30c015c108ddf316efba970f770715e56a14b46b790c653334bfad8269b06ed0",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.023,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 12,
+        "ok": true,
+        "parse_diagnostics": [],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 34
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": true,
+        "root_kind": "Module",
+        "node_count": 12,
+        "token_count": 34,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": []
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "bare_opaque_type",
+      "source": "opaque type Foo = Bar\n",
+      "source_sha256": "3378e9e935d1b66f81fc6cdf1c018c29c8a4248d02d7706d98deb2db3e05f3bb",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.019,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 2,
+        "ok": false,
+        "parse_diagnostics": [
+          {
+            "end": 6,
+            "reason": "parse.unexpected-token",
+            "start": 0
+          }
+        ],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 7
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": false,
+        "root_kind": "Module",
+        "node_count": 2,
+        "token_count": 7,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": [
+          {
+            "reason": "parse.unexpected-token",
+            "start": 0,
+            "end": 6
+          }
+        ]
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "unsafe_assume_law_using",
+      "source": "law L = true\nunsafe assume a = L using p\n",
+      "source_sha256": "ccb4840dee0f7bdd5cc9f6191e75c5c1f22d4aee12671993e399f60163d28ba6",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.019,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 8,
+        "ok": false,
+        "parse_diagnostics": [
+          {
+            "end": 38,
+            "reason": "parse.expected-form",
+            "start": 33
+          }
+        ],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 14
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": false,
+        "root_kind": "Module",
+        "node_count": 8,
+        "token_count": 14,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": [
+          {
+            "reason": "parse.expected-form",
+            "start": 33,
+            "end": 38
+          }
+        ]
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "local_with_unsafe_assume",
+      "source": "interface I<A> {\n    f : A -> A\n}\nmain : Unit -> Int\nmain () = {\n    with I<Int> {\n        unsafe assume L\n        f x = x\n    }\n    1\n}\n",
+      "source_sha256": "6baa05f57d16dff19310e2c71fc2d248461af443e094079d6dd920b7836fbaf2",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.025,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 38,
+        "ok": false,
+        "parse_diagnostics": [
+          {
+            "end": 107,
+            "reason": "parse.expected-form",
+            "start": 106
+          }
+        ],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 50
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": false,
+        "root_kind": "Module",
+        "node_count": 38,
+        "token_count": 50,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": [
+          {
+            "reason": "parse.expected-form",
+            "start": 106,
+            "end": 107
+          }
+        ]
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "nested_escape_in_escape",
+      "source": "main : Unit -> Unit\nmain () = syntax { ${ ${ 1 } } }\n",
+      "source_sha256": "4a4a2e27a1354bcd1538e30f9a09e1192ad8f44f521612f5f521057ae8eadf5a",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.022,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 19,
+        "ok": false,
+        "parse_diagnostics": [
+          {
+            "end": 44,
+            "reason": "parse.expected-form",
+            "start": 43
+          },
+          {
+            "end": 44,
+            "reason": "parse.expected-form",
+            "start": 43
+          },
+          {
+            "end": 44,
+            "reason": "parse.expected-form",
+            "start": 43
+          },
+          {
+            "end": 44,
+            "reason": "parse.expected-form",
+            "start": 43
+          },
+          {
+            "end": 50,
+            "reason": "parse.expected-form",
+            "start": 49
+          }
+        ],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 22
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": false,
+        "root_kind": "Module",
+        "node_count": 19,
+        "token_count": 22,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": [
+          {
+            "reason": "parse.expected-form",
+            "start": 43,
+            "end": 44
+          },
+          {
+            "reason": "parse.expected-form",
+            "start": 43,
+            "end": 44
+          },
+          {
+            "reason": "parse.expected-form",
+            "start": 43,
+            "end": 44
+          },
+          {
+            "reason": "parse.expected-form",
+            "start": 43,
+            "end": 44
+          },
+          {
+            "reason": "parse.expected-form",
+            "start": 49,
+            "end": 50
+          }
+        ]
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "escape_in_generator_seed",
+      "source": "pub syntax declaration: (g) $x:ident => {\n    $x\n} with {\n    $n from ${ 1 } step next\n}\n",
+      "source_sha256": "0fcb57d8e761aae539a1420e5d1184a59792da97a162b79cdf02cf226f4939f1",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.021,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 10,
+        "ok": false,
+        "parse_diagnostics": [
+          {
+            "end": 72,
+            "reason": "parse.expected-form",
+            "start": 71
+          },
+          {
+            "end": 72,
+            "reason": "parse.expected-form",
+            "start": 71
+          },
+          {
+            "end": 72,
+            "reason": "parse.expected-form",
+            "start": 71
+          },
+          {
+            "end": 72,
+            "reason": "parse.expected-form",
+            "start": 71
+          },
+          {
+            "end": 72,
+            "reason": "parse.expected-form",
+            "start": 71
+          },
+          {
+            "end": 72,
+            "reason": "parse.expected-form",
+            "start": 71
+          }
+        ],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 34
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": false,
+        "root_kind": "Module",
+        "node_count": 10,
+        "token_count": 34,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": [
+          {
+            "reason": "parse.expected-form",
+            "start": 71,
+            "end": 72
+          },
+          {
+            "reason": "parse.expected-form",
+            "start": 71,
+            "end": 72
+          },
+          {
+            "reason": "parse.expected-form",
+            "start": 71,
+            "end": 72
+          },
+          {
+            "reason": "parse.expected-form",
+            "start": 71,
+            "end": 72
+          },
+          {
+            "reason": "parse.expected-form",
+            "start": 71,
+            "end": 72
+          },
+          {
+            "reason": "parse.expected-form",
+            "start": 71,
+            "end": 72
+          }
+        ]
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "unmatched_rparen_flat_matcher",
+      "source": "pub syntax foo ) $x:expr => { $x }\n",
+      "source_sha256": "a5e73d08b459b718f2c59406066174383d239c1edf2b0080a47aa1fd43166b57",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.021,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 4,
+        "ok": false,
+        "parse_diagnostics": [
+          {
+            "end": 16,
+            "reason": "parse.expected-form",
+            "start": 15
+          }
+        ],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 15
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": false,
+        "root_kind": "Module",
+        "node_count": 4,
+        "token_count": 15,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": [
+          {
+            "reason": "parse.expected-form",
+            "start": 15,
+            "end": 16
+          }
+        ]
+      },
+      "tree_compared": true
+    },
+    {
+      "name": "unmatched_rbrace_flat_matcher",
+      "source": "pub syntax foo } $x:expr => { $x }\n",
+      "source_sha256": "9384037ff97492a75f58c2950bc1f357866638395f4958e88cbd0d5dd9495b24",
+      "matched": true,
+      "candidate_exit": 0,
+      "elapsed_seconds": 0.02,
+      "expected": {
+        "lexical_diagnostics": [],
+        "node_count": 4,
+        "ok": false,
+        "parse_diagnostics": [
+          {
+            "end": 16,
+            "reason": "parse.expected-form",
+            "start": 15
+          }
+        ],
+        "root_kind": "Module",
+        "schema_version": 1,
+        "stage": "parse",
+        "token_count": 15
+      },
+      "actual": {
+        "schema_version": 1,
+        "stage": "parse",
+        "ok": false,
+        "root_kind": "Module",
+        "node_count": 4,
+        "token_count": 15,
+        "lexical_diagnostics": [],
+        "parse_diagnostics": [
+          {
+            "reason": "parse.expected-form",
+            "start": 15,
+            "end": 16
           }
         ]
       },

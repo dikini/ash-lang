@@ -81,12 +81,12 @@ serializer and output writer together.
 - Implemented: error-bearing token-complete CST, pure recursive descent and
   precedence parsing, structured recovery diagnostics, resource outcomes,
   parse CLI flags, and chunked parse/tree JSON.
-- Added thirteen registered pure entries, including grammar, recovery, CLI and
-  independent review regressions. `stage1/scripts/test.py` checks their closed
-  Boolean results with strict fixture admission.
-- Retained and verified on `t3/implement-task-0098`, source commit
-  `0784fbb4cbd6acc5bab8c9e1eb2832a23ea12d4c`. All task criteria are complete.
-  Independent review found no substantive blocker in the final source inputs.
+- Added seventeen registered pure entries, including grammar, recovery, CLI and
+  independent review conformance regressions. `stage1/scripts/test.py` checks
+  their closed Boolean results with strict fixture admission.
+- Retained and verified on `t3/review-task-0098-implementation`, source commit
+  `dbcea2d947132e645cb81a3c8a1c2fae49d8d858`. All task criteria and review
+  grammar conformance findings are complete.
 
 ## Verification
 
@@ -118,12 +118,12 @@ commit matches every recorded source hash.
 | --- | --- |
 | Doctor | Stage-0 `0.1.2`, ready |
 | Strict check and standalone build | Passed |
-| Pure entries and explicit Boolean fixtures | 13/13 passed in each runner |
+| Pure entries and explicit Boolean fixtures | 17/17 passed in each runner |
 | Ash indentation | No changes needed |
 | Parse comparison | 767/767 matched, zero divergences |
 | Parse/tree comparison | 767/767 matched, zero divergences |
 | Lexer regression comparison | 767/767 matched, zero divergences |
-| Targeted native cases | 42 comparisons across 33 distinct sources, all matched |
+| Targeted native cases | 62 comparisons across 53 distinct sources, all matched |
 
 The [native boundary receipt](evidence/stage1-parser/boundaries.json) retains
 exact source bytes and full-tree comparison outcomes for malformed syntax,

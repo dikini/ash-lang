@@ -11,4 +11,8 @@ PASS stage1/tests/parser_generators.ash
 PASS stage1/tests/parser_propositions.ash
 PASS stage1/tests/parser_invalid_declarations.ash
 PASS stage1/tests/parser_invalid_syntax.ash
-tests: 13 passed, 0 failed
+PASS stage1/tests/parser_conformance_declarations.ash
+PASS stage1/tests/parser_conformance_expressions.ash
+PASS stage1/tests/parser_conformance_impls.ash
+PASS stage1/tests/parser_conformance_syntax.ash
+tests: 17 passed, 0 failed

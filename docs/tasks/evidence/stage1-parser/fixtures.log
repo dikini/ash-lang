@@ -11,3 +11,7 @@ PASS tests/parser_generators.ash
 PASS tests/parser_propositions.ash
 PASS tests/parser_invalid_declarations.ash
 PASS tests/parser_invalid_syntax.ash
+PASS tests/parser_conformance_declarations.ash
+PASS tests/parser_conformance_expressions.ash
+PASS tests/parser_conformance_impls.ash
+PASS tests/parser_conformance_syntax.ash
