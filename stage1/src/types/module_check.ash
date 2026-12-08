@@ -1,0 +1,479 @@
+//! Dependency-ordered module checking, Core zonking, and live ModuleSummary publication (AD-0006, AD-0007).
+import @std.core.option (Option, None, Some)
+import @std.data.list (List, Nil, Cons, append, reverse)
+import @stage1.source (ByteSpan)
+import @stage1.surface.ast as A
+import @stage1.module.header as H
+import @stage1.resolve.ids as ID
+import @stage1.resolve.resolved as R
+import @stage1.types.ty as T
+import @stage1.types.unify as U
+import @stage1.types.env as E
+import @stage1.types.elaborate as EL
+import @stage1.types.solve as SV
+import @stage1.core.core as C
+
+/// Outcome of checking one resolved module.
+pub type CheckOutcome =
+    Checked(E.CheckedModuleExport)
+    | CheckFailed(List<T.TypeDiagnostic>)
+
+// --- Zonking: apply final substitution to every Core node ---
+
+zonk_pat : (U.Subst, C.CorePattern) -> C.CorePattern
+zonk_pat (sub, pat) = match pat {
+    C.CPatWildcard(ty, p) => C.CPatWildcard(U.apply_subst_ty((sub, ty)), p)
+    C.CPatBool(b, ty, p) => C.CPatBool(b, U.apply_subst_ty((sub, ty)), p)
+    C.CPatUnit(ty, p) => C.CPatUnit(U.apply_subst_ty((sub, ty)), p)
+    C.CPatVar(bid, name, ty, p) => C.CPatVar(bid, name, U.apply_subst_ty((sub, ty)), p)
+    C.CPatConstructor(cid, ps, ty, p) => C.CPatConstructor(cid, zonk_pat_list((sub, ps)), U.apply_subst_ty((sub, ty)), p)
+    C.CPatTuple(ps, ty, p) => C.CPatTuple(zonk_pat_list((sub, ps)), U.apply_subst_ty((sub, ty)), p)
+}
+
+zonk_pat_list : (U.Subst, List<C.CorePattern>) -> List<C.CorePattern>
+zonk_pat_list (sub, ps) = match ps {
+    Nil => Nil
+    Cons(p, rest) => Cons(zonk_pat((sub, p)), zonk_pat_list((sub, rest)))
+}
+
+zonk_val : (U.Subst, C.CoreValue) -> C.CoreValue
+zonk_val (sub, v) = match v {
+    C.CValInt(s, ty, p) => C.CValInt(s, U.apply_subst_ty((sub, ty)), p)
+    C.CValFloat(s, ty, p) => C.CValFloat(s, U.apply_subst_ty((sub, ty)), p)
+    C.CValString(s, ty, p) => C.CValString(s, U.apply_subst_ty((sub, ty)), p)
+    C.CValBool(b, ty, p) => C.CValBool(b, U.apply_subst_ty((sub, ty)), p)
+    C.CValUnit(ty, p) => C.CValUnit(U.apply_subst_ty((sub, ty)), p)
+    C.CValVar(bid, ty, p) => C.CValVar(bid, U.apply_subst_ty((sub, ty)), p)
+    C.CValConstructor(cid, ty, p) => C.CValConstructor(cid, U.apply_subst_ty((sub, ty)), p)
+    C.CValLambda(bid, name, pty, body, lty, p) => C.CValLambda(bid, name, U.apply_subst_ty((sub, pty)), zonk_expr((sub, body)), U.apply_subst_ty((sub, lty)), p)
+}
+
+zonk_expr_list : (U.Subst, List<C.CoreExpr>) -> List<C.CoreExpr>
+zonk_expr_list (sub, xs) = match xs {
+    Nil => Nil
+    Cons(x, rest) => Cons(zonk_expr((sub, x)), zonk_expr_list((sub, rest)))
+}
+
+zonk_arms : (U.Subst, List<C.CoreMatchArm>) -> List<C.CoreMatchArm>
+zonk_arms (sub, xs) = match xs {
+    Nil => Nil
+    Cons(arm, rest) => {
+        let C.CoreMatchArm(pat, body, p) = arm
+        Cons(C.CoreMatchArm(zonk_pat((sub, pat)), zonk_expr((sub, body)), p), zonk_arms((sub, rest)))
+    }
+}
+
+zonk_recs : (U.Subst, List<C.CoreRecDef>) -> List<C.CoreRecDef>
+zonk_recs (sub, xs) = match xs {
+    Nil => Nil
+    Cons(def, rest) => {
+        let C.CoreRecDef(bid, name, ty, rhs, p) = def
+        Cons(C.CoreRecDef(bid, name, U.apply_subst_ty((sub, ty)), zonk_expr((sub, rhs)), p), zonk_recs((sub, rest)))
+    }
+}
+
+zonk_op : (U.Subst, C.CoreOpFamily) -> C.CoreOpFamily
+zonk_op (sub, op) = {
+    let C.OpEffectRequest(eid, args, oid, arg_opt) = op
+    let args2 = U.apply_subst_ty_list((sub, args))
+    match arg_opt {
+        None => C.OpEffectRequest(eid, args2, oid, None)
+        Some(a) => C.OpEffectRequest(eid, args2, oid, Some(zonk_expr((sub, a))))
+    }
+}
+
+zonk_expr : (U.Subst, C.CoreExpr) -> C.CoreExpr
+zonk_expr (sub, e) = match e {
+    C.CExprVal(v) => C.CExprVal(zonk_val((sub, v)))
+    C.CExprTuple(xs, ty, p) => C.CExprTuple(zonk_expr_list((sub, xs)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprApp(a, b, ty, p) => C.CExprApp(zonk_expr((sub, a)), zonk_expr((sub, b)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprInfix(op, a, b, ty, p) => C.CExprInfix(op, zonk_expr((sub, a)), zonk_expr((sub, b)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprLet(pat, rhs, body, ty, p) => C.CExprLet(zonk_pat((sub, pat)), zonk_expr((sub, rhs)), zonk_expr((sub, body)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprLetRec(defs, body, ty, p) => C.CExprLetRec(zonk_recs((sub, defs)), zonk_expr((sub, body)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprMatch(s, arms, ty, p) => C.CExprMatch(zonk_expr((sub, s)), zonk_arms((sub, arms)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprScope(nid, body, ty, p) => C.CExprScope(nid, zonk_expr((sub, body)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprMethodCall(mid, iid, args, ty, p) => C.CExprMethodCall(mid, iid, zonk_expr_list((sub, args)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprHole(name, ty, p) => C.CExprHole(name, U.apply_subst_ty((sub, ty)), p)
+    C.CExprAssume(ty, p) => C.CExprAssume(U.apply_subst_ty((sub, ty)), p)
+    C.CExprOp(op, ty, p) => C.CExprOp(zonk_op((sub, op)), U.apply_subst_ty((sub, ty)), p)
+}
+
+// --- Pass 1: Collect module declarations into TypeEnv & export builders ---
+
+tvs_to_vars : List<ID.TypeVarRecord> -> List<T.Ty>
+tvs_to_vars xs = match xs {
+    Nil => Nil
+    Cons(r, rest) => {
+        let ID.TypeVarRecord(tv, _, _, _) = r
+        Cons(T.TyVar(tv), tvs_to_vars(rest))
+    }
+}
+
+reqs_to_constraints : List<R.ResolvedRequirement> -> List<T.ConstraintTy>
+reqs_to_constraints xs = match xs {
+    Nil => Nil
+    Cons(req, rest) => {
+        let R.ResolvedRequirement(_, app, _) = req
+        Cons(U.resolved_iface_to_constraint(app), reqs_to_constraints(rest))
+    }
+}
+
+is_public : A.Visibility -> Bool
+is_public A.Private = false
+is_public A.Public = true
+is_public A.PublicOpaque = true
+
+is_opaque : A.Visibility -> Bool
+is_opaque A.PublicOpaque = true
+is_opaque _ = false
+
+collect_ctors : (ID.NominalId, List<ID.TypeVarRecord>, T.Ty, Bool, List<R.ResolvedConstructor>, E.TypeEnv, List<ID.ConstructorId>, List<E.CtorInfo>, List<C.CoreCtorSig>, List<ID.ConstructorExport>) -> (E.TypeEnv, List<ID.ConstructorId>, List<E.CtorInfo>, List<C.CoreCtorSig>, List<ID.ConstructorExport>)
+collect_ctors (nid, tvs, res_ty, export_ctors, ctors, env, cids, cinfos, csigs, cexps) = match ctors {
+    Nil => (env, reverse(cids), reverse(cinfos), reverse(csigs), reverse(cexps))
+    Cons(ctor, rest) => {
+        let R.ResolvedConstructor(cid, cname, payload_opt, csp) = ctor
+        let pty_opt = match payload_opt {
+            None => None
+            Some(rty) => Some(U.resolved_to_ty(rty))
+        }
+        let info = E.CtorInfo(cid, nid, tvs, pty_opt, res_ty)
+        let sig = C.CoreCtorSig(cid, nid, pty_opt, res_ty)
+        let env2 = E.env_add_ctor((env, info))
+        let cexps2 = match export_ctors {
+            true => Cons(ID.ConstructorExport(cname, cid, nid, true, csp), cexps)
+            false => cexps
+        }
+        collect_ctors((nid, tvs, res_ty, export_ctors, rest, env2, Cons(cid, cids), Cons(info, cinfos), Cons(sig, csigs), cexps2))
+    }
+}
+
+collect_methods : (ID.InterfaceId, List<ID.TypeVarRecord>, Bool, List<R.ResolvedMethod>, E.TypeEnv, List<E.MethodInfo>, List<ID.MethodExport>) -> (E.TypeEnv, List<E.MethodInfo>, List<ID.MethodExport>)
+collect_methods (iid, iface_tvs, pub_flag, ms, env, minfos, mexps) = match ms {
+    Nil => (env, reverse(minfos), reverse(mexps))
+    Cons(m, rest) => {
+        let R.ResolvedMethod(mid, mname, mtvs, mrty, msp) = m
+        let mty = U.resolved_to_ty(mrty)
+        let info = E.MethodInfo(mid, iid, iface_tvs, mtvs, mty)
+        let env2 = E.env_add_method((env, info))
+        let mexps2 = match pub_flag {
+            true => Cons(ID.MethodExport(mname, mid, iid, msp), mexps)
+            false => mexps
+        }
+        collect_methods((iid, iface_tvs, pub_flag, rest, env2, Cons(info, minfos), mexps2))
+    }
+}
+
+type ExportAcc = ExportAcc(
+    List<E.NominalInfo>,
+    List<E.CtorInfo>,
+    List<E.MethodInfo>,
+    List<E.ImplInfo>,
+    List<(ID.BinderId, T.Scheme)>,
+    List<C.CoreCtorSig>,
+    List<ID.NominalExport>,
+    List<ID.ConstructorExport>,
+    List<ID.InterfaceExport>,
+    List<ID.MethodExport>,
+    List<ID.EffectExport>,
+    List<ID.GlobalExport>,
+    List<ID.LawExport>
+)
+
+empty_export_acc : Unit -> ExportAcc
+empty_export_acc () = ExportAcc(Nil, Nil, Nil, Nil, Nil, Nil, Nil, Nil, Nil, Nil, Nil, Nil, Nil)
+
+find_impl_rank : (ID.ImplId, List<ID.ImplFact>) -> (Int, Int, Int)
+find_impl_rank (iid, facts) = match facts {
+    Nil => (1, 1, 1)
+    Cons(f, rest) => {
+        let ID.ImplFact(other, _, _, h, r, o) = f
+        match ID.impl_id_equal((iid, other)) {
+            true => (h, r, o)
+            false => find_impl_rank((iid, rest))
+        }
+    }
+}
+
+collect_decls : (List<R.ResolvedDecl>, List<ID.ImplFact>, E.TypeEnv, ExportAcc) -> (E.TypeEnv, ExportAcc)
+collect_decls (decls, eff_impls, env, acc) = match decls {
+    Nil => (env, acc)
+    Cons(d, rest) => {
+        let (env2, acc2) = collect_one_decl((d, eff_impls, env, acc))
+        collect_decls((rest, eff_impls, env2, acc2))
+    }
+}
+
+collect_one_decl : (R.ResolvedDecl, List<ID.ImplFact>, E.TypeEnv, ExportAcc) -> (E.TypeEnv, ExportAcc)
+collect_one_decl (decl, eff_impls, env, acc) = {
+    let ExportAcc(ns, cs, ms, imps, bs, csigs, nexp, cexp, iexp, mexp, eexp, gexp, lexp) = acc
+    match decl {
+        R.RDeclType(vis, nid, name, tvs, ctors, sp) => {
+            let res_ty = T.TyNominal(nid, tvs_to_vars(tvs))
+            let pub_f = is_public(vis)
+            let opq_f = is_opaque(vis)
+            let exp_ctors = match pub_f {
+                true => match opq_f {
+                    true => false
+                    false => true
+                }
+                false => false
+            }
+            let (env1, cids, new_ci, new_sigs, new_cexp) = collect_ctors((nid, tvs, res_ty, exp_ctors, ctors, env, Nil, Nil, Nil, Nil))
+            let ni = E.NominalInfo(nid, false, tvs, cids)
+            let env2 = E.env_add_nominal((env1, ni))
+            let nexp2 = match pub_f {
+                true => Cons(ID.NominalExport(name, nid, opq_f, tvs, new_cexp, sp), nexp)
+                false => nexp
+            }
+            let ns2 = match pub_f {
+                true => Cons(ni, ns)
+                false => ns
+            }
+            let cs2 = match exp_ctors {
+                true => append((new_ci, cs))
+                false => cs
+            }
+            let acc2 = ExportAcc(ns2, cs2, ms, imps, bs, append((new_sigs, csigs)), nexp2, append((new_cexp, cexp)), iexp, mexp, eexp, gexp, lexp)
+            (env2, acc2)
+        }
+        R.RDeclNewtype(vis, nid, cid, name, tvs, inner_rty, sp) => {
+            let res_ty = T.TyNominal(nid, tvs_to_vars(tvs))
+            let inner_ty = U.resolved_to_ty(inner_rty)
+            let ni = E.NominalInfo(nid, true, tvs, Cons(cid, Nil))
+            let ci = E.CtorInfo(cid, nid, tvs, Some(inner_ty), res_ty)
+            let sig = C.CoreCtorSig(cid, nid, Some(inner_ty), res_ty)
+            let env1 = E.env_add_ctor((E.env_add_nominal((env, ni)), ci))
+            let pub_f = is_public(vis)
+            let opq_f = is_opaque(vis)
+            let exp_c = match pub_f {
+                true => match opq_f {
+                    true => false
+                    false => true
+                }
+                false => false
+            }
+            let new_cexp = match exp_c {
+                true => Cons(ID.ConstructorExport(name, cid, nid, true, sp), Nil)
+                false => Nil
+            }
+            let nexp2 = match pub_f {
+                true => Cons(ID.NominalExport(name, nid, opq_f, tvs, new_cexp, sp), nexp)
+                false => nexp
+            }
+            let ns2 = match pub_f {
+                true => Cons(ni, ns)
+                false => ns
+            }
+            let cs2 = match exp_c {
+                true => Cons(ci, cs)
+                false => cs
+            }
+            let acc2 = ExportAcc(ns2, cs2, ms, imps, bs, Cons(sig, csigs), nexp2, append((new_cexp, cexp)), iexp, mexp, eexp, gexp, lexp)
+            (env1, acc2)
+        }
+        R.RDeclInterface(vis, iid, name, tvs, methods, sp) => {
+            let pub_f = is_public(vis)
+            let (env1, new_mi, new_mexp) = collect_methods((iid, tvs, pub_f, methods, env, Nil, Nil))
+            let iexp2 = match pub_f {
+                true => Cons(ID.InterfaceExport(name, iid, tvs, new_mexp, sp), iexp)
+                false => iexp
+            }
+            let ms2 = match pub_f {
+                true => append((new_mi, ms))
+                false => ms
+            }
+            let acc2 = ExportAcc(ns, cs, ms2, imps, bs, csigs, nexp, cexp, iexp2, append((new_mexp, mexp)), eexp, gexp, lexp)
+            (env1, acc2)
+        }
+        R.RDeclEffect(vis, eid, name, tvs, sp) => {
+            let eexp2 = match is_public(vis) {
+                true => Cons(ID.EffectExport(name, eid, tvs, Nil, sp), eexp)
+                false => eexp
+            }
+            let acc2 = ExportAcc(ns, cs, ms, imps, bs, csigs, nexp, cexp, iexp, mexp, eexp2, gexp, lexp)
+            (env, acc2)
+        }
+        R.RDeclImpl(vis, imp_id, tvs, app, reqs, _, _) => {
+            let R.ResolvedInterfaceApp(iid, arg_rtys, _) = app
+            let args = U.resolved_list_to_ty(arg_rtys)
+            let rcs = reqs_to_constraints(reqs)
+            let (h, r, o) = find_impl_rank((imp_id, eff_impls))
+            let ii = E.ImplInfo(imp_id, iid, tvs, args, rcs, h, r, o)
+            let env1 = E.env_add_impl((env, ii))
+            let imps2 = match is_public(vis) {
+                true => Cons(ii, imps)
+                false => imps
+            }
+            let acc2 = ExportAcc(ns, cs, ms, imps2, bs, csigs, nexp, cexp, iexp, mexp, eexp, gexp, lexp)
+            (env1, acc2)
+        }
+        R.RDeclGlobal(vis, _, bid, name, tvs, rty, reqs, _, sp) => {
+            let (qual_cs, body_ty) = U.split_resolved_qualified(rty)
+            let all_cs = append((qual_cs, reqs_to_constraints(reqs)))
+            let sch = T.Scheme(tvs, all_cs, body_ty)
+            let env1 = E.env_bind((env, bid, sch))
+            let pub_f = is_public(vis)
+            let bs2 = match pub_f {
+                true => Cons((bid, sch), bs)
+                false => bs
+            }
+            let gexp2 = match pub_f {
+                true => Cons(ID.GlobalExport(name, bid, sp), gexp)
+                false => gexp
+            }
+            let acc2 = ExportAcc(ns, cs, ms, imps, bs2, csigs, nexp, cexp, iexp, mexp, eexp, gexp2, lexp)
+            (env1, acc2)
+        }
+        R.RDeclForeignAbstract(vis, nid, name, tvs, sp) => {
+            let ni = E.NominalInfo(nid, false, tvs, Nil)
+            let env1 = E.env_add_nominal((env, ni))
+            let pub_f = is_public(vis)
+            let nexp2 = match pub_f {
+                true => Cons(ID.NominalExport(name, nid, true, tvs, Nil, sp), nexp)
+                false => nexp
+            }
+            let ns2 = match pub_f {
+                true => Cons(ni, ns)
+                false => ns
+            }
+            let acc2 = ExportAcc(ns2, cs, ms, imps, bs, csigs, nexp2, cexp, iexp, mexp, eexp, gexp, lexp)
+            (env1, acc2)
+        }
+        R.RDeclIndex(vis, nid, name, sp) => {
+            let ni = E.NominalInfo(nid, false, Nil, Nil)
+            let env1 = E.env_add_nominal((env, ni))
+            let pub_f = is_public(vis)
+            let nexp2 = match pub_f {
+                true => Cons(ID.NominalExport(name, nid, true, Nil, Nil, sp), nexp)
+                false => nexp
+            }
+            let acc2 = ExportAcc(ns, cs, ms, imps, bs, csigs, nexp2, cexp, iexp, mexp, eexp, gexp, lexp)
+            (env1, acc2)
+        }
+        R.RDeclLaw(vis, lid, name, _, sp) => {
+            let lexp2 = match is_public(vis) {
+                true => Cons(ID.LawExport(name, lid, sp), lexp)
+                false => lexp
+            }
+            let acc2 = ExportAcc(ns, cs, ms, imps, bs, csigs, nexp, cexp, iexp, mexp, eexp, gexp, lexp2)
+            (env, acc2)
+        }
+        R.RDeclOther(_) => (env, acc)
+    }
+}
+
+// --- Pass 2: Elaborate global & impl method bodies ---
+
+clear_wanted : E.CheckState -> E.CheckState
+clear_wanted st = {
+    let E.CheckState(mid, sub, nm, nb, _, ds, ua, ue) = st
+    E.CheckState(mid, sub, nm, nb, Nil, ds, ua, ue)
+}
+
+elaborate_decls : (E.TypeEnv, E.CheckState, List<R.ResolvedDecl>, List<C.CoreGlobal>) -> (List<C.CoreGlobal>, E.CheckState)
+elaborate_decls (env, st, decls, acc_g) = match decls {
+    Nil => (reverse(acc_g), st)
+    Cons(d, rest) => match d {
+        R.RDeclGlobal(_, pres, bid, name, tvs, rty, reqs, eqs, sp) => {
+            let (qual_cs, body_ty) = U.split_resolved_qualified(rty)
+            let givens = append((qual_cs, reqs_to_constraints(reqs)))
+            let sch = T.Scheme(tvs, givens, body_ty)
+            let st0 = clear_wanted(st)
+            let (raw_body, st1) = EL.elaborate_equations((env, st0, pres, eqs, body_ty, sp))
+            let st2 = SV.solve_constraints((env, st1, givens, E.state_wanted(st1)))
+            let z_body = zonk_expr((E.state_subst(st2), raw_body))
+            let origin = match pres {
+                A.EquationalPresentation => C.OriginEquationalClause
+                A.InlineOperationalPresentation => C.OriginInlineOperational
+            }
+            let cg = C.CoreGlobal(bid, name, sch, z_body, E.state_uses_assume(st2), C.CoreProvenance(sp, origin))
+            elaborate_decls((env, st2, rest, Cons(cg, acc_g)))
+        }
+        R.RDeclImpl(_, _, _, app, reqs, methods, _) => {
+            let R.ResolvedInterfaceApp(_, arg_rtys, _) = app
+            let head_args = U.resolved_list_to_ty(arg_rtys)
+            let givens = reqs_to_constraints(reqs)
+            let (acc_g2, st1) = elaborate_impl_methods((env, st, head_args, givens, methods, acc_g))
+            elaborate_decls((env, st1, rest, acc_g2))
+        }
+        _ => elaborate_decls((env, st, rest, acc_g))
+    }
+}
+
+zip_tv_args : (List<ID.TypeVarRecord>, List<T.Ty>) -> List<(ID.TypeVariableId, T.Ty)>
+zip_tv_args (tvs, args) = match tvs {
+    Nil => Nil
+    Cons(tvr, tr) => match args {
+        Nil => Nil
+        Cons(a, ar) => {
+            let ID.TypeVarRecord(tv, _, _, _) = tvr
+            Cons((tv, a), zip_tv_args((tr, ar)))
+        }
+    }
+}
+
+elaborate_impl_methods : (E.TypeEnv, E.CheckState, List<T.Ty>, List<T.ConstraintTy>, List<R.ResolvedImplMethod>, List<C.CoreGlobal>) -> (List<C.CoreGlobal>, E.CheckState)
+elaborate_impl_methods (env, st, head_args, givens, ms, acc_g) = match ms {
+    Nil => (acc_g, st)
+    Cons(m, rest) => {
+        let R.ResolvedImplMethod(_, mid, hidden_bid, eqs, sp) = m
+        let mty = match E.lookup_method((env, mid)) {
+            None => T.TyError
+            Some(mi) => {
+                let E.MethodInfo(_, _, iface_tvs, _, ty) = mi
+                U.subst_tv_ty((zip_tv_args((iface_tvs, head_args)), Nil, ty))
+            }
+        }
+        let st0 = clear_wanted(st)
+        let (raw_body, st1) = EL.elaborate_equations((env, st0, A.EquationalPresentation, eqs, mty, sp))
+        let st2 = SV.solve_constraints((env, st1, givens, E.state_wanted(st1)))
+        let z_body = zonk_expr((E.state_subst(st2), raw_body))
+        let cg = C.CoreGlobal(hidden_bid, "_impl_method", T.mono_scheme(mty), z_body, E.state_uses_assume(st2), C.CoreProvenance(sp, C.OriginEquationalClause))
+        elaborate_impl_methods((env, st2, head_args, givens, rest, Cons(cg, acc_g)))
+    }
+}
+
+/// Extracts body-free `ModuleSummary` views from checked dependency exports for `@stage1.resolve.resolve`.
+pub extract_summaries : List<E.CheckedModuleExport> -> List<ID.ModuleSummary>
+extract_summaries exps = match exps {
+    Nil => Nil
+    Cons(e, rest) => {
+        let E.CheckedModuleExport(_, sum, _, _, _, _, _, _, _, _) = e
+        Cons(sum, extract_summaries(rest))
+    }
+}
+
+/// Extracts lowered Core module fragments from checked exports for `@stage1.core.link`.
+pub extract_fragments : List<E.CheckedModuleExport> -> List<C.CoreModuleFragment>
+extract_fragments exps = match exps {
+    Nil => Nil
+    Cons(e, rest) => {
+        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag) = e
+        Cons(frag, extract_fragments(rest))
+    }
+}
+
+/// Checks a resolved module against verified dependency exports and publishes its live `CheckedModuleExport`.
+pub check_resolved_module : (H.CanonicalModulePath, R.ResolvedModule, List<E.CheckedModuleExport>) -> CheckOutcome
+check_resolved_module (mod_path, rmod, deps) = {
+    let R.ResolvedModule(mod_id, decls, eff_impls, pub_impls, _, _) = rmod
+    let env0 = E.install_exports((E.with_builtin_env(E.empty_env ()), deps))
+    let (env1, acc) = collect_decls((decls, eff_impls, env0, empty_export_acc ()))
+    let st0 = E.init_state(mod_id)
+    let (core_globals, st1) = elaborate_decls((env1, st0, decls, Nil))
+    let diags = reverse(E.state_diags(st1))
+    match diags {
+        Cons(_, _) => CheckFailed(diags)
+        Nil => {
+            let ExportAcc(ns, cs, ms, imps, bs, csigs, nexp, cexp, iexp, mexp, eexp, gexp, lexp) = acc
+            let summary = ID.ModuleSummary(mod_id, mod_path, reverse(nexp), reverse(cexp), reverse(iexp), reverse(mexp), reverse(eexp), reverse(gexp), reverse(lexp), pub_impls)
+            let dialect = match E.state_uses_effects(st1) {
+                true => C.DialectEffectful
+                false => C.DialectPure
+            }
+            let frag = C.CoreModuleFragment(mod_id, dialect, reverse(csigs), core_globals, E.state_uses_assume(st1))
+            let export = E.CheckedModuleExport(mod_id, summary, reverse(ns), reverse(cs), reverse(ms), Nil, reverse(imps), Nil, reverse(bs), frag)
+            Checked(export)
+        }
+    }
+}

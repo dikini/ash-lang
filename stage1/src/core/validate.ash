@@ -1,0 +1,344 @@
+//! Independent typed Core validator, identity traversal, and validated local transform (AD-0007).
+import @builtin.integer as I
+import @std.core.option (Option, None, Some)
+import @std.core.ord (Ordering, Lt, compare_int)
+import @std.data.list (List, Nil, Cons, append, reverse)
+import @stage1.source (ByteSpan)
+import @stage1.surface.ast as A
+import @stage1.resolve.ids as ID
+import @stage1.types.ty as T
+import @stage1.types.unify as U
+import @stage1.core.core as C
+
+/// Structured Core validation failure.
+pub type CoreValidationError = CoreValidationError(String, ByteSpan, String)
+
+/// Witness wrapper produced only by `validate_program`.
+pub type ValidatedCore = ValidatedCore(C.CoreProgram)
+
+/// Outcome of independent Core validation.
+pub type ValidationOutcome =
+    Validated(ValidatedCore)
+    | ValidationFailed(List<CoreValidationError>)
+
+type ValEnv = ValEnv(C.CoreDialect, Bool, List<C.CoreCtorSig>, List<(ID.BinderId, T.Ty)>)
+
+lookup_binder : (ID.BinderId, List<(ID.BinderId, T.Ty)>) -> Option<T.Ty>
+lookup_binder (bid, xs) = match xs {
+    Nil => None
+    Cons(pair, rest) => {
+        let (k, ty) = pair
+        match ID.binder_id_equal((k, bid)) {
+            true => Some(ty)
+            false => lookup_binder((bid, rest))
+        }
+    }
+}
+
+lookup_ctor : (ID.ConstructorId, List<C.CoreCtorSig>) -> Option<C.CoreCtorSig>
+lookup_ctor (cid, xs) = match xs {
+    Nil => None
+    Cons(sig, rest) => {
+        let C.CoreCtorSig(other, _, _, _) = sig
+        match ID.constructor_id_equal((other, cid)) {
+            true => Some(sig)
+            false => lookup_ctor((cid, rest))
+        }
+    }
+}
+
+int_lt : (Int, Int) -> Bool
+int_lt (a, b) = match compare_int((a, b)) {
+    Lt => true
+    _ => false
+}
+
+check_prov : (C.CoreProvenance, List<CoreValidationError>) -> List<CoreValidationError>
+check_prov (prov, errs) = {
+    let C.CoreProvenance(sp, _) = prov
+    let ByteSpan(s, e) = sp
+    match int_lt((e, s)) {
+        true => Cons(CoreValidationError("core.invalid-provenance", sp, "Core node span end precedes start"), errs)
+        false => match int_lt((s, 0)) {
+            true => Cons(CoreValidationError("core.invalid-provenance", sp, "Core node span start is negative"), errs)
+            false => errs
+        }
+    }
+}
+
+check_ty_eq : (T.Ty, T.Ty, ByteSpan, String, String, List<CoreValidationError>) -> List<CoreValidationError>
+check_ty_eq (expected, found, sp, code, msg, errs) = match U.ty_equal((expected, found)) {
+    true => errs
+    false => Cons(CoreValidationError(code, sp, msg), errs)
+}
+
+collect_pat_binders : (ValEnv, C.CorePattern, T.Ty, List<(ID.BinderId, T.Ty)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Ty)>, List<CoreValidationError>)
+collect_pat_binders (env, pat, expected_ty, binds, errs) = {
+    let prov = C.core_pat_prov(pat)
+    let sp = C.prov_span(prov)
+    let pty = C.core_pat_ty(pat)
+    let errs1 = check_prov((prov, errs))
+    let errs2 = check_ty_eq((expected_ty, pty, sp, "core.pattern-type", "Pattern type disagrees with expected scrutinee type", errs1))
+    match pat {
+        C.CPatWildcard(_, _) => (binds, errs2)
+        C.CPatBool(_, _, _) => (binds, check_ty_eq((T.ty_bool (), pty, sp, "core.pattern-type", "Bool pattern must have Bool type", errs2)))
+        C.CPatUnit(_, _) => (binds, check_ty_eq((T.ty_unit (), pty, sp, "core.pattern-type", "Unit pattern must have Unit type", errs2)))
+        C.CPatVar(bid, _, _, _) => (Cons((bid, pty), binds), errs2)
+        C.CPatTuple(ps, _, _) => match pty {
+            T.TyTuple(elem_tys) => collect_pat_list((env, ps, elem_tys, sp, binds, errs2))
+            _ => (binds, Cons(CoreValidationError("core.pattern-type", sp, "Tuple pattern must have tuple type"), errs2))
+        }
+        C.CPatConstructor(cid, subpats, _, _) => {
+            let ValEnv(_, _, ctors, _) = env
+            match lookup_ctor((cid, ctors)) {
+                None => (binds, Cons(CoreValidationError("core.unknown-constructor", sp, "Constructor is not registered in Core program"), errs2))
+                Some(sig) => {
+                    let C.CoreCtorSig(_, _, payload_opt, _) = sig
+                    validate_ctor_subpats((env, subpats, payload_opt, sp, binds, errs2))
+                }
+            }
+        }
+    }
+}
+
+validate_ctor_subpats : (ValEnv, List<C.CorePattern>, Option<T.Ty>, ByteSpan, List<(ID.BinderId, T.Ty)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Ty)>, List<CoreValidationError>)
+validate_ctor_subpats (env, subpats, payload_opt, sp, binds, errs) = match payload_opt {
+    None => match subpats {
+        Nil => (binds, errs)
+        Cons(_, _) => (binds, Cons(CoreValidationError("core.pattern-type", sp, "Nullary constructor pattern carries unexpected payload"), errs))
+    }
+    Some(payload_ty) => validate_ctor_payload_pats((env, subpats, payload_ty, sp, binds, errs))
+}
+
+validate_ctor_payload_pats : (ValEnv, List<C.CorePattern>, T.Ty, ByteSpan, List<(ID.BinderId, T.Ty)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Ty)>, List<CoreValidationError>)
+validate_ctor_payload_pats (env, subpats, payload_ty, sp, binds, errs) = match subpats {
+    Nil => (binds, Cons(CoreValidationError("core.pattern-type", sp, "Constructor pattern missing payload"), errs))
+    Cons(p, rest) => match rest {
+        Nil => collect_pat_binders((env, p, payload_ty, binds, errs))
+        Cons(_, _) => match payload_ty {
+            T.TyTuple(elem_tys) => collect_pat_list((env, subpats, elem_tys, sp, binds, errs))
+            _ => (binds, Cons(CoreValidationError("core.pattern-type", sp, "Constructor pattern payload arity mismatch"), errs))
+        }
+    }
+}
+
+collect_pat_list : (ValEnv, List<C.CorePattern>, List<T.Ty>, ByteSpan, List<(ID.BinderId, T.Ty)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Ty)>, List<CoreValidationError>)
+collect_pat_list (env, ps, tys, sp, binds, errs) = match ps {
+    Nil => match tys {
+        Nil => (binds, errs)
+        Cons(_, _) => (binds, Cons(CoreValidationError("core.pattern-type", sp, "Tuple pattern arity mismatch"), errs))
+    }
+    Cons(p, pr) => match tys {
+        Nil => (binds, Cons(CoreValidationError("core.pattern-type", sp, "Tuple pattern arity mismatch"), errs))
+        Cons(t, tr) => {
+            let (b2, e2) = collect_pat_binders((env, p, t, binds, errs))
+            collect_pat_list((env, pr, tr, sp, b2, e2))
+        }
+    }
+}
+
+validate_val : (ValEnv, C.CoreValue, List<CoreValidationError>) -> List<CoreValidationError>
+validate_val (env, v, errs) = {
+    let prov = C.core_val_prov(v)
+    let sp = C.prov_span(prov)
+    let errs1 = check_prov((prov, errs))
+    match v {
+        C.CValInt(_, ty, _) => check_ty_eq((T.ty_int (), ty, sp, "core.type-mismatch", "Int literal node must have Int type", errs1))
+        C.CValFloat(_, _, _) => errs1
+        C.CValString(_, ty, _) => check_ty_eq((T.ty_string (), ty, sp, "core.type-mismatch", "String literal node must have String type", errs1))
+        C.CValBool(_, ty, _) => check_ty_eq((T.ty_bool (), ty, sp, "core.type-mismatch", "Bool literal node must have Bool type", errs1))
+        C.CValUnit(ty, _) => check_ty_eq((T.ty_unit (), ty, sp, "core.type-mismatch", "Unit literal node must have Unit type", errs1))
+        C.CValVar(bid, ty, _) => {
+            let ValEnv(_, _, _, binds) = env
+            match lookup_binder((bid, binds)) {
+                None => Cons(CoreValidationError("core.unbound-binder", sp, "Reference to unbound Core binder"), errs1)
+                Some(bty) => check_ty_eq((bty, ty, sp, "core.type-mismatch", "Binder reference type disagrees with binder definition", errs1))
+            }
+        }
+        C.CValConstructor(cid, _, _) => {
+            let ValEnv(_, _, ctors, _) = env
+            match lookup_ctor((cid, ctors)) {
+                None => Cons(CoreValidationError("core.unknown-constructor", sp, "Reference to unregistered constructor"), errs1)
+                Some(_) => errs1
+            }
+        }
+        C.CValLambda(param_bid, _, param_ty, body, lam_ty, _) => validate_lambda((env, param_bid, param_ty, body, lam_ty, sp, errs1))
+    }
+}
+
+validate_lambda : (ValEnv, ID.BinderId, T.Ty, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+validate_lambda (env, param_bid, param_ty, body, lam_ty, sp, errs) = {
+    let ValEnv(d, da, ctors, binds) = env
+    let env2 = ValEnv(d, da, ctors, Cons((param_bid, param_ty), binds))
+    let errs1 = validate_expr((env2, body, errs))
+    let body_ty = C.core_expr_ty(body)
+    match lam_ty {
+        T.TyFun(dom, cod, _) => {
+            let errs2 = check_ty_eq((dom, param_ty, sp, "core.type-mismatch", "Lambda parameter type disagrees with function domain", errs1))
+            check_ty_eq((cod, body_ty, sp, "core.type-mismatch", "Lambda body type disagrees with function codomain", errs2))
+        }
+        _ => Cons(CoreValidationError("core.type-mismatch", sp, "Lambda node must have function type"), errs1)
+    }
+}
+
+validate_expr_list : (ValEnv, List<C.CoreExpr>, List<CoreValidationError>) -> (List<T.Ty>, List<CoreValidationError>)
+validate_expr_list (env, xs, errs) = match xs {
+    Nil => (Nil, errs)
+    Cons(x, rest) => {
+        let errs1 = validate_expr((env, x, errs))
+        let (tys, errs2) = validate_expr_list((env, rest, errs1))
+        (Cons(C.core_expr_ty(x), tys), errs2)
+    }
+}
+
+validate_arms : (ValEnv, T.Ty, T.Ty, List<C.CoreMatchArm>, List<CoreValidationError>) -> List<CoreValidationError>
+validate_arms (env, scrut_ty, res_ty, arms, errs) = match arms {
+    Nil => errs
+    Cons(arm, rest) => {
+        let C.CoreMatchArm(pat, body, prov) = arm
+        let ValEnv(d, da, ctors, binds) = env
+        let sp = C.prov_span(prov)
+        let errs1 = check_prov((prov, errs))
+        let (binds2, errs2) = collect_pat_binders((env, pat, scrut_ty, binds, errs1))
+        let errs3 = validate_expr((ValEnv(d, da, ctors, binds2), body, errs2))
+        let errs4 = check_ty_eq((res_ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Match arm body type disagrees with match result type", errs3))
+        validate_arms((env, scrut_ty, res_ty, rest, errs4))
+    }
+}
+
+collect_rec_binds : (List<C.CoreRecDef>, List<(ID.BinderId, T.Ty)>) -> List<(ID.BinderId, T.Ty)>
+collect_rec_binds (defs, acc) = match defs {
+    Nil => acc
+    Cons(def, rest) => {
+        let C.CoreRecDef(bid, _, ty, _, _) = def
+        collect_rec_binds((rest, Cons((bid, ty), acc)))
+    }
+}
+
+validate_rec_defs : (ValEnv, List<C.CoreRecDef>, List<CoreValidationError>) -> List<CoreValidationError>
+validate_rec_defs (env, defs, errs) = match defs {
+    Nil => errs
+    Cons(def, rest) => {
+        let C.CoreRecDef(_, _, ty, rhs, prov) = def
+        let sp = C.prov_span(prov)
+        let errs1 = check_prov((prov, errs))
+        let errs2 = validate_expr((env, rhs, errs1))
+        let errs3 = check_ty_eq((ty, C.core_expr_ty(rhs), sp, "core.type-mismatch", "Recursive binding body disagrees with declared type", errs2))
+        validate_rec_defs((env, rest, errs3))
+    }
+}
+
+validate_app : (ValEnv, C.CoreExpr, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+validate_app (env, callee, arg, res_ty, sp, errs) = {
+    let errs1 = validate_expr((env, callee, errs))
+    let errs2 = validate_expr((env, arg, errs1))
+    match C.core_expr_ty(callee) {
+        T.TyFun(dom, cod, _) => {
+            let errs3 = check_ty_eq((dom, C.core_expr_ty(arg), sp, "core.application-type", "Application argument type disagrees with callee domain", errs2))
+            check_ty_eq((cod, res_ty, sp, "core.application-type", "Application result type disagrees with callee codomain", errs3))
+        }
+        _ => Cons(CoreValidationError("core.application-type", sp, "Application callee does not have a function type"), errs2)
+    }
+}
+
+validate_op : (ValEnv, C.CoreOpFamily, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+validate_op (env, op, sp, errs) = {
+    let ValEnv(dialect, _, _, _) = env
+    let errs1 = match dialect {
+        C.DialectPure => Cons(CoreValidationError("core.dialect-violation", sp, "Effect operation node is not permitted in DialectPure"), errs)
+        C.DialectEffectful => errs
+    }
+    let C.OpEffectRequest(_, _, _, arg_opt) = op
+    match arg_opt {
+        None => errs1
+        Some(arg) => validate_expr((env, arg, errs1))
+    }
+}
+
+pub validate_expr : (ValEnv, C.CoreExpr, List<CoreValidationError>) -> List<CoreValidationError>
+validate_expr (env, e, errs) = {
+    let prov = C.core_expr_prov(e)
+    let sp = C.prov_span(prov)
+    let errs1 = check_prov((prov, errs))
+    match e {
+        C.CExprVal(v) => validate_val((env, v, errs))
+        C.CExprTuple(elems, ty, _) => {
+            let (elem_tys, errs2) = validate_expr_list((env, elems, errs1))
+            check_ty_eq((T.TyTuple(elem_tys), ty, sp, "core.type-mismatch", "Tuple expression type disagrees with element types", errs2))
+        }
+        C.CExprApp(callee, arg, ty, _) => validate_app((env, callee, arg, ty, sp, errs1))
+        C.CExprInfix(_, lhs, rhs, _, _) => validate_expr((env, rhs, validate_expr((env, lhs, errs1))))
+        C.CExprLet(pat, rhs, body, ty, _) => {
+            let ValEnv(d, da, ctors, binds) = env
+            let errs2 = validate_expr((env, rhs, errs1))
+            let (binds2, errs3) = collect_pat_binders((env, pat, C.core_expr_ty(rhs), binds, errs2))
+            let errs4 = validate_expr((ValEnv(d, da, ctors, binds2), body, errs3))
+            check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Let expression type disagrees with body type", errs4))
+        }
+        C.CExprLetRec(defs, body, ty, _) => {
+            let ValEnv(d, da, ctors, binds) = env
+            let env2 = ValEnv(d, da, ctors, collect_rec_binds((defs, binds)))
+            let errs2 = validate_rec_defs((env2, defs, errs1))
+            let errs3 = validate_expr((env2, body, errs2))
+            check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Let-rec expression type disagrees with body type", errs3))
+        }
+        C.CExprMatch(scrut, arms, ty, _) => {
+            let errs2 = validate_expr((env, scrut, errs1))
+            validate_arms((env, C.core_expr_ty(scrut), ty, arms, errs2))
+        }
+        C.CExprScope(_, body, ty, _) => {
+            let errs2 = validate_expr((env, body, errs1))
+            check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Scope expression type disagrees with body type", errs2))
+        }
+        C.CExprMethodCall(_, _, args, _, _) => {
+            let (_, errs2) = validate_expr_list((env, args, errs1))
+            errs2
+        }
+        C.CExprHole(_, _, _) => errs1
+        C.CExprAssume(_, _) => {
+            let ValEnv(_, deny_assumed, _, _) = env
+            match deny_assumed {
+                true => Cons(CoreValidationError("core.assumed-denied", sp, "Explicit assumption is rejected under deny_assumed admission"), errs1)
+                false => errs1
+            }
+        }
+        C.CExprOp(op, _, _) => validate_op((env, op, sp, errs1))
+    }
+}
+
+collect_global_binds : (List<C.CoreGlobal>, List<(ID.BinderId, T.Ty)>) -> List<(ID.BinderId, T.Ty)>
+collect_global_binds (gs, acc) = match gs {
+    Nil => acc
+    Cons(g, rest) => {
+        let C.CoreGlobal(bid, _, sch, _, _, _) = g
+        let T.Scheme(_, _, ty) = sch
+        collect_global_binds((rest, Cons((bid, ty), acc)))
+    }
+}
+
+validate_globals : (ValEnv, List<C.CoreGlobal>, List<CoreValidationError>) -> List<CoreValidationError>
+validate_globals (env, gs, errs) = match gs {
+    Nil => errs
+    Cons(g, rest) => {
+        let C.CoreGlobal(_, _, sch, body, _, prov) = g
+        let T.Scheme(_, _, ty) = sch
+        let sp = C.prov_span(prov)
+        let errs1 = check_prov((prov, errs))
+        let errs2 = validate_expr((env, body, errs1))
+        let errs3 = check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Global body type disagrees with declared scheme body", errs2))
+        validate_globals((env, rest, errs3))
+    }
+}
+
+/// Independently validates a linked Core program (AD-0007).
+pub validate_program : (C.CoreProgram, Bool) -> ValidationOutcome
+validate_program (prog, deny_assumed) = {
+    let C.CoreProgram(dialect, ctors, globals, _) = prog
+    let binds = collect_global_binds((globals, Nil))
+    let env = ValEnv(dialect, deny_assumed, ctors, binds)
+    let errs = reverse(validate_globals((env, globals, Nil)))
+    match errs {
+        Nil => Validated(ValidatedCore(prog))
+        Cons(_, _) => ValidationFailed(errs)
+    }
+}

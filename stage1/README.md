@@ -47,12 +47,25 @@ stage1/
 │       ├── env.ash          # Scope tables, import installation, and impl route ranking
 │       ├── resolve_type.ash # Type, kind, support, interface-app, and type-param resolution
 │       └── resolve.ash      # Interleaved declaration identity allocation and body resolution
-├── tests/                   # Pure lexer, parser, projection, header/expansion, and resolution entries
+│   ├── types/
+│   │   ├── ty.ash           # Semantic types, schemes, constraints, and `TypeDiagnostic`
+│   │   ├── unify.ash        # Structural equality, unification, row normalization, and exposure
+│   │   ├── env.ash          # Typing env, `CheckedModuleExport`, and `@builtin.*` signatures
+│   │   ├── pattern.ash      # Shared pattern typing and exhaustiveness/redundancy coverage
+│   │   ├── elaborate.ash    # Bidirectional typed Core elaborator and presentation convergence
+│   │   ├── solve.ash        # Deterministic interface constraint satisfaction and ranking
+│   │   └── module_check.ash # Dependency-ordered checking, zonking, and live `ModuleSummary`
+│   └── core/
+│       ├── core.ash         # Closed typed Core dialect with value/computation boundary
+│       ├── validate.ash     # Independent Core validator (`ValidatedCore`)
+│       ├── transform.ash    # Identity traversal and validated local Core simplification
+│       └── link.ash         # Fragment relocation, linking, and single-boundary validation
+├── tests/                   # Pure lexer, parser, front-end, typechecker, and Core entries
 └── build/                   # Ignored build outputs (`libstage1_posix.a`, `ash1`)
 ```
 
-Future pipeline directories (`src/types/`, `src/core/`, `src/eval/`,
-`src/emit/`) are added only when their corresponding milestone tasks begin.
+Future pipeline directories (`src/eval/`, `src/emit/`) are added only when their
+corresponding milestone tasks begin.
 
 ## Commands
 

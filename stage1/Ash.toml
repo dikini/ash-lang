@@ -43,4 +43,13 @@ entries = [
     "tests/resolve_blocks.ash",
     "tests/resolve_imports.ash",
     "tests/resolve_diagnostics.ash",
+    "tests/core_validation.ash",
+    "tests/types_bidirectional.ash",
+    "tests/types_diagnostics.ash",
+    "tests/types_patterns_exhaustive.ash",
+    "tests/types_patterns_coverage.ash",
+    "tests/types_constraints.ash",
+    "tests/types_scopes.ash",
+    "tests/types_assumes.ash",
+    "tests/types_multimodule_link.ash",
 ]

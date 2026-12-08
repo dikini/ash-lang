@@ -1,7 +1,7 @@
 # TASK-0100: Stage-1 bidirectional typechecking and typed Core
 
 - ID: `TASK-0100`
-- Status: active
+- Status: completed
 - Related: [AD-0006](../decisions/AD-0006-front-end-semantic-boundaries.md),
   [AD-0007](../decisions/AD-0007-typed-core-dialects.md),
   [AD-0008](../decisions/AD-0008-explicit-evaluator-machine.md),
@@ -149,7 +149,37 @@ before advancing to the next.
 
 ## Progress
 
-- Task scoped; implementation has not started.
+- Implemented Checkpoint A (`stage1/src/types/{ty,unify}.ash`,
+  `stage1/src/core/{core,validate,transform}.ash`): semantic types/schemes/rows,
+  isolated structural equality/unification/exposure/instantiation rules, closed
+  typed Core dialect (`DialectPure` / `DialectEffectful`) with value/computation
+  separation and causal provenance, independent Core validator (`ValidatedCore`),
+  identity traversal (`map_core_identity`), and validated local simplification
+  (`simplify_core_identities`).
+- Implemented Checkpoint B (`stage1/src/types/{env,pattern,elaborate}.ash`):
+  typing environment with `@builtin.*` signatures, shared pattern typing and
+  exhaustiveness/redundancy coverage checking across equational clauses and
+  explicit `match`, single bidirectional elaborator over `ResolvedModule`
+  preserving `OriginEquationalClause` vs. `OriginInlineOperational`, `scope<S>`
+  escape checking, named holes, and `unsafe assume` tracking.
+- Implemented Checkpoint C (`stage1/src/types/{solve,module_check}.ash`,
+  `stage1/src/core/link.ash`): deterministic interface constraint satisfaction
+  over `ImplFact` route ranks, impl head-argument substitution on method bodies,
+  Core zonking, dependency-ordered checking publishing live `ModuleSummary` and
+  `CheckedModuleExport`, and single-boundary fragment linking + validation.
+- Added nine registered pure test entries (`core_validation.ash`,
+  `types_bidirectional.ash`, `types_diagnostics.ash`,
+  `types_patterns_exhaustive.ash`, `types_patterns_coverage.ash`,
+  `types_constraints.ash`, `types_scopes.ash`, `types_assumes.ash`,
+  `types_multimodule_link.ash`) and updated `stage1/README.md` and
+  `docs/trajectory.md`.
+- Verified all `TASK-0100` gates: `ash doctor` (`0.1.2`, ready),
+  `ash check --manifest stage1/Ash.toml --deny-assumed`,
+  `ash test --manifest stage1/Ash.toml --deny-assumed` (`33/33`),
+  `python3 stage1/scripts/test.py` (`33/33`),
+  `python3 tools/ash_indent.py --check` (`0` files needed changes),
+  `./stage1/scripts/build.sh`, and `ash-diff compare` for `lex`, `parse`, and
+  `parse --tree` (`767/767`, `0` divergences).
 
 ## Verification
 
@@ -203,7 +233,13 @@ All checks below must pass before marking `TASK-0100` completed:
 
 ## Discoveries
 
-- None yet.
+- Destructuring an ADT inside a tuple function parameter alongside a recursive
+  type (such as `Subst` / `Ty`) exhausts Stage-0's `coverage-work` budget;
+  destructuring one ADT layer per `let` binding and splitting `transform.ash`
+  from `validate.ash` avoids the limit cleanly.
+- Keeping pure end-to-end test entries to 1–3 small source modules per file
+  stays within `stage1/tests/expected_true.json`'s per-fixture runtime step
+  budget under `stage1/scripts/test.py`.
 
 ## Deviations
 
