@@ -10,6 +10,7 @@ import @std.data.list (List, Nil, Cons, reverse, length, append)
 import @stage1.parse.cst as C
 import @std.text.format (int_to_bytes, bool_to_string)
 import @stage1.source (ByteSpan)
+import @stage1.module.diag as LD
 import @stage1.lex.token (
     Token,
     LexDiagnostic,
@@ -295,4 +296,49 @@ leaf_chunk (bb, child) = match child {
         BB.to_bytes(push_str((bb, "}")))
     }
     C.Node(_) => BB.to_bytes(bb)
+}
+
+// --- `run` stage schema v1 JSON serialization ---
+
+push_run_primary : (BB.BytesBuilder, Option<(String, ByteSpan)>) -> BB.BytesBuilder
+push_run_primary (bb, prim_opt) = match prim_opt {
+    None => push_str((bb, "null"))
+    Some(pair) => {
+        let (path, ByteSpan(start, end)) = pair
+        let bb1 = push_json_string((push_str((bb, "{\"path\":")), path))
+        let bb2 = push_int((push_str((bb1, ",\"byte_start\":")), start))
+        let bb3 = push_int((push_str((bb2, ",\"byte_end\":")), end))
+        BB.push_byte((bb3, 125))
+    }
+}
+
+encode_run_diag_chunk : (LD.LoadDiagnostic, Bool) -> Bytes
+encode_run_diag_chunk (diag, first) = {
+    let LD.LoadDiagnostic(reason, resp, prim_opt) = diag
+    let bb0 = match first {
+        true => BB.empty(())
+        false => BB.push_byte((BB.empty(()), 44))
+    }
+    let bb1 = push_json_string((push_str((bb0, "{\"reason\":")), reason))
+    let bb2 = push_json_string((push_str((bb1, ",\"responsibility\":")), resp))
+    let bb3 = push_run_primary((push_str((bb2, ",\"primary\":")), prim_opt))
+    BB.to_bytes(BB.push_byte((bb3, 125)))
+}
+
+push_run_diags_chunks : (List<Bytes>, List<LD.LoadDiagnostic>, Bool) -> List<Bytes>
+push_run_diags_chunks (chunks, diags, first) = match diags {
+    Nil => chunks
+    Cons(d, rest) => push_run_diags_chunks((Cons(encode_run_diag_chunk((d, first)), chunks), rest, false))
+}
+
+/// Encodes a `run` stage outcome as chunked UTF-8 JSON bytes matching `ash-diff` schema v1.
+pub encode_run_json_chunks : (Int, String, List<LD.LoadDiagnostic>) -> List<Bytes>
+encode_run_json_chunks (exit_code, stdout_text, diags) = {
+    let bb0 = push_str((BB.empty(()), "{\"schema_version\":1,\"stage\":\"run\",\"exit_code\":"))
+    let bb1 = push_int((bb0, exit_code))
+    let bb2 = push_json_string((push_str((bb1, ",\"stdout\":")), stdout_text))
+    let hdr = BB.to_bytes(push_str((bb2, ",\"diagnostics\":[")))
+    let c1 = Cons(hdr, Nil)
+    let c2 = push_run_diags_chunks((c1, diags, true))
+    reverse(Cons(S.to_utf8("]}\n"), c2))
 }

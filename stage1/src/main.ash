@@ -7,18 +7,22 @@ import @std.sys.env (Env, impl IEnv)
 import @std.sys.fs (Fs, impl IFs)
 import @std.sys.io (Io, impl IIo)
 import @cabi.posix_sys as Posix
+import @stage1.module.loader as LD
 import @stage1.cli (
     Command,
     CmdLex,
     CmdParse,
+    CmdRun,
     CmdUsage,
     resolve_argv,
+    resolve_cwd,
     parse_argv,
     read_source_file,
     write_stdout_chunks,
     write_stderr_message,
     lex_to_json_chunks,
-    parse_to_json_chunks
+    parse_to_json_chunks,
+    encode_loaded_run_with_cwd
 )
 
 foreign library Stage1Host {
@@ -74,6 +78,18 @@ main () = {
                 Err(_) => handle (Io) using (Posix.run_io) {
                     write_stderr_message("ash1: failed to read input file\n")
                 }
+            }
+        }
+        CmdRun(path, roots) => {
+            let cwd = handle (Env) using (Posix.run_env) {
+                resolve_cwd ()
+            }
+            let loaded = handle (Fs) using (Posix.run_fs) {
+                LD.load_and_compile((path, roots, false))
+            }
+            let json_chunks = encode_loaded_run_with_cwd((loaded, cwd))
+            handle (Io) using (Posix.run_io) {
+                write_stdout_chunks(json_chunks)
             }
         }
     }

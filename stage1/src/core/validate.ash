@@ -330,12 +330,117 @@ validate_globals (env, gs, errs) = match gs {
     }
 }
 
+builtin_core_ctors : Unit -> List<C.CoreCtorSig>
+builtin_core_ctors () = {
+    let int_t = T.ty_int ()
+    let str_t = T.ty_string ()
+    let bytes_t = T.ty_bytes ()
+    let int_pair = T.TyTuple(Cons(int_t, Cons(int_t, Nil)))
+    let int_mid = ID.ModuleId(100)
+    let split_nid = ID.NominalId(int_mid, 1, false)
+    let split_ty = T.TyNominal(split_nid, Nil)
+    let bytes_mid = ID.ModuleId(101)
+    let app_nid = ID.NominalId(bytes_mid, 1, false)
+    let app_ty = T.TyNominal(app_nid, Nil)
+    let rd_nid = ID.NominalId(bytes_mid, 2, false)
+    let rd_ty = T.TyNominal(rd_nid, Nil)
+    let str_mid = ID.ModuleId(102)
+    let dec_nid = ID.NominalId(str_mid, 1, false)
+    let dec_ty = T.TyNominal(dec_nid, Nil)
+    Cons(
+        C.CoreCtorSig(ID.ConstructorId(split_nid, 0), split_nid, Some(int_pair), split_ty),
+        Cons(
+        C.CoreCtorSig(ID.ConstructorId(split_nid, 1), split_nid, None, split_ty),
+        Cons(
+        C.CoreCtorSig(ID.ConstructorId(app_nid, 0), app_nid, Some(bytes_t), app_ty),
+        Cons(
+        C.CoreCtorSig(ID.ConstructorId(app_nid, 1), app_nid, None, app_ty),
+        Cons(
+        C.CoreCtorSig(ID.ConstructorId(rd_nid, 0), rd_nid, Some(int_t), rd_ty),
+        Cons(
+        C.CoreCtorSig(ID.ConstructorId(rd_nid, 1), rd_nid, None, rd_ty),
+        Cons(
+        C.CoreCtorSig(ID.ConstructorId(dec_nid, 0), dec_nid, Some(str_t), dec_ty),
+        Cons(
+        C.CoreCtorSig(ID.ConstructorId(dec_nid, 1), dec_nid, None, dec_ty),
+        Nil
+        )
+        )
+        )
+        )
+        )
+        )
+        )
+    )
+}
+
+builtin_core_binds : Unit -> List<(ID.BinderId, T.Ty)>
+builtin_core_binds () = {
+    let int_t = T.ty_int ()
+    let bool_t = T.ty_bool ()
+    let unit_t = T.ty_unit ()
+    let str_t = T.ty_string ()
+    let bytes_t = T.ty_bytes ()
+    let int_pair = T.TyTuple(Cons(int_t, Cons(int_t, Nil)))
+    let bytes_pair = T.TyTuple(Cons(bytes_t, Cons(bytes_t, Nil)))
+    let bytes_int = T.TyTuple(Cons(bytes_t, Cons(int_t, Nil)))
+    let str_pair = T.TyTuple(Cons(str_t, Cons(str_t, Nil)))
+    let int_mid = ID.ModuleId(100)
+    let split_ty = T.TyNominal(ID.NominalId(int_mid, 1, false), Nil)
+    let bytes_mid = ID.ModuleId(101)
+    let app_ty = T.TyNominal(ID.NominalId(bytes_mid, 1, false), Nil)
+    let rd_ty = T.TyNominal(ID.NominalId(bytes_mid, 2, false), Nil)
+    let str_mid = ID.ModuleId(102)
+    let dec_ty = T.TyNominal(ID.NominalId(str_mid, 1, false), Nil)
+    Cons(
+        (ID.BinderId(int_mid, 1), T.ty_fun_pure((int_t, split_ty))),
+        Cons(
+        (ID.BinderId(int_mid, 2), T.ty_fun_pure((int_pair, int_t))),
+        Cons(
+        (ID.BinderId(int_mid, 3), T.ty_fun_pure((int_pair, int_t))),
+        Cons(
+        (ID.BinderId(int_mid, 4), T.ty_fun_pure((int_pair, bool_t))),
+        Cons(
+        (ID.BinderId(bytes_mid, 1), T.ty_fun_pure((unit_t, bytes_t))),
+        Cons(
+        (ID.BinderId(bytes_mid, 2), T.ty_fun_pure((bytes_t, int_t))),
+        Cons(
+        (ID.BinderId(bytes_mid, 3), T.ty_fun_pure((bytes_pair, bool_t))),
+        Cons(
+        (ID.BinderId(bytes_mid, 4), T.ty_fun_pure((bytes_int, app_ty))),
+        Cons(
+        (ID.BinderId(bytes_mid, 5), T.ty_fun_pure((bytes_int, rd_ty))),
+        Cons(
+        (ID.BinderId(str_mid, 1), T.ty_fun_pure((str_t, bytes_t))),
+        Cons(
+        (ID.BinderId(str_mid, 2), T.ty_fun_pure((bytes_t, dec_ty))),
+        Cons(
+        (ID.BinderId(str_mid, 3), T.ty_fun_pure((str_t, int_t))),
+        Cons(
+        (ID.BinderId(str_mid, 4), T.ty_fun_pure((str_pair, bool_t))),
+        Nil
+        )
+        )
+        )
+        )
+        )
+        )
+        )
+        )
+        )
+        )
+        )
+        )
+    )
+}
+
 /// Independently validates a linked Core program (AD-0007).
 pub validate_program : (C.CoreProgram, Bool) -> ValidationOutcome
 validate_program (prog, deny_assumed) = {
     let C.CoreProgram(dialect, ctors, globals, _) = prog
-    let binds = collect_global_binds((globals, Nil))
-    let env = ValEnv(dialect, deny_assumed, ctors, binds)
+    let all_ctors = append((ctors, builtin_core_ctors ()))
+    let binds = append((collect_global_binds((globals, Nil)), builtin_core_binds ()))
+    let env = ValEnv(dialect, deny_assumed, all_ctors, binds)
     let errs = reverse(validate_globals((env, globals, Nil)))
     match errs {
         Nil => Validated(ValidatedCore(prog))

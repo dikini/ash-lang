@@ -1,0 +1,555 @@
+//! Effect-polymorphic Stage-1 module loader over `@std.sys.fs` (AD-0006, AD-0024).
+import @builtin.bytes as B
+import @builtin.integer as I
+import @builtin.string as S
+import @std.core.option (Option, None, Some)
+import @std.core.ord (sub_int)
+import @std.core.result (Result, Ok, Err)
+import @std.bytes.slice as BS
+import @std.data.list (List, Nil, Cons, append, reverse)
+import @std.sys.fs as FsMod
+import @std.sys.fs (Fs, impl IFs)
+import @std.text.string (concat, join, split_byte)
+import @stage1.source (ByteSpan)
+import @stage1.lex.token as TK
+import @stage1.lex.lexer (lex_bytes)
+import @stage1.parse.cst as CST
+import @stage1.parse.parser (parse)
+import @stage1.surface.ast as A
+import @stage1.surface.project as PR
+import @stage1.module.header as H
+import @stage1.module.diag (LoadDiagnostic, LoadOutcome, LoadOk, LoadFailed)
+import @stage1.expand.syntax_env as SE
+import @stage1.expand.expand as EX
+import @stage1.resolve.ids as ID
+import @stage1.resolve.resolved as R
+import @stage1.resolve.resolve (resolve_module)
+import @stage1.types.ty as T
+import @stage1.types.env as E
+import @stage1.types.module_check as MC
+import @stage1.core.link as L
+import @stage1.core.validate as Val
+import @stage1.eval.format as FM
+
+type LoadedSource = LoadedSource(H.CanonicalModulePath, String, List<String>, Bytes, TK.Lexed, H.DiscoveredHeader)
+
+// --- Path manipulation helpers ---
+
+drop_last : (List<String>, List<String>) -> List<String>
+drop_last (xs, acc) = match xs {
+    Nil => reverse(acc)
+    Cons(x, rest) => match rest {
+        Nil => reverse(acc)
+        Cons(_, _) => drop_last((rest, Cons(x, acc)))
+    }
+}
+
+parent_dir_of : String -> String
+parent_dir_of path = {
+    let parts = split_byte((path, 47))
+    let dir_parts = drop_last((parts, Nil))
+    match dir_parts {
+        Cons(first, Nil) => match S.equal((first, "")) {
+            true => "/"
+            false => first
+        }
+        _ => join(("/", dir_parts))
+    }
+}
+
+trim_last_byte : (Bytes, Int, String) -> String
+trim_last_byte (raw, len, orig) = match B.at((raw, sub_int((len, 1)))) {
+    B.ByteAt(b) => match I.equal((b, 47)) {
+        true => match S.from_utf8(BS.to_bytes(BS.ByteSlice(raw, 0, sub_int((len, 1))))) {
+            S.Decoded(trimmed) => trimmed
+            S.InvalidUtf8 => orig
+        }
+        false => orig
+    }
+    B.InvalidIndex => orig
+}
+
+strip_trailing_slash : String -> String
+strip_trailing_slash s = {
+    let raw = S.to_utf8(s)
+    let len = B.length(raw)
+    match I.equal((len, 0)) {
+        true => s
+        false => trim_last_byte((raw, len, s))
+    }
+}
+
+lookup_root_dir : (String, List<H.RootConfig>) -> Option<String>
+lookup_root_dir (name, roots) = match roots {
+    Nil => None
+    Cons(rc, rest) => {
+        let H.RootConfig(rname, rdir) = rc
+        match S.equal((name, rname)) {
+            true => Some(rdir)
+            false => lookup_root_dir((name, rest))
+        }
+    }
+}
+
+join_path : (String, List<String>) -> String
+join_path (base, segs) = {
+    let rel = join(("/", segs))
+    let with_ext = concat((rel, ".ash"))
+    match S.equal((base, "")) {
+        true => with_ext
+        false => match S.equal((base, "/")) {
+            true => concat(("/", with_ext))
+            false => concat((strip_trailing_slash(base), concat(("/", with_ext))))
+        }
+    }
+}
+
+is_source_module : H.CanonicalModulePath -> Bool
+is_source_module p = match p {
+    H.EntryModule(_) => true
+    H.RootedModule(_, _) => true
+    H.BuiltinModule(_) => false
+    H.AshPreludeModule => false
+}
+
+module_root_name : H.CanonicalModulePath -> String
+module_root_name mp = match mp {
+    H.RootedModule(r, _) => r
+    _ => ""
+}
+
+qualify_dep_root : (String, H.CanonicalModulePath) -> H.CanonicalModulePath
+qualify_dep_root (owner_root, dep) = match S.equal((owner_root, "")) {
+    true => dep
+    false => match dep {
+        H.RootedModule(r, segs) => match S.equal((r, "")) {
+            true => H.RootedModule(owner_root, segs)
+            false => dep
+        }
+        _ => dep
+    }
+}
+
+qualify_deps_root : (String, List<H.CanonicalModulePath>) -> List<H.CanonicalModulePath>
+qualify_deps_root (owner_root, xs) = match xs {
+    Nil => Nil
+    Cons(p, rest) => Cons(qualify_dep_root((owner_root, p)), qualify_deps_root((owner_root, rest)))
+}
+
+alias_same_root_summaries : (String, List<ID.ModuleSummary>) -> List<ID.ModuleSummary>
+alias_same_root_summaries (owner_root, sums) = match S.equal((owner_root, "")) {
+    true => sums
+    false => append((sums, collect_root_aliases((owner_root, sums))))
+}
+
+collect_root_aliases : (String, List<ID.ModuleSummary>) -> List<ID.ModuleSummary>
+collect_root_aliases (owner_root, sums) = match sums {
+    Nil => Nil
+    Cons(s, rest) => {
+        let ID.ModuleSummary(mid, spath, n, c, i, m, e, g, l, p) = s
+        let tail = collect_root_aliases((owner_root, rest))
+        match spath {
+            H.RootedModule(r, segs) => match S.equal((r, owner_root)) {
+                true => Cons(ID.ModuleSummary(mid, H.RootedModule("", segs), n, c, i, m, e, g, l, p), tail)
+                false => tail
+            }
+            _ => tail
+        }
+    }
+}
+
+filter_source_deps : List<H.CanonicalModulePath> -> List<H.CanonicalModulePath>
+filter_source_deps xs = match xs {
+    Nil => Nil
+    Cons(p, rest) => match is_source_module(p) {
+        true => Cons(p, filter_source_deps(rest))
+        false => filter_source_deps(rest)
+    }
+}
+
+resolve_file_path : (H.CanonicalModulePath, String, List<H.RootConfig>) -> Option<(String, List<String>)>
+resolve_file_path (mp, entry_dir, roots) = match mp {
+    H.EntryModule(p) => Some((p, Nil))
+    H.RootedModule(rname, segs) => match S.equal((rname, "")) {
+        true => Some((join_path((entry_dir, segs)), drop_last((segs, Nil))))
+        false => match lookup_root_dir((rname, roots)) {
+            None => None
+            Some(rdir) => Some((join_path((rdir, segs)), drop_last((segs, Nil))))
+        }
+    }
+    _ => None
+}
+
+has_loaded : (H.CanonicalModulePath, List<LoadedSource>) -> Bool
+has_loaded (target, xs) = match xs {
+    Nil => false
+    Cons(ls, rest) => {
+        let LoadedSource(p, _, _, _, _, _) = ls
+        match H.canonical_path_equal((p, target)) {
+            true => true
+            false => has_loaded((target, rest))
+        }
+    }
+}
+
+find_loaded : (H.CanonicalModulePath, List<LoadedSource>) -> Option<LoadedSource>
+find_loaded (target, xs) = match xs {
+    Nil => None
+    Cons(ls, rest) => {
+        let LoadedSource(p, _, _, _, _, _) = ls
+        match H.canonical_path_equal((p, target)) {
+            true => Some(ls)
+            false => find_loaded((target, rest))
+        }
+    }
+}
+
+type WorkItem = WorkItem(H.CanonicalModulePath, Option<(String, ByteSpan)>)
+
+find_import_span : (H.CanonicalModulePath, List<A.ImportDecl>, List<String>, String) -> Option<(String, ByteSpan)>
+find_import_span (target, imports, mod_dir, owner_root) = match imports {
+    Nil => None
+    Cons(imp, rest) => {
+        let A.ImportDecl(_, mp, _, sp) = imp
+        match H.canonicalize_module_path((mp, mod_dir)) {
+            H.PathOk(cp) => match H.canonical_path_equal((qualify_dep_root((owner_root, cp)), target)) {
+                true => Some(("", sp))
+                false => find_import_span((target, rest, mod_dir, owner_root))
+            }
+            H.PathErr(_) => find_import_span((target, rest, mod_dir, owner_root))
+        }
+    }
+}
+
+make_work_items : (List<H.CanonicalModulePath>, String, List<A.ImportDecl>, List<String>, String) -> List<WorkItem>
+make_work_items (deps, importer_path, imports, mod_dir, owner_root) = match deps {
+    Nil => Nil
+    Cons(d, rest) => {
+        let sp_opt = match find_import_span((d, imports, mod_dir, owner_root)) {
+            Some((_, sp)) => Some((importer_path, sp))
+            None => None
+        }
+        Cons(WorkItem(d, sp_opt), make_work_items((rest, importer_path, imports, mod_dir, owner_root)))
+    }
+}
+
+// --- Effect-polymorphic BFS discovery over `@std.sys.fs` ---
+
+discover_worklist : (List<WorkItem>, String, String, List<H.RootConfig>, Bool, List<LoadedSource>) -> LoadOutcome ! {Fs}
+using (Fs : FsMod.FsHandler) answering FsMod.FsStep<LoadOutcome>
+discover_worklist (queue, entry_path, entry_dir, roots, deny_assumed, loaded) = match queue {
+    Nil => compile_graph((entry_path, reverse(loaded), deny_assumed))
+    Cons(item, rest) => {
+        let WorkItem(mp, origin_opt) = item
+        match has_loaded((mp, loaded)) {
+            true => discover_worklist((rest, entry_path, entry_dir, roots, deny_assumed, loaded))
+            false => match is_source_module(mp) {
+                false => discover_worklist((rest, entry_path, entry_dir, roots, deny_assumed, loaded))
+                true => discover_one((mp, origin_opt, rest, entry_path, entry_dir, roots, deny_assumed, loaded))
+            }
+        }
+    }
+}
+
+discover_loaded_bytes : (H.CanonicalModulePath, String, List<String>, Bytes, List<WorkItem>, String, String, List<H.RootConfig>, Bool, List<LoadedSource>) -> LoadOutcome ! {Fs}
+using (Fs : FsMod.FsHandler) answering FsMod.FsStep<LoadOutcome>
+discover_loaded_bytes (mp, file_path, mod_dir, raw, rest, entry_path, entry_dir, roots, deny_assumed, loaded) = {
+    let lexed = lex_bytes(raw)
+    let TK.Lexed(_, lex_diags) = lexed
+    match lex_diags {
+        Cons(_, _) => LoadFailed(1, lex_diags_to_load((file_path, lex_diags)))
+        Nil => match H.discover_header((lexed, mod_dir)) {
+            H.HeaderFailed(mds) => LoadFailed(1, mod_diags_to_load((file_path, mds)))
+            H.HeaderOk(hdr) => {
+                let H.DiscoveredHeader(_, _, imports, deps, _) = hdr
+                let owner_root = module_root_name(mp)
+                let src_deps = qualify_deps_root((owner_root, filter_source_deps(deps)))
+                let items = make_work_items((src_deps, file_path, imports, mod_dir, owner_root))
+                let entry = LoadedSource(mp, file_path, mod_dir, raw, lexed, hdr)
+                discover_worklist((append((rest, items)), entry_path, entry_dir, roots, deny_assumed, Cons(entry, loaded)))
+            }
+        }
+    }
+}
+
+read_file_err_outcome : Option<(String, ByteSpan)> -> LoadOutcome
+read_file_err_outcome origin_opt = match origin_opt {
+    None => LoadFailed(2, Cons(LoadDiagnostic("input.read", "input", None), Nil))
+    Some(_) => LoadFailed(1, Cons(LoadDiagnostic("module.unknown-module", "source", origin_opt), Nil))
+}
+
+discover_one : (H.CanonicalModulePath, Option<(String, ByteSpan)>, List<WorkItem>, String, String, List<H.RootConfig>, Bool, List<LoadedSource>) -> LoadOutcome ! {Fs}
+using (Fs : FsMod.FsHandler) answering FsMod.FsStep<LoadOutcome>
+discover_one (mp, origin_opt, rest, entry_path, entry_dir, roots, deny_assumed, loaded) = match resolve_file_path((mp, entry_dir, roots)) {
+    None => LoadFailed(1, Cons(LoadDiagnostic("module.unknown-root", "source", origin_opt), Nil))
+    Some((file_path, mod_dir)) => match perform Fs.read_file (file_path) {
+        Err(_) => read_file_err_outcome(origin_opt)
+        Ok(raw) => discover_loaded_bytes((mp, file_path, mod_dir, raw, rest, entry_path, entry_dir, roots, deny_assumed, loaded))
+    }
+}
+
+// --- Diagnostic conversion helpers ---
+
+lex_diags_to_load : (String, List<TK.LexDiagnostic>) -> List<LoadDiagnostic>
+lex_diags_to_load (path, ds) = match ds {
+    Nil => Nil
+    Cons(d, rest) => {
+        let TK.LexDiagnostic(reason, sp) = d
+        Cons(LoadDiagnostic(TK.reason_code(reason), "source", Some((path, sp))), lex_diags_to_load((path, rest)))
+    }
+}
+
+parse_diags_to_load : (String, List<CST.ParseDiagnostic>) -> List<LoadDiagnostic>
+parse_diags_to_load (path, ds) = match ds {
+    Nil => Nil
+    Cons(d, rest) => {
+        let CST.ParseDiagnostic(reason, sp, _, _, _, _) = d
+        Cons(LoadDiagnostic(reason, "source", Some((path, sp))), parse_diags_to_load((path, rest)))
+    }
+}
+
+mod_diags_to_load : (String, List<H.ModuleDiagnostic>) -> List<LoadDiagnostic>
+mod_diags_to_load (path, ds) = match ds {
+    Nil => Nil
+    Cons(d, rest) => {
+        let H.ModuleDiagnostic(reason, sp, _) = d
+        Cons(LoadDiagnostic(reason, "source", Some((path, sp))), mod_diags_to_load((path, rest)))
+    }
+}
+
+syntax_diags_to_load : (String, List<SE.SyntaxDiagnostic>) -> List<LoadDiagnostic>
+syntax_diags_to_load (path, ds) = match ds {
+    Nil => Nil
+    Cons(d, rest) => {
+        let SE.SyntaxDiagnostic(reason, sp, _) = d
+        Cons(LoadDiagnostic(reason, "source", Some((path, sp))), syntax_diags_to_load((path, rest)))
+    }
+}
+
+resolve_diags_to_load : (String, List<R.ResolveDiagnostic>) -> List<LoadDiagnostic>
+resolve_diags_to_load (path, ds) = match ds {
+    Nil => Nil
+    Cons(d, rest) => {
+        let R.ResolveDiagnostic(reason, sp, _, _) = d
+        Cons(LoadDiagnostic(reason, "source", Some((path, sp))), resolve_diags_to_load((path, rest)))
+    }
+}
+
+type_diags_to_load : (String, List<T.TypeDiagnostic>) -> List<LoadDiagnostic>
+type_diags_to_load (path, ds) = match ds {
+    Nil => Nil
+    Cons(d, rest) => {
+        let T.TypeDiagnostic(reason, sp, _, _, _, _) = d
+        Cons(LoadDiagnostic(reason, "source", Some((path, sp))), type_diags_to_load((path, rest)))
+    }
+}
+
+val_errs_to_load : (String, List<Val.CoreValidationError>) -> List<LoadDiagnostic>
+val_errs_to_load (path, es) = match es {
+    Nil => Nil
+    Cons(e, rest) => {
+        let Val.CoreValidationError(reason, sp, _) = e
+        Cons(LoadDiagnostic(reason, "compiler", Some((path, sp))), val_errs_to_load((path, rest)))
+    }
+}
+
+// --- Name table collection for `<value> : <Type>` display ---
+
+collect_ctor_names : (List<R.ResolvedConstructor>, List<(ID.ConstructorId, String, Bool)>) -> List<(ID.ConstructorId, String, Bool)>
+collect_ctor_names (ctors, acc) = match ctors {
+    Nil => acc
+    Cons(c, rest) => {
+        let R.ResolvedConstructor(cid, cname, _, _) = c
+        collect_ctor_names((rest, Cons((cid, cname, false), acc)))
+    }
+}
+
+collect_decl_names : (List<R.ResolvedDecl>, FM.NameTable) -> FM.NameTable
+collect_decl_names (decls, nt) = match decls {
+    Nil => nt
+    Cons(d, rest) => {
+        let FM.NameTable(noms, ctors) = nt
+        let nt2 = match d {
+            R.RDeclType(_, nid, name, _, rctors, _) => FM.NameTable(Cons((nid, name, false), noms), collect_ctor_names((rctors, ctors)))
+            R.RDeclNewtype(_, nid, cid, name, _, _, _) => FM.NameTable(Cons((nid, name, true), noms), Cons((cid, name, true), ctors))
+            R.RDeclForeignAbstract(_, nid, name, _, _) => FM.NameTable(Cons((nid, name, false), noms), ctors)
+            R.RDeclIndex(_, nid, name, _) => FM.NameTable(Cons((nid, name, false), noms), ctors)
+            _ => nt
+        }
+        collect_decl_names((rest, nt2))
+    }
+}
+
+builtin_name_table : Unit -> FM.NameTable
+builtin_name_table () = {
+    let split_nid = ID.NominalId(ID.ModuleId(100), 1, false)
+    let app_nid = ID.NominalId(ID.ModuleId(101), 1, false)
+    let rd_nid = ID.NominalId(ID.ModuleId(101), 2, false)
+    let dec_nid = ID.NominalId(ID.ModuleId(102), 1, false)
+    let noms = Cons((split_nid, "SplitResult", false), Cons((app_nid, "AppendResult", false), Cons((rd_nid, "ReadResult", false), Cons((dec_nid, "DecodeResult", false), Nil))))
+    let ctors = Cons(
+        (ID.ConstructorId(split_nid, 0), "Parts", false),
+        Cons(
+        (ID.ConstructorId(split_nid, 1), "Negative", false),
+        Cons(
+        (ID.ConstructorId(app_nid, 0), "BytesAppended", false),
+        Cons(
+        (ID.ConstructorId(app_nid, 1), "InvalidByte", false),
+        Cons(
+        (ID.ConstructorId(rd_nid, 0), "ByteAt", false),
+        Cons(
+        (ID.ConstructorId(rd_nid, 1), "InvalidIndex", false),
+        Cons(
+        (ID.ConstructorId(dec_nid, 0), "Decoded", false),
+        Cons((ID.ConstructorId(dec_nid, 1), "InvalidUtf8", false), Nil)
+        )
+        )
+        )
+        )
+        )
+        )
+    )
+    FM.NameTable(noms, ctors)
+}
+
+// --- Topological compilation pipeline ---
+
+sources_to_nodes : List<LoadedSource> -> List<H.ModuleNode>
+sources_to_nodes xs = match xs {
+    Nil => Nil
+    Cons(ls, rest) => {
+        let LoadedSource(mp, _, _, _, _, hdr) = ls
+        let H.DiscoveredHeader(_, _, _, deps, _) = hdr
+        let qdeps = qualify_deps_root((module_root_name(mp), filter_source_deps(deps)))
+        Cons(H.ModuleNode(mp, qdeps), sources_to_nodes(rest))
+    }
+}
+
+next_mod_ordinal : Int -> Int
+next_mod_ordinal n = {
+    let n1 = I.add((n, 1))
+    match I.equal((n1, 100)) {
+        true => 200
+        false => n1
+    }
+}
+
+type CompileOneOutcome =
+    CompileOneOk(E.CheckedModuleExport, FM.NameTable)
+    | CompileOneErr(List<LoadDiagnostic>)
+
+check_resolved_one : (H.CanonicalModulePath, String, R.ResolvedModule, List<E.CheckedModuleExport>, FM.NameTable) -> CompileOneOutcome
+check_resolved_one (mp, file_path, rmod, checked_deps, nt) = {
+    let R.ResolvedModule(_, rdecls, _, _, _, _) = rmod
+    let nt2 = collect_decl_names((rdecls, nt))
+    match MC.check_resolved_module((mp, rmod, checked_deps)) {
+        MC.CheckFailed(tds) => CompileOneErr(type_diags_to_load((file_path, tds)))
+        MC.Checked(exp) => CompileOneOk(exp, nt2)
+    }
+}
+
+compile_one_surface : (ID.ModuleId, H.CanonicalModulePath, String, List<String>, A.SurfaceModule, List<E.CheckedModuleExport>, FM.NameTable) -> CompileOneOutcome
+compile_one_surface (mod_id, mp, file_path, mod_dir, surface, checked_deps, nt) = match EX.expand_module((surface, SE.empty_matcher_env ())) {
+    EX.ExpandFailed(sds) => CompileOneErr(syntax_diags_to_load((file_path, sds)))
+    EX.ExpandedModule(expanded, _) => {
+        let summaries = alias_same_root_summaries((module_root_name(mp), MC.extract_summaries(checked_deps)))
+        match resolve_module((mod_id, expanded, mod_dir, summaries)) {
+            R.ResolveFailed(rds) => CompileOneErr(resolve_diags_to_load((file_path, rds)))
+            R.Resolved(rmod) => check_resolved_one((mp, file_path, rmod, checked_deps, nt))
+        }
+    }
+}
+
+proj_failure_to_load : (String, PR.ProjectionFailure) -> List<LoadDiagnostic>
+proj_failure_to_load (path, pf) = match pf {
+    PR.ProjectionResourceFailure(_) => Cons(LoadDiagnostic("internal.resource.syntax-work", "compiler", None), Nil)
+    PR.ProjectionLexDiagnostics(ds) => lex_diags_to_load((path, ds))
+    PR.ProjectionParseDiagnostics(ds) => parse_diags_to_load((path, ds))
+    PR.ProjectionMissingRoot => Cons(LoadDiagnostic("parse.missing-root", "source", Some((path, ByteSpan(0, 0)))), Nil)
+    PR.ProjectionRecoveryNode(reason, sp) => Cons(LoadDiagnostic(reason, "source", Some((path, sp))), Nil)
+    PR.ProjectionMalformedTree(reason, sp) => Cons(LoadDiagnostic(reason, "source", Some((path, sp))), Nil)
+}
+
+compile_one_source : (ID.ModuleId, LoadedSource, List<E.CheckedModuleExport>, FM.NameTable) -> CompileOneOutcome
+compile_one_source (mod_id, ls, checked_deps, nt) = {
+    let LoadedSource(mp, file_path, mod_dir, _, lexed, _) = ls
+    let parsed = parse(lexed)
+    let CST.Parsed(_, lex_ds, parse_ds, _, _) = parsed
+    match parse_ds {
+        Cons(_, _) => CompileOneErr(parse_diags_to_load((file_path, parse_ds)))
+        Nil => match lex_ds {
+            Cons(_, _) => CompileOneErr(lex_diags_to_load((file_path, lex_ds)))
+            Nil => match PR.project(parsed) {
+                PR.ProjectionFailed(pf) => CompileOneErr(proj_failure_to_load((file_path, pf)))
+                PR.Projected(surface) => compile_one_surface((mod_id, mp, file_path, mod_dir, surface, checked_deps, nt))
+            }
+        }
+    }
+}
+
+type CompileAllOutcome =
+    CompileAllOk(List<E.CheckedModuleExport>, FM.NameTable)
+    | CompileAllErr(List<LoadDiagnostic>)
+
+compile_ordered : (List<H.CanonicalModulePath>, List<LoadedSource>, Int, List<E.CheckedModuleExport>, FM.NameTable) -> CompileAllOutcome
+compile_ordered (paths, sources, ord, checked_acc, nt) = match paths {
+    Nil => CompileAllOk(reverse(checked_acc), nt)
+    Cons(mp, rest) => match find_loaded((mp, sources)) {
+        None => compile_ordered((rest, sources, ord, checked_acc, nt))
+        Some(ls) => match compile_one_source((ID.ModuleId(ord), ls, reverse(checked_acc), nt)) {
+            CompileOneErr(ds) => CompileAllErr(ds)
+            CompileOneOk(exp, nt2) => compile_ordered((rest, sources, next_mod_ordinal(ord), Cons(exp, checked_acc), nt2))
+        }
+    }
+}
+
+entry_byte_length : (String, List<LoadedSource>) -> Int
+entry_byte_length (entry_path, sources) = match find_loaded((H.EntryModule(entry_path), sources)) {
+    None => 0
+    Some(LoadedSource(_, _, _, raw, _, _)) => B.length(raw)
+}
+
+/// Loads `entry_path` and all transitive imports via `@std.sys.fs`, compiles in topological order,
+/// links Core fragments, and runs independent Core validation once.
+pub load_and_compile : (String, List<H.RootConfig>, Bool) -> LoadOutcome ! {Fs}
+using (Fs : FsMod.FsHandler) answering FsMod.FsStep<LoadOutcome>
+load_and_compile (entry_path, roots, deny_assumed) = match H.validate_root_configs(roots) {
+    Some(H.ModuleDiagnostic(reason, _, _)) => LoadFailed(2, Cons(LoadDiagnostic(reason, "invocation", None), Nil))
+    None => {
+        let entry_dir = parent_dir_of(entry_path)
+        let entry_mod = H.EntryModule(entry_path)
+        discover_worklist((Cons(WorkItem(entry_mod, None), Nil), entry_path, entry_dir, roots, deny_assumed, Nil))
+    }
+}
+
+find_entry_module_id : (String, List<E.CheckedModuleExport>) -> ID.ModuleId
+find_entry_module_id (entry_path, exports) = match exports {
+    Nil => ID.ModuleId(1)
+    Cons(exp, rest) => {
+        let E.CheckedModuleExport(mid, sum, _, _, _, _, _, _, _, _) = exp
+        let ID.ModuleSummary(_, spath, _, _, _, _, _, _, _, _) = sum
+        match H.canonical_path_equal((spath, H.EntryModule(entry_path))) {
+            true => mid
+            false => find_entry_module_id((entry_path, rest))
+        }
+    }
+}
+
+compile_graph : (String, List<LoadedSource>, Bool) -> LoadOutcome
+compile_graph (entry_path, sources, deny_assumed) = {
+    let nodes = sources_to_nodes(sources)
+    match H.build_module_graph(nodes) {
+        H.GraphFailed(H.ModuleDiagnostic(reason, sp, _)) => LoadFailed(1, Cons(LoadDiagnostic(reason, "source", Some((entry_path, sp))), Nil))
+        H.GraphOk(H.ModuleGraph(ordered)) => match compile_ordered((ordered, sources, 1, Nil, builtin_name_table ())) {
+            CompileAllErr(ds) => LoadFailed(1, ds)
+            CompileAllOk(exports, nt) => {
+                let frags = MC.extract_fragments(exports)
+                let entry_mid = find_entry_module_id((entry_path, exports))
+                match L.link_and_validate((frags, deny_assumed)) {
+                    Val.ValidationFailed(errs) => LoadFailed(1, val_errs_to_load((entry_path, errs)))
+                    Val.Validated(vc) => LoadOk(vc, nt, entry_mid, entry_path, entry_byte_length((entry_path, sources)))
+                }
+            }
+        }
+    }
+}

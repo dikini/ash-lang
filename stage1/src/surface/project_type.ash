@@ -160,12 +160,18 @@ project_type_1 (tokens, k, nodes, idxs, sp) = match S.equal((k, "QualifiedType")
     }
 }
 
-project_type_2 : (List<T.Token>, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
-project_type_2 (tokens, k, nodes, idxs, sp) = match S.equal((k, "ParenthesizedType")) {
-    true => match U.find_child_kind((nodes, "Type")) {
+project_parenthesized_type : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.TypeExpr
+project_parenthesized_type (tokens, nodes, sp) = match U.find_child_kind((nodes, "TupleType")) {
+    Some(tt) => project_type((tokens, tt))
+    None => match U.find_child_kind((nodes, "Type")) {
         Some(inner) => project_type((tokens, inner))
         None => A.TypePrimitive(A.PrimUnit, sp)
     }
+}
+
+project_type_2 : (List<T.Token>, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
+project_type_2 (tokens, k, nodes, idxs, sp) = match S.equal((k, "ParenthesizedType")) {
+    true => project_parenthesized_type((tokens, nodes, sp))
     false => match S.equal((k, "TupleType")) {
         true => A.TypeTuple(project_types((tokens, U.filter_child_kind((nodes, "Type")))), sp)
         false => match S.equal((k, "TraceLiteral")) {

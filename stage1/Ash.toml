@@ -55,4 +55,11 @@ entries = [
     "tests/props_laws.ash",
     "tests/props_unify.ash",
     "tests/props_core_transforms.ash",
+    "tests/eval_core.ash",
+    "tests/eval_builtins.ash",
+    "tests/eval_closures_and_format.ash",
+    "tests/eval_machine_order.ash",
+    "tests/props_eval_preservation.ash",
+    "tests/module_loader_memfs.ash",
+    "tests/run_cli.ash",
 ]

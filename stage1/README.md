@@ -37,16 +37,18 @@ stage1/
 │   │   ├── project_expr.ash # Expression, block, equation, and contract projection
 │   │   └── project.ash      # Recovery-rejecting `Parsed` -> `SurfaceModule` projection
 │   ├── module/
-│   │   └── header.ash       # Fixed import-header discovery, canonical paths, acyclic graph
+│   │   ├── header.ash       # Fixed import-header discovery, canonical paths, acyclic graph
+│   │   ├── diag.ash         # Pure `LoadDiagnostic` and `LoadOutcome` types
+│   │   └── loader.ash       # Effect-polymorphic `@std.sys.fs` module loader and pipeline driver
 │   ├── expand/
 │   │   ├── syntax_env.ash   # Immutable `MatcherEnv` and header-time syntax selection checks
 │   │   └── expand.ash       # Pre-resolution template expansion and procedural-transformer gate
-│   └── resolve/
-│       ├── ids.ash          # Stable front-end IDs, `ModuleSummary`, and `@builtin.*` views
-│       ├── resolved.ash     # Spanned `ResolvedModule` and structured `ResolveDiagnostic`
-│       ├── env.ash          # Scope tables, import installation, and impl route ranking
-│       ├── resolve_type.ash # Type, kind, support, interface-app, and type-param resolution
-│       └── resolve.ash      # Interleaved declaration identity allocation and body resolution
+│   ├── resolve/
+│   │   ├── ids.ash          # Stable front-end IDs, `ModuleSummary`, and `@builtin.*` views
+│   │   ├── resolved.ash     # Spanned `ResolvedModule` and structured `ResolveDiagnostic`
+│   │   ├── env.ash          # Scope tables, import installation, and impl route ranking
+│   │   ├── resolve_type.ash # Type, kind, support, interface-app, and type-param resolution
+│   │   └── resolve.ash      # Interleaved declaration identity allocation and body resolution
 │   ├── types/
 │   │   ├── ty.ash           # Semantic types, schemes, constraints, and `TypeDiagnostic`
 │   │   ├── unify.ash        # Structural equality, unification, row normalization, and exposure
@@ -55,16 +57,22 @@ stage1/
 │   │   ├── elaborate.ash    # Bidirectional typed Core elaborator and presentation convergence
 │   │   ├── solve.ash        # Deterministic interface constraint satisfaction and ranking
 │   │   └── module_check.ash # Dependency-ordered checking, zonking, and live `ModuleSummary`
-│   └── core/
-│       ├── core.ash         # Closed typed Core dialect with value/computation boundary
-│       ├── validate.ash     # Independent Core validator (`ValidatedCore`)
-│       ├── transform.ash    # Identity traversal and validated local Core simplification
-│       └── link.ash         # Fragment relocation, linking, and single-boundary validation
-├── tests/                   # Pure lexer, parser, front-end, typechecker, and Core entries
+│   ├── core/
+│   │   ├── core.ash         # Closed typed Core dialect with value/computation boundary
+│   │   ├── validate.ash     # Independent Core validator (`ValidatedCore`)
+│   │   ├── transform.ash    # Identity traversal and validated local Core simplification
+│   │   └── link.ash         # Fragment relocation, linking, and single-boundary validation
+│   └── eval/
+│       ├── value.ash        # First-order runtime values, environments, and `RuntimeFailure`
+│       ├── frame.ash        # Explicit typed continuation frames and machine state
+│       ├── builtins.ash     # `@builtin.{integer,bytes,string}` and infix primitive evaluation
+│       ├── machine.ash      # Explicit bounded small-step evaluator over `ValidatedCore`
+│       └── format.ash       # Canonical `<value> : <Type>` result formatting
+├── tests/                   # Pure lexer, parser, front-end, typechecker, Core, loader, and eval entries
 └── build/                   # Ignored build outputs (`libstage1_posix.a`, `ash1`)
 ```
 
-Future pipeline directories (`src/eval/`, `src/emit/`) are added only when their
+Future pipeline directories (`src/emit/`) are added only when their
 corresponding milestone tasks begin.
 
 ## Commands
@@ -125,6 +133,13 @@ Compare both parse output forms against Stage-0 on the full corpus:
 ```bash
 ash-diff compare parse --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1
 ash-diff compare parse --tree --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1
+```
+
+Run an Ash entry module through the Stage-1 loader, validator, and explicit evaluator machine:
+
+```bash
+stage1/scripts/ash1 run tests/fixtures/module-newtypes/nominal-observation.ash
+ash-diff compare run --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1
 ```
 
 Parsing preserves every lexer token, including end of input. Missing forms and
