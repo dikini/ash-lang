@@ -15,12 +15,14 @@ low_byte n = match I.split_base256(n) {
     I.Negative => (0, 0)
 }
 
+/// Writes the low 8 bits of `value` as a single unsigned byte.
 pub write_u8 : (BytesBuilder, Int) -> BytesBuilder
 write_u8 (builder, value) = {
     let (_, b0) = low_byte(value)
     push_byte((builder, b0))
 }
 
+/// Writes `value` as a 2-byte little-endian unsigned integer.
 pub write_u16_le : (BytesBuilder, Int) -> BytesBuilder
 write_u16_le (builder, value) = {
     let (q0, b0) = low_byte(value)
@@ -28,6 +30,7 @@ write_u16_le (builder, value) = {
     push_byte((push_byte((builder, b0)), b1))
 }
 
+/// Writes `value` as a 4-byte little-endian unsigned integer.
 pub write_u32_le : (BytesBuilder, Int) -> BytesBuilder
 write_u32_le (builder, value) = {
     let (q0, b0) = low_byte(value)
@@ -38,6 +41,7 @@ write_u32_le (builder, value) = {
     push_byte((push_byte((t1, b2)), b3))
 }
 
+/// Writes `value` as an 8-byte little-endian unsigned integer.
 pub write_u64_le : (BytesBuilder, Int) -> BytesBuilder
 write_u64_le (builder, value) = {
     let (q0, b0) = low_byte(value)
@@ -52,12 +56,15 @@ write_u64_le (builder, value) = {
     push_byte((push_byte((push_byte((push_byte((lo, b4)), b5)), b6)), b7))
 }
 
+/// Writes a 4-byte little-endian byte-length prefix followed by `data`.
 pub write_bytes_prefixed : (BytesBuilder, Bytes) -> BytesBuilder
 write_bytes_prefixed (builder, data) = push_bytes((write_u32_le((builder, B.length(data))), data))
 
+/// Writes a 4-byte little-endian byte-length prefix followed by UTF-8 bytes of `text`.
 pub write_string_prefixed : (BytesBuilder, String) -> BytesBuilder
 write_string_prefixed (builder, text) = write_bytes_prefixed((builder, S.to_utf8(text)))
 
+/// Reads one unsigned byte from `cursor`, or `None` at EOF.
 pub read_u8 : Cursor -> Option<(Int, Cursor)>
 read_u8 cursor = bump(cursor)
 
@@ -70,15 +77,19 @@ read_le_loop (cursor, count, mult, acc) = match I.equal((count, 0)) {
     }
 }
 
+/// Reads a 2-byte little-endian unsigned integer, or `None` if fewer than 2 bytes remain.
 pub read_u16_le : Cursor -> Option<(Int, Cursor)>
 read_u16_le cursor = read_le_loop((cursor, 2, 1, 0))
 
+/// Reads a 4-byte little-endian unsigned integer, or `None` if fewer than 4 bytes remain.
 pub read_u32_le : Cursor -> Option<(Int, Cursor)>
 read_u32_le cursor = read_le_loop((cursor, 4, 1, 0))
 
+/// Reads an 8-byte little-endian unsigned integer, or `None` if fewer than 8 bytes remain.
 pub read_u64_le : Cursor -> Option<(Int, Cursor)>
 read_u64_le cursor = read_le_loop((cursor, 8, 1, 0))
 
+/// Reads a `u32_le`-length-prefixed `ByteSlice`, or `None` if truncated.
 pub read_bytes_prefixed : Cursor -> Option<(ByteSlice, Cursor)>
 read_bytes_prefixed cursor = match read_u32_le(cursor) {
     None => None
@@ -92,6 +103,7 @@ read_bytes_prefixed cursor = match read_u32_le(cursor) {
     }
 }
 
+/// Reads a `u32_le`-length-prefixed UTF-8 `String`, or `None` if truncated or invalid UTF-8.
 pub read_string_prefixed : Cursor -> Option<(String, Cursor)>
 read_string_prefixed cursor = match read_bytes_prefixed(cursor) {
     None => None

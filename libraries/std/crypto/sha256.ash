@@ -278,6 +278,7 @@ push_u32_be (builder, val) = {
     BB.push_byte((BB.push_byte((BB.push_byte((BB.push_byte((builder, b0)), b1)), b2)), b3))
 }
 
+/// Computes the raw 32-byte SHA-256 digest of `data`.
 pub sha256_bytes : Bytes -> Bytes
 sha256_bytes data = {
     let padded = pad_message(data)
@@ -309,6 +310,7 @@ bytes_to_hex_loop (data, idx, len, acc) = match compare_int((idx, len)) {
     _ => acc
 }
 
+/// Computes the 64-character lowercase hexadecimal SHA-256 digest of `data`.
 pub sha256_hex : Bytes -> String
 sha256_hex data = {
     let digest = sha256_bytes(data)
@@ -319,5 +321,6 @@ sha256_hex data = {
     }
 }
 
+/// Computes the 64-character lowercase hexadecimal SHA-256 digest of UTF-8 `text`.
 pub sha256_string_hex : String -> String
 sha256_string_hex text = sha256_hex(S.to_utf8(text))

@@ -4,6 +4,7 @@ import @builtin.compiler.syntax as Syntax
 import @builtin.string as Text
 import effect_syntax as Form
 
+/// Surface `with ... using ...` syntax macro expanding to a checked `handle` expression.
 pub syntax operand_first (with) $( $keys:type )? $( matching ( $( $owner:type . $member:ident $( . $method:ident )? $( : $payload:type )? ),+ ) )? using $runner:expr $body:block => using expand_with
 
 expand_with : Syntax.Input -> Syntax.MacroResult ! {Syntax.Ops}

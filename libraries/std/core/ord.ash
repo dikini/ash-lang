@@ -10,6 +10,7 @@ pub type Ordering =
     | EqOrd
     | Gt
 
+/// Structural equality for `Ordering`.
 pub impl Eq<Ordering> {
     eq (Lt, Lt) = true
     eq (EqOrd, EqOrd) = true
@@ -29,30 +30,35 @@ lt (left, right) = match compare((left, right)) {
     _ => false
 }
 
+/// Returns `true` if `left <= right`.
 pub le<A> : (A, A) -> Bool where Ord<A>
 le (left, right) = match compare((left, right)) {
     Gt => false
     _ => true
 }
 
+/// Returns `true` if `left > right`.
 pub gt<A> : (A, A) -> Bool where Ord<A>
 gt (left, right) = match compare((left, right)) {
     Gt => true
     _ => false
 }
 
+/// Returns `true` if `left >= right`.
 pub ge<A> : (A, A) -> Bool where Ord<A>
 ge (left, right) = match compare((left, right)) {
     Lt => false
     _ => true
 }
 
+/// Returns the smaller of two values (preferring `left` when equal).
 pub min<A> : (A, A) -> A where Ord<A>
 min (left, right) = match compare((left, right)) {
     Gt => right
     _ => left
 }
 
+/// Returns the larger of two values (preferring `left` when equal).
 pub max<A> : (A, A) -> A where Ord<A>
 max (left, right) = match compare((left, right)) {
     Lt => right
@@ -68,12 +74,15 @@ neg_one () = match (M.i32_from_int(0), M.i32_from_int(1)) {
     _ => 0
 }
 
+/// Negates an arbitrary-precision `Int`.
 pub negate_int : Int -> Int
 negate_int value = I.mul((neg_one(()), value))
 
+/// Subtracts `right` from `left` (`left - right`).
 pub sub_int : (Int, Int) -> Int
 sub_int (left, right) = I.add((left, negate_int(right)))
 
+/// Compares two arbitrary-precision `Int` values.
 pub compare_int : (Int, Int) -> Ordering
 compare_int (left, right) = match I.equal((left, right)) {
     true => EqOrd
@@ -86,10 +95,12 @@ compare_int (left, right) = match I.equal((left, right)) {
     }
 }
 
+/// Trivial total ordering for `Unit` (always `EqOrd`).
 pub impl Ord<Unit> {
     compare ((), ()) = EqOrd
 }
 
+/// Total ordering for `Bool` (`false < true`).
 pub impl Ord<Bool> {
     compare (false, false) = EqOrd
     compare (true, true) = EqOrd
@@ -97,6 +108,7 @@ pub impl Ord<Bool> {
     compare (true, false) = Gt
 }
 
+/// Exact total ordering for arbitrary-precision `Int`.
 pub impl Ord<Int> {
     compare pair = compare_int(pair)
 }

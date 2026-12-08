@@ -16,6 +16,7 @@ import @std.sys.io as IoMod
 import @std.sys.env as EnvMod
 import @std.sys.process as ProcMod
 
+/// Foreign C ABI bindings to `posix_sys.c` for Linux x86-64 POSIX system calls.
 pub foreign library PosixSys {
     profile "x86_64-unknown-linux-gnu"
     symbol ResultStatus : F.Address -> M.I32 {
@@ -152,6 +153,7 @@ drive_fs step = match step {
     FsMod.FsExists((path, next)) => drive_fs(next (posix_exists(path)))
 }
 
+/// Handles a `@std.sys.fs.Fs` computation against the real POSIX filesystem.
 pub run_fs<T> : ((FsMod.FsHandler, T -> FsMod.FsStep<T>) -> FsMod.FsStep<T>) -> T ! {FsReadFile, FsWriteFile, FsExists, ResultStatus, ResultData, ResultFree}
 run_fs body = drive_fs(FsMod.run_step(body))
 
@@ -193,6 +195,7 @@ drive_io step = match step {
     IoMod.IoWriteStderr((data, next)) => drive_io(next (posix_write_stderr(data)))
 }
 
+/// Handles a `@std.sys.io.Io` computation against real POSIX stdin/stdout/stderr.
 pub run_io<T> : ((IoMod.IoHandler, T -> IoMod.IoStep<T>) -> IoMod.IoStep<T>) -> T ! {IoReadStdin, IoWriteStdout, IoWriteStderr, ResultStatus, ResultData, ResultFree}
 run_io body = drive_io(IoMod.run_step(body))
 
@@ -256,6 +259,7 @@ drive_env step = match step {
     EnvMod.EnvCwd(next) => drive_env(next (posix_cwd(())))
 }
 
+/// Handles a `@std.sys.env.Env` computation against the real POSIX process environment.
 pub run_env<T> : ((EnvMod.EnvHandler, T -> EnvMod.EnvStep<T>) -> EnvMod.EnvStep<T>) -> T ! {EnvArgs, EnvGetVar, EnvCwd, ResultStatus, ResultData, ResultFree}
 run_env body = drive_env(EnvMod.run_step(body))
 
@@ -297,5 +301,6 @@ drive_process step = match step {
     ProcMod.ProcessRun((spec, next)) => drive_process(next (posix_run_command(spec)))
 }
 
+/// Handles a `@std.sys.process.Process` computation by spawning real POSIX subprocesses.
 pub run_process<T> : ((ProcMod.ProcessHandler, T -> ProcMod.ProcessStep<T>) -> ProcMod.ProcessStep<T>) -> T ! {ProcessRun, ResultStatus, ResultData, ResultErr, ResultFree}
 run_process body = drive_process(ProcMod.run_step(body))

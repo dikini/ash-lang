@@ -10,9 +10,11 @@ pub type IntMap<V> =
     Empty
     | Node(Int, Int, V, IntMap<V>, IntMap<V>)
 
+/// Creates an empty integer-keyed map.
 pub empty<V> : Unit -> IntMap<V>
 empty () = Empty
 
+/// Returns `true` if the map has no entries.
 pub is_empty<V> : IntMap<V> -> Bool
 is_empty Empty = true
 is_empty _ = false
@@ -33,9 +35,11 @@ make_node (k, v, left, right) = {
     Node(h, k, v, left, right)
 }
 
+/// Creates a map containing a single `(Int, V)` entry.
 pub singleton<V> : (Int, V) -> IntMap<V>
 singleton (k, v) = Node(1, k, v, Empty, Empty)
 
+/// Returns the number of entries in the map.
 pub size<V> : IntMap<V> -> Int
 size Empty = 0
 size (Node(_, _, _, left, right)) = I.add((1, I.add((size(left), size(right)))))
@@ -70,6 +74,7 @@ rebalance (k, v, left, right) = {
     }
 }
 
+/// Looks up `key`, returning `Some(value)` if present or `None`.
 pub get<V> : (Int, IntMap<V>) -> Option<V>
 get (_, Empty) = None
 get (key, Node(_, k, v, left, right)) = match compare_int((key, k)) {
@@ -78,12 +83,14 @@ get (key, Node(_, k, v, left, right)) = match compare_int((key, k)) {
     Gt => get((key, right))
 }
 
+/// Returns `true` if `key` is present in the map.
 pub contains<V> : (Int, IntMap<V>) -> Bool
 contains pair = match get(pair) {
     None => false
     Some(_) => true
 }
 
+/// Inserts or replaces the value for `key`, preserving AVL balance.
 pub insert<V> : (Int, V, IntMap<V>) -> IntMap<V>
 insert (key, val, Empty) = singleton((key, val))
 insert (key, val, Node(_, k, v, left, right)) = match compare_int((key, k)) {
@@ -100,6 +107,7 @@ remove_min (Node(_, k, v, left, right)) = match remove_min(left) {
     Some((mk, mv, new_left)) => Some((mk, mv, rebalance((k, v, new_left, right))))
 }
 
+/// Removes `key` from the map if present, preserving AVL balance.
 pub remove<V> : (Int, IntMap<V>) -> IntMap<V>
 remove (_, Empty) = Empty
 remove (key, Node(_, k, v, left, right)) = match compare_int((key, k)) {
@@ -114,10 +122,12 @@ remove (key, Node(_, k, v, left, right)) = match compare_int((key, k)) {
     }
 }
 
+/// Transforms every stored value with `f`, keeping keys and structure intact.
 pub map_values<A, B> : (A -> B, IntMap<A>) -> IntMap<B>
 map_values (_, Empty) = Empty
 map_values (f, Node(h, k, v, left, right)) = Node(h, k, f(v), map_values((f, left)), map_values((f, right)))
 
+/// Folds entries in ascending key order starting from `acc`.
 pub fold_left<V, Acc> : ((Acc, Int, V) -> Acc, Acc, IntMap<V>) -> Acc
 fold_left (_, acc, Empty) = acc
 fold_left (step, acc, Node(_, k, v, left, right)) = {
@@ -133,6 +143,7 @@ to_list_acc (Node(_, k, v, left, right), acc) = {
     to_list_acc((left, Cons((k, v), right_acc)))
 }
 
+/// Returns all `(key, value)` pairs sorted in ascending key order.
 pub to_list<V> : IntMap<V> -> List<(Int, V)>
 to_list tree = to_list_acc((tree, Nil))
 
@@ -140,5 +151,6 @@ from_list_acc<V> : (List<(Int, V)>, IntMap<V>) -> IntMap<V>
 from_list_acc (Nil, acc) = acc
 from_list_acc (Cons((k, v), rest), acc) = from_list_acc((rest, insert((k, v, acc))))
 
+/// Builds a map from a list of `(key, value)` pairs (later duplicates win).
 pub from_list<V> : List<(Int, V)> -> IntMap<V>
 from_list entries = from_list_acc((entries, Empty))

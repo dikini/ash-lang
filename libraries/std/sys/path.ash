@@ -8,17 +8,22 @@ import @std.data.list (List, Nil, Cons, reverse)
 import @std.bytes.slice as BS
 import @std.text.string as Str
 
+/// Wrapper around a raw POSIX path string.
 pub type Path = Path(String)
 
+/// Constructs a `Path` from a `String`.
 pub from_string : String -> Path
 from_string raw = Path(raw)
 
+/// Extracts the underlying `String` from a `Path`.
 pub as_string : Path -> String
 as_string (Path(raw)) = raw
 
+/// Returns `true` if `path` starts with `'/'`.
 pub is_absolute : Path -> Bool
 is_absolute (Path(raw)) = Str.starts_with((raw, "/"))
 
+/// Joins `part` onto `base` (replacing `base` if `part` is absolute).
 pub join : (Path, String) -> Path
 join (Path(base), part) = match Str.starts_with((part, "/")) {
     true => Path(part)
@@ -46,6 +51,7 @@ decode_slice s = match S.from_utf8(BS.to_bytes(s)) {
     S.InvalidUtf8 => ""
 }
 
+/// Returns the parent directory of `path`, or `None` if at root or no slash exists.
 pub parent : Path -> Option<Path>
 parent (Path(raw)) = {
     let s = BS.from_bytes(S.to_utf8(raw))
@@ -64,6 +70,7 @@ parent (Path(raw)) = {
     }
 }
 
+/// Returns the final path component, or `None` for empty or trailing-slash paths.
 pub file_name : Path -> Option<String>
 file_name (Path(raw)) = match Str.is_empty(raw) {
     true => None
@@ -100,6 +107,7 @@ slice_after_dot (s, dot) = {
     }
 }
 
+/// Returns the file extension after the last `'.'` (excluding dotfiles), or `None`.
 pub extension : Path -> Option<String>
 extension path = match file_name(path) {
     None => None
@@ -138,6 +146,7 @@ norm_segments (Cons(seg, rest), absolute, stack) = match Str.is_empty(seg) {
     }
 }
 
+/// Lexically collapses redundant `'/'`, `'.'`, and `'..'` segments without touching the filesystem.
 pub normalize : Path -> Path
 normalize path = {
     let Path(raw) = path

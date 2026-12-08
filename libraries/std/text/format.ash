@@ -86,18 +86,23 @@ decode_ascii_bytes data = match S.from_utf8(data) {
     S.InvalidUtf8 => ""
 }
 
+/// Formats an `Int` in signed decimal as ASCII `Bytes`.
 pub int_to_bytes : Int -> Bytes
 int_to_bytes n = format_signed((n, 10))
 
+/// Formats an `Int` in signed decimal as a `String`.
 pub int_to_string : Int -> String
 int_to_string n = decode_ascii_bytes(int_to_bytes(n))
 
+/// Formats an `Int` in signed lowercase hexadecimal as ASCII `Bytes`.
 pub int_to_hex_bytes : Int -> Bytes
 int_to_hex_bytes n = format_signed((n, 16))
 
+/// Formats an `Int` in signed lowercase hexadecimal as a `String`.
 pub int_to_hex : Int -> String
 int_to_hex n = decode_ascii_bytes(int_to_hex_bytes(n))
 
+/// Formats a `Bool` as `"true"` or `"false"`.
 pub bool_to_string : Bool -> String
 bool_to_string true = "true"
 bool_to_string false = "false"
@@ -129,8 +134,10 @@ parse_int_base (s, base, parse_d) = match at((s, 0)) {
     }
 }
 
+/// Parses a signed decimal integer string, returning `None` on invalid input.
 pub parse_int : String -> Option<Int>
 parse_int text = parse_int_base((from_bytes(S.to_utf8(text)), 10, digit_value))
 
+/// Parses a signed hexadecimal integer string, returning `None` on invalid input.
 pub parse_hex_int : String -> Option<Int>
 parse_hex_int text = parse_int_base((from_bytes(S.to_utf8(text)), 16, hex_value))

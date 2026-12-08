@@ -10,6 +10,7 @@ pub interface Applicative<F : Type -> Type> implies Functor<F> {
     lift2<A, B, C> : ((A, B) -> C, F<A>, F<B>) -> F<C>
 }
 
+/// Short-circuiting `Applicative` instance for `Option`.
 pub impl Applicative<Option> {
     pure value = Some(value)
     lift2 (_, None, _) = None
@@ -17,6 +18,7 @@ pub impl Applicative<Option> {
     lift2 (f, Some(left), Some(right)) = Some(f((left, right)))
 }
 
+/// Error-propagating `Applicative` instance for `Result<E>` (leftmost `Err` wins).
 pub impl<E> Applicative<Result<E>> {
     pure value = Ok(value)
     lift2 (_, Err(error), _) = Err(error)

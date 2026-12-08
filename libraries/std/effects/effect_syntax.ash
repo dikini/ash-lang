@@ -2,6 +2,7 @@
 
 import @builtin.compiler.syntax as Syntax
 
+/// Composable syntax fragment tree rendered into `Syntax.Nodes` during macro expansion.
 pub type Fragment = Empty
     | Kept(Syntax.Node)
     | Written(Syntax.Nodes)
@@ -13,23 +14,29 @@ pub type Fragment = Empty
 type Rendered = Invalid
     | Rendered(Syntax.Nodes)
 
+/// Wraps `fragment` in parentheses `(...)`.
 pub parentheses : Fragment -> Fragment
 parentheses fragment = Group(Syntax.Parentheses, fragment)
 
+/// Wraps `fragment` in braces `{...}`.
 pub braces : Fragment -> Fragment
 braces fragment = Group(Syntax.Braces, fragment)
 
+/// Produces a logical line-end token fragment (`\n`).
 pub line : Unit -> Fragment
 line () = Punctuation(Syntax.LineEnd, "\n")
 
+/// Formats an optional captured effect-key type list as `(keys)` or `Empty`.
 pub key_list : (Syntax.Captures, Syntax.Origin) -> Fragment
 key_list (Syntax.MoreCaptures(Syntax.TypeCapture(keys), Syntax.NoCaptures), origin) = parentheses (Kept (Syntax.TypeNode(keys, origin)))
 key_list (_, _) = Empty
 
+/// Formats an optional captured payload type annotation as `: Type` or `Empty`.
 pub annotation : (Syntax.Captures, Syntax.Origin) -> Fragment
 annotation (Syntax.MoreCaptures(Syntax.TypeCapture(payload), Syntax.NoCaptures), origin) = Join(Punctuation(Syntax.Colon, ":"), Kept(Syntax.TypeNode(payload, origin)))
 annotation (_, _) = Empty
 
+/// Assembles a `handle <keys> <predicates> using <mode>(<runner>) { <body> }` fragment.
 pub handle : (Fragment, Fragment, Fragment, Fragment, Fragment) -> Fragment
 handle (keys, predicates, mode, runner, body) = {
     let selection = Join(keys, predicates)
@@ -38,6 +45,7 @@ handle (keys, predicates, mode, runner, body) = {
     Join(Name "handle", Join(selection, Join(setup, contents)))
 }
 
+/// Renders `fragment` into a `Syntax.MacroResult` (`Expanded` or `Rejected`).
 pub expand : (Syntax.Input, Fragment) -> Syntax.MacroResult ! {Syntax.Ops}
 expand (input, fragment) = {
     let origin = Syntax.invocation_origin input

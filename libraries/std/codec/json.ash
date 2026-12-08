@@ -12,6 +12,7 @@ import @std.text.ascii (is_whitespace, is_digit, digit_value)
 import @std.text.builder as SB
 import @std.parse.cursor as Cur
 
+/// Dynamically typed JSON value AST.
 pub type JsonValue =
     JsonNull
     | JsonBool(Bool)
@@ -20,8 +21,10 @@ pub type JsonValue =
     | JsonArray(List<JsonValue>)
     | JsonObject(List<(String, JsonValue)>)
 
+/// JSON parse error carrying `(byte_offset, message)`.
 pub type JsonError = JsonError(Int, String)
 
+/// Looks up the first entry with matching `key` in a JSON object field list.
 pub object_get : (List<(String, JsonValue)>, String) -> Option<JsonValue>
 object_get (fields, key) = match fields {
     Nil => None
@@ -108,6 +111,7 @@ emit_value (sb, value) = match value {
     }
 }
 
+/// Serializes a `JsonValue` into compact RFC 8259 JSON text.
 pub stringify : JsonValue -> String
 stringify value = SB.to_string(emit_value((SB.empty(()), value)))
 
@@ -328,6 +332,7 @@ parse_value cursor = {
     }
 }
 
+/// Parses a complete JSON document into `Ok(value)` or `Err(JsonError(offset, message))`.
 pub parse : String -> Result<JsonError, JsonValue>
 parse input = match parse_value(Cur.from_string_cursor(input)) {
     Err(e) => Err(e)

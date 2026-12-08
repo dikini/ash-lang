@@ -3,19 +3,24 @@
 import @builtin.compiler.syntax as Syntax
 import effect_syntax as Form
 
+/// Handler interface for raising a typed exception value `E`.
 pub interface IException<H, E, A> {
     raise : (H, E) -> A
 }
 
+/// Typed exception effect carrying payload `E`.
 pub effect Exception<E> handler<H, A> uses IException<H, E, A>
 
+/// Function-backed exception handler that invokes `on_error` on `raise`.
 pub impl IException<E -> A, E, A> {
     raise (on_error, problem) = on_error problem
 }
 
+/// Result of running an exception-raising computation (`Ok(value)` or `Err(error)`).
 pub type Outcome<T, E> = Ok(T)
     | Err(E)
 
+/// Continuation runner that translates `Exception<E>` into an `Outcome<T, E>` passed to `finish`.
 pub run_exception_to<T, E, A, R : EffectRow> : (Outcome<T, E> -> A) -> (
     (E -> A, T -> A) -> A ! {| R}
 ) -> A ! {| R}
@@ -37,6 +42,7 @@ group_contract runner = runner
 map_failure<E, Tag, A> : (Tag -> A) -> (E -> Tag) -> E -> A
 map_failure fail tag problem = fail (tag problem)
 
+/// Surface `try ... catch ...` macro that handles `IException.raise` and returns `Outcome`.
 pub syntax try $( $effect:type )? $body:block $( catch $problem:ident $( : $payload:type )? $recover:block )+ => using expand_try
 
 type CatchForms = CatchForms(Form.Fragment, Form.Fragment, Form.Fragment)
@@ -154,6 +160,7 @@ match_result (handled, arms) = {
     block (Form.Join(binding, Form.Join(handled, Form.Join(Form.line (), result))))
 }
 
+/// Suffix `catch` macro that captures `IException.raise` into `Outcome`, optionally mapping the error.
 pub syntax suffix (catch) $body:expr $( $mapper:expr )? => {
     let raw = handle matching (IException.raise) using continuation (run_exception_to) {
         $body

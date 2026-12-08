@@ -9,18 +9,23 @@ import @std.bytes.slice as BS
 import @std.bytes.builder as BB
 import ascii (is_whitespace)
 
+/// Returns the UTF-8 byte length of `text`.
 pub byte_length : String -> Int
 byte_length text = S.byte_length(text)
 
+/// Returns `true` if `text` has zero bytes.
 pub is_empty : String -> Bool
 is_empty text = I.equal((S.byte_length(text), 0))
 
+/// Compares two strings lexicographically by UTF-8 bytes.
 pub compare_string : (String, String) -> Ordering
 compare_string (left, right) = BS.compare_slice((BS.from_bytes(S.to_utf8(left)), BS.from_bytes(S.to_utf8(right))))
 
+/// Returns `true` if `haystack` begins with `prefix`.
 pub starts_with : (String, String) -> Bool
 starts_with (haystack, prefix) = BS.starts_with((BS.from_bytes(S.to_utf8(haystack)), BS.from_bytes(S.to_utf8(prefix))))
 
+/// Returns `true` if `haystack` ends with `suffix`.
 pub ends_with : (String, String) -> Bool
 ends_with (haystack, suffix) = BS.ends_with((BS.from_bytes(S.to_utf8(haystack)), BS.from_bytes(S.to_utf8(suffix))))
 
@@ -30,6 +35,7 @@ decode_unchecked data = match S.from_utf8(data) {
     S.InvalidUtf8 => ""
 }
 
+/// Concatenates two strings (`left` followed by `right`).
 pub concat : (String, String) -> String
 concat (left, right) = {
     let b0 = BB.push_bytes((BB.empty(()), S.to_utf8(left)))
@@ -44,6 +50,7 @@ join_loop (sep, Cons(head, rest), acc) = {
     join_loop((sep, rest, acc1))
 }
 
+/// Joins a list of strings with `sep` placed between adjacent elements.
 pub join : (String, List<String>) -> String
 join (_, Nil) = ""
 join (sep, Cons(first, rest)) = {
@@ -72,6 +79,7 @@ trim_right_end (s, start, end) = match compare_int((start, end)) {
     _ => end
 }
 
+/// Strips leading and trailing ASCII whitespace from `text`.
 pub trim_ascii : String -> String
 trim_ascii text = {
     let s = BS.from_bytes(S.to_utf8(text))
@@ -104,8 +112,10 @@ split_byte_loop (s, delim, seg_start, idx, acc) = match BS.at((s, idx)) {
     }
 }
 
+/// Splits `text` on every occurrence of single-byte delimiter `delim`.
 pub split_byte : (String, Int) -> List<String>
 split_byte (text, delim) = split_byte_loop((BS.from_bytes(S.to_utf8(text)), delim, 0, 0, Nil))
 
+/// Splits `text` into lines on LF (`0x0A`).
 pub lines : String -> List<String>
 lines text = split_byte((text, 10))
