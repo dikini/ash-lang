@@ -1,0 +1,213 @@
+# Stage-1 Compiler Layout, Scaffolding, and Agent Maintenance Guide
+
+This guide documents the Stage-1 (`ash`-in-`ash`) workspace layout, scaffolding
+contracts, and practical maintenance rules for human contributors and coding
+agents. Language semantics remain governed exclusively by
+[`spec/`](../../spec/README.md); non-language architecture is governed by
+[AD-0023](../decisions/AD-0023-stage-0-baseline-and-cli-services.md) and
+[AD-0024](../decisions/AD-0024-stage-1-workspace-layout-and-scaffolding.md).
+
+## 1. Authority boundaries
+
+Keep three authorities distinct when implementing or repairing Stage-1:
+
+1. **Normative language truth (`spec/`)** — `spec/` defines what Ash accepts,
+   rejects, and evaluates. Never infer a language rule from a Stage-0
+   implementation quirk when `spec/` states otherwise; if Stage-0 diverges from
+   `spec/`, file or fix a Stage-0 bug (`0.1.x`) instead of copying the bug into
+   Stage-1.
+2. **Frozen Stage-0 baseline (`src/`, `0.1.x`)** — Per
+   [AD-0023](../decisions/AD-0023-stage-0-baseline-and-cli-services.md), the
+   Rust Stage-0 compiler and `ash-diff` oracle are frozen at `0.1.x` for
+   Stage-1 development. Only bug fixes land in Stage-0, and they increment the
+   patch version and refresh the installed prefix via
+   `cargo xtask install-stage0`.
+3. **Stage-1 implementation (`stage1/`)** — Written in Ash against `@std` and
+   checked against Stage-0 through `ash-diff compare <lex|parse|run>`.
+
+## 2. Workspace layout and `Ash.toml` contract
+
+Stage-1 lives under `stage1/` at the repository root:
+
+```text
+stage1/
+├── Ash.toml                 # Zero-dependency manifest parsed by Stage-0 `ash`
+├── README.md                # Quick-reference build and test commands
+├── native/
+│   └── stage1_host.c        # Minimal C host shim (`ash_stage1_exit`)
+├── scripts/
+│   ├── build.sh             # Compiles POSIX + host archive and runs `ash build`
+│   └── ash1                 # CLI launcher forwarding `<stage>` and `<file>` to `build/ash1`
+├── src/
+│   ├── main.ash             # Thin POSIX entrypoint (only module touching `@cabi` or FFI)
+│   ├── cli.ash              # Pure effect-polymorphic CLI (`@std.sys.{fs,io}`)
+│   ├── diff_json.ash        # `ash-diff` schema v1 JSON serializer
+│   ├── source.ash           # Shared `ByteSpan` representation
+│   └── lex/                 # Stage 1: lexical analysis
+│       ├── token.ash
+│       └── lexer.ash
+├── tests/                   # Pure in-memory Ash test entries (`ash test`)
+│   └── lexer_smoke.ash
+└── build/                   # Git-ignored build artifacts (`libstage1_posix.a`, `ash1`)
+```
+
+### Root bindings in `stage1/Ash.toml`
+
+- `@stage1` → `stage1/src`: all internal compiler modules import each other via
+  `@stage1.<stage>.<module>` (for example, `@stage1.lex.lexer`).
+- `@std` → `"@toolchain"`: resolves to `<prefix>/lib/ash/std` next to the
+  installed `ash` binary (`ash doctor` verifies this root). Pass
+  `--root std=libraries/std` on the CLI only when testing an uninstalled debug
+  binary.
+- `@cabi` → `../libraries/cabi/linux-x64`: imported **only** by
+  `stage1/src/main.ash` to wire `@std.sys.{env,fs,io,process}` to POSIX.
+
+### Pure-core vs POSIX-shell separation
+
+Keep every compiler stage (`lex`, `parse`, `resolve`, `types`, `core`, `eval`,
+`emit`) and CLI logic (`cli.ash`, `diff_json.ash`) free of `foreign library`
+declarations and `@cabi` imports:
+
+- Pure compiler stages take `Bytes`, `String`, or AST/Core values and return
+  ordinary Ash data.
+- I/O-performing CLI steps use `@std.sys.{fs,io,env,process}` effect
+  interfaces so `stage1/tests/*.ash` can run them in memory via `ash test`
+  with deterministic `MemFs`/`MemIo`/`MemEnv` handlers and zero native linking.
+- Only `stage1/src/main.ash` binds POSIX handlers (`@cabi.posix_sys`) and
+  `Stage1Host.HostExit`.
+
+### Why `stage1/native/stage1_host.c` and `stage1/scripts/ash1` exist
+
+Two frozen Stage-0 standalone runtime behaviors sit at the CLI boundary:
+
+1. **Trailing result print and exit code (`stage1_host.c`)**: Compiled Stage-0
+   executables print `<value> : <Type>` (such as `() : Unit`) to stdout when
+   `main` returns normally. `ash-diff compare` parses the entire stdout of the
+   candidate as one JSON value, and CLI callers expect real POSIX exit codes.
+   `stage1_host.c` provides `ash_stage1_exit(int32_t code)`, called at the end
+   of `main.ash` after flushing output via `Io.write_stdout` /
+   `Io.write_stderr`.
+2. **Positional `argv` rejection (`stage1/scripts/ash1`)**: Stage-0's generated
+   standalone runtime (`src/build/stage0/runtime.c`) parses `argv` itself and
+   rejects positional arguments with `invocation.usage`. `stage1/scripts/ash1`
+   forwards `<stage>` and `<file>` via `ASH1_STAGE` and `ASH1_FILE` while
+   `main.ash` falls back to `Env.args ()` when those variables are unset. This
+   keeps Stage-0 frozen until Stage-1 compiles itself with its own runtime.
+
+## 3. Authoring and verification workflow for agents
+
+### Pre-flight check
+
+Before starting a Stage-1 task, confirm the pinned Stage-0 toolchain is healthy:
+
+```bash
+ash doctor
+```
+
+If `ash doctor` reports a version mismatch or missing `@std`, rebuild and
+reinstall Stage-0 with `cargo xtask install-stage0`.
+
+### Fast inner loop (no native build)
+
+1. Author modules skeleton-first using `ash mcp` (`check_skeleton`,
+   `inspect_hole`, `check_candidates`, `run_spec_test`) when available, or
+   iterate directly with `ash check`.
+2. Typecheck under strict assumption admission:
+   ```bash
+   ash check --manifest stage1/Ash.toml --deny-assumed
+   ```
+3. Run pure in-memory tests:
+   ```bash
+   ash test --manifest stage1/Ash.toml --deny-assumed
+   ```
+4. Check four-space Ash layout:
+   ```bash
+   python3 tools/ash_indent.py --check stage1/src/*.ash stage1/src/lex/*.ash stage1/tests/*.ash
+   ```
+
+### Differential verification loop
+
+1. Build the standalone native binary:
+   ```bash
+   ./stage1/scripts/build.sh
+   ```
+2. Run a fast smoke diff first (`--limit 20`), then the full corpus:
+   ```bash
+   ash-diff compare lex --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1 --limit 20
+   ash-diff compare lex --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1
+   ```
+3. Inspect a single failing file directly against the oracle:
+   ```bash
+   diff -u \
+     <(ash-diff oracle lex path/to/file.ash | jq -S .) \
+     <(./stage1/scripts/ash1 lex path/to/file.ash | jq -S .)
+   ```
+
+## 4. Stage-0 compiler limits and authoring gotchas
+
+Agents maintaining Stage-1 will save significant time by respecting these
+verified Stage-0 constraints:
+
+1. **Nested `match` depth limit (`internal.resource.structural-depth`)**
+   - Stage-0 enforces `STRUCTURAL_DEPTH_LIMIT = 128` with
+     `MATCH_STRUCTURAL_WEIGHT = 32` and `PATTERN_STRUCTURAL_WEIGHT = 8`
+     (`src/parser/mod.rs`).
+   - Nesting **4 or more `match` expressions** inside one function hits the
+     limit immediately (`4 × 32 = 128`).
+   - **Rule:** Keep `match` nesting to **at most 3 levels** per function. Split
+     multi-way dispatch ladders into shallow helper functions.
+
+2. **Pattern coverage work limit (`internal.resource.coverage`)**
+   - Combining a large sum type (such as 59-constructor `TokenKind`) inside a
+     tuple pattern (`match (flag, kind) { ... }`) or destructuring nested ADTs
+     inside a tuple parameter (`fn (bb, Token(kind, ByteSpan(s, e)))`) can
+     exhaust Stage-0's pattern usefulness budget.
+   - **Rule:** Destructure one ADT layer per `let` binding, and extract small
+     predicate helpers (`is_colon : TokenKind -> Bool`) instead of matching
+     tuples that contain large sum types.
+
+3. **Single-line effect rows**
+   - Braces `{ ... }` establish a block-like lexical context that emits
+     `LineEnd` tokens. Writing a multi-line effect row (`! {\n  A,\n  B\n}`)
+     fails to parse.
+   - **Rule:** Keep `! { ... }` effect rows on one logical line.
+
+4. **JSON string escaping for UTF-8 and control bytes**
+   - `@std.text.builder.push_ascii_byte` drops bytes `>= 128`, and
+     `@std.codec.json.stringify` currently relies on `push_ascii_byte` and does
+     not escape `\0` (`0x00`).
+   - **Rule:** In `stage1/src/diff_json.ash`, build JSON directly with
+     `@std.bytes.builder.BytesBuilder` so multi-byte UTF-8 sequences pass
+     through unchanged and all ASCII control bytes `0x00..=0x1F` serialize as
+     RFC 8259 escapes (`\b`, `\f`, `\n`, `\r`, `\t`, `\u00XX`).
+
+5. **Chunked byte output instead of giant `BytesBuilder.to_bytes`**
+   - `@std.bytes.builder.to_bytes` currently materializes via byte-by-byte
+     `B.append_byte`, which is $O(N^2)$ in total output size.
+   - **Rule:** For large outputs (JSON token/CST streams, IR, emitted code),
+     materialize small per-item chunks into `List<Bytes>` and stream them via
+     `Io.write_stdout` / `Fs.write_file` to keep runtime $O(N)$.
+
+6. **Strict assumption admission (`--deny-assumed`)**
+   - Always pass `--deny-assumed` to `ash check`, `ash test`, and `ash build`
+     for Stage-1. Do not introduce `unsafe assume` in compiler code.
+
+7. **Keep `stage1/build/` out of Git**
+   - `stage1/build/` is listed in `.gitignore`. Never commit `.o`, `.a`, or
+     compiled `ash1` binaries.
+
+## 5. Extending Stage-1 to the next pipeline stage
+
+When adding `parse`, `resolve`, `types`, `core`, `eval`, or `emit`:
+
+1. Create one subdirectory under `stage1/src/<stage>/` with a focused data-type
+   module (e.g., `cst.ash`) and pass module (e.g., `parser.ash`).
+2. Add pure unit tests under `stage1/tests/` and register them in
+   `stage1/Ash.toml` under `[test].entries`.
+3. Extend `stage1/src/diff_json.ash` and `stage1/src/cli.ash` with the new
+   `ash-diff` subcommand (`parse`, then `run`) matching the schema in
+   [differential-testing.md](../tools/differential-testing.md).
+4. Keep `stage1/src/main.ash` thin — add only effect wiring, never compiler
+   logic.
+5. Verify with `ash check`, `ash test`, `./stage1/scripts/build.sh`, and
+   `ash-diff compare <stage>` across the full corpus before opening a PR.

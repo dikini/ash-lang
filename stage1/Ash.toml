@@ -1,0 +1,23 @@
+# Stage-1 Ash compiler workspace manifest (AD-0023, AD-0024).
+
+[package]
+name = "ash-stage1"
+version = "0.1.0"
+entry = "src/main.ash"
+
+[roots]
+std = "@toolchain"
+cabi = "../libraries/cabi/linux-x64"
+stage1 = "src"
+
+[build]
+backend = "standalone"
+output = "build/ash1"
+
+[native]
+static = ["build/libstage1_posix.a"]
+
+[test]
+entries = [
+    "tests/lexer_smoke.ash",
+]

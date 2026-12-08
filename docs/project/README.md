@@ -12,6 +12,7 @@ dependencies, specification discipline, and writing:
 - [Specification discipline](specification.md)
 - [Writing guide](writing.md)
 - [Agent workflow](agent-workflow.md)
+- [Stage-1 layout, scaffolding, and agent maintenance guide](stage-1-guide.md)
 - [Rust verification](verification.md)
 - [Milestone team launch template](milestone-launch-template.md)
 - [Proof development tooling](proof-tooling.md)

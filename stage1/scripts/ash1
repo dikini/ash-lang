@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Thin CLI launcher for the Stage-0-built `stage1/build/ash1` binary.
+#
+# Stage-0's generated standalone runtime parses `argv` itself and rejects
+# positional arguments with `invocation.usage`. Forwarding `<stage>` and
+# `<file>` through `ASH1_STAGE` and `ASH1_FILE` lets `ash1` serve `ash-diff`
+# without modifying the frozen Stage-0 runtime (AD-0023, AD-0024).
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN="${SCRIPT_DIR}/../build/ash1"
+
+if [[ ! -x "${BIN}" ]]; then
+    echo "ash1: missing binary at ${BIN}; run ./stage1/scripts/build.sh first" >&2
+    exit 1
+fi
+
+if [[ $# -eq 2 ]]; then
+    ASH1_STAGE="$1" ASH1_FILE="$2" exec "${BIN}"
+fi
+
+exec "${BIN}"

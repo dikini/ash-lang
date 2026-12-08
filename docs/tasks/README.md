@@ -36,6 +36,11 @@ workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
 
+[TASK-0097: Stage-1 workspace scaffolding, documentation, and lexer milestone](TASK-0097-stage-1-scaffolding-and-lexer.md)
+established the `stage1/` compiler workspace, `stage1/Ash.toml`, agent
+maintenance guide, and Stage-1 lexer verified at `767/767` against
+`ash-diff compare lex` ([AD-0024](../decisions/AD-0024-stage-1-workspace-layout-and-scaffolding.md)).
+
 [TASK-0096: Stage-1 environment preparation and Stage-0 CLI services](TASK-0096-stage-1-environment-and-cli-services.md)
 froze the Stage-0 `0.1.0` baseline (`stage-0-v0.1.0` / `a5b26b18`) with
 `cargo xtask install-stage0`, `ash doctor`, Cargo-like CLI services, minimal

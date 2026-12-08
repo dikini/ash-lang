@@ -1,0 +1,78 @@
+//! POSIX entrypoint for the Stage-1 Ash compiler binary (`ash1`).
+
+import @builtin.foreign as F
+import @builtin.machine as M
+import @std.core.option (Option, None, Some)
+import @std.core.result (Result, Ok, Err)
+import @std.data.list (List, Nil, Cons)
+import @std.sys.env as EnvMod
+import @std.sys.env (Env, impl IEnv)
+import @std.sys.fs as FsMod
+import @std.sys.fs (Fs, impl IFs)
+import @std.sys.io as IoMod
+import @std.sys.io (Io, impl IIo)
+import @cabi.posix_sys as Posix
+import @stage1.cli (
+    Command,
+    CmdLex,
+    CmdUsage,
+    parse_argv,
+    read_source_file,
+    write_stdout_chunks,
+    write_stderr_message,
+    lex_to_json_chunks
+)
+
+foreign library Stage1Host {
+    profile "x86_64-unknown-linux-gnu"
+    symbol HostExit : M.I32 -> Unit {
+        name "ash_stage1_exit"
+        callable host_exit
+    }
+}
+
+to_i32 : Int -> M.I32
+to_i32 n = match M.i32_from_int(n) {
+    M.I32Converted(v) => v
+    M.I32OutOfRange => to_i32(1)
+}
+
+get_argv : Unit -> List<String> ! {Env}
+using (Env : EnvMod.EnvHandler) answering EnvMod.EnvStep<List<String>>
+get_argv () = {
+    let env_stage = perform Env.get_var ("ASH1_STAGE")
+    let env_file = perform Env.get_var ("ASH1_FILE")
+    match (env_stage, env_file) {
+        (Some(stage), Some(file)) => Cons("ash1", Cons(stage, Cons(file, Nil)))
+        _ => perform Env.args ()
+    }
+}
+
+main : Unit -> Unit ! {Posix.FsReadFile, Posix.FsWriteFile, Posix.FsExists, Posix.IoReadStdin, Posix.IoWriteStdout, Posix.IoWriteStderr, Posix.EnvArgs, Posix.EnvGetVar, Posix.EnvCwd, Posix.ResultStatus, Posix.ResultData, Posix.ResultFree, HostExit}
+main () = {
+    let argv = handle (Env) using (Posix.run_env) {
+        get_argv ()
+    }
+    let code = match parse_argv(argv) {
+        CmdUsage(msg) => handle (Io) using (Posix.run_io) {
+            write_stderr_message(msg)
+        }
+        CmdLex(path) => {
+            let loaded = handle (Fs) using (Posix.run_fs) {
+                read_source_file(path)
+            }
+            match loaded {
+                Ok(raw) => {
+                    let json_chunks = lex_to_json_chunks(raw)
+                    handle (Io) using (Posix.run_io) {
+                        write_stdout_chunks(json_chunks)
+                    }
+                }
+                Err(_) => handle (Io) using (Posix.run_io) {
+                    write_stderr_message("ash1: failed to read input file\n")
+                }
+            }
+        }
+    }
+    host_exit(to_i32(code))
+}
