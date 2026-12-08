@@ -1,7 +1,7 @@
 # TASK-0098: Stage-1 parser milestone
 
 - ID: `TASK-0098`
-- Status: active
+- Status: completed
 - Related: [AD-0005](../decisions/AD-0005-parser-architecture.md),
   [AD-0023](../decisions/AD-0023-stage-0-baseline-and-cli-services.md),
   [AD-0024](../decisions/AD-0024-stage-1-workspace-layout-and-scaffolding.md),
@@ -58,14 +58,35 @@
    - Update `stage1/README.md` with the `src/parse/` layout and
      `ash-diff compare parse` commands once implemented.
 
+## Delivery boundary
+
+The pure parser consumes `Lexed` and produces `Parsed`; the existing POSIX shell
+reads the source and streams parse JSON. Tokens remain owned by `Parsed`, and
+concrete leaves reference their original indices. Recovery remains in the CST.
+Dependency loading, selected imported matchers, expansion and surface projection
+remain outside this milestone.
+
+Restricted matcher summaries are local to definition parsing. The grammar
+consumes their FIRST/FOLLOW and repetition-cycle results before completing the
+concrete matcher. Event positions and temporary-work accounting remain separate.
+One Pratt mechanism owns application and operators; nested forms have separate
+grammar helpers. Native acceptance exercises the actual launcher, parser,
+serializer and output writer together.
+
 ## Progress
 
 - `stage1/scripts/ash1` and `stage1/src/cli.ash` (`resolve_argv`) already
   support arbitrary multi-argument forwarding (`ASH1_ARGC` / `ASH1_ARG_1..N`,
   verified by `stage1/tests/lexer_smoke.ash`).
-- Remaining: `stage1/src/parse/`, `cli.ash`/`diff_json.ash`/`main.ash` `parse`
-  dispatch, pure parser tests, and full-corpus `ash-diff compare parse`
-  verification.
+- Implemented: error-bearing token-complete CST, pure recursive descent and
+  precedence parsing, structured recovery diagnostics, resource outcomes,
+  parse CLI flags, and chunked parse/tree JSON.
+- Added thirteen registered pure entries, including grammar, recovery, CLI and
+  independent review regressions. `stage1/scripts/test.py` checks their closed
+  Boolean results with strict fixture admission.
+- Retained and verified on `t3/implement-task-0098`, source commit
+  `0784fbb4cbd6acc5bab8c9e1eb2832a23ea12d4c`. All task criteria are complete.
+  Independent review found no substantive blocker in the final source inputs.
 
 ## Verification
 
@@ -86,12 +107,72 @@ All checks below must pass before marking `TASK-0098` completed:
 - `ash-diff compare lex --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1`
   continues to report `767/767` matched with `0` divergences (no regression).
 
+## Verification results
+
+The [frozen receipt](evidence/stage1-parser/verification.json) records commands,
+source/configuration hashes, toolchain identity, timings and logs. All nine
+required/supplementary checks passed with unchanged inputs. The retained source
+commit matches every recorded source hash.
+
+| Check | Result |
+| --- | --- |
+| Doctor | Stage-0 `0.1.2`, ready |
+| Strict check and standalone build | Passed |
+| Pure entries and explicit Boolean fixtures | 13/13 passed in each runner |
+| Ash indentation | No changes needed |
+| Parse comparison | 767/767 matched, zero divergences |
+| Parse/tree comparison | 767/767 matched, zero divergences |
+| Lexer regression comparison | 767/767 matched, zero divergences |
+| Targeted native cases | 42 comparisons across 33 distinct sources, all matched |
+
+The [native boundary receipt](evidence/stage1-parser/boundaries.json) retains
+exact source bytes and full-tree comparison outcomes for malformed syntax,
+quotation composition, long operator/application chains and deep generic types.
+The latter preserve Stage-0's existing resource behavior.
+
+Focused Rust validation for the oracle fix passed: three `ash-diff` unit tests,
+`cargo clippy --locked --bin ash-diff -- -D warnings`, and workspace Rust
+formatting. The [before-fix regression](evidence/stage1-parser/oracle-regression-before.log)
+and [passing tests](evidence/stage1-parser/oracle-tests.log) record the decoder
+repair; [installation](evidence/stage1-parser/stage0-install.log) refreshed the
+pinned release toolchain. This is focused Rust evidence, not a full Rust
+workspace gate.
+
+Independent review checked the producer/consumer boundaries, recovery facts,
+matcher nullability/FIRST/FOLLOW and cycle validation, separate work accounting,
+resource failure progress, pure-core admission and final source pins. Its
+confirmed findings have repairs and regression cases.
+
+Cleanup result: build outputs remain ignored in `stage1/build/`; compatible
+Cargo/verified-module caches remain available. Retained evidence contains current
+gate logs and reproducible boundary inputs. Next owner: the repository maintainer
+for any separately authorized integration.
+
 ## Discoveries
 
-None yet.
+- `ash test` treats any normal returned value as successful execution. The
+  supplementary fixture runner requires `true : Bool` from each registered test
+  and keeps each run within the fixture work limit.
+- Stage-0 `ash-diff compare parse --tree` rejected
+  `tests/fixtures/surface-macros/entry_unwrap_deep.ash` while decoding the valid
+  candidate JSON at Serde's default recursion limit. The decoded candidate tree
+  matched the oracle. The Stage-0 regression reproduces this failure; the repair
+  permits bounded deeper JSON decoding without changing Ash parsing.
+- Independent review added valid proposition `match`/`<=` cases and negative
+  cases for imports, declaration heads, newtypes, matcher captures, templates,
+  ordinary escapes and interface recovery. Parse diagnostics now retain expected
+  forms, found tokens, related spans and synchronization context internally.
+- Definition parsing validates capture categories and metanames, repetition
+  nullability and FIRST/FOLLOW ambiguity, and nested repetition generators.
+  These checks do not select imported matchers or execute transformers.
 
 ## Deviations
 
-None yet. If Stage-0's parser diverges from [Syntax](../../spec/syntax.md) on
+The required tree comparison needs the Stage-0 oracle reader bug fix described
+above. Per [AD-0023](../decisions/AD-0023-stage-0-baseline-and-cli-services.md),
+this increments the toolchain to `0.1.2` and refreshes the installed prefix.
+No language semantic change is included.
+
+If Stage-0's parser diverges from [Syntax](../../spec/syntax.md) on
 any corpus case, record the divergence and fix Stage-0 (`0.1.x`) instead of
 reproducing a non-spec quirk in Stage-1.

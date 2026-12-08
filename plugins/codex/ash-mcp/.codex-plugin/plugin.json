@@ -1,6 +1,6 @@
 {
   "name": "ash-mcp",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Author, test, and audit Ash programs and libraries using the revision-bound ash mcp compiler service.",
   "author": {
     "name": "ash-lang",

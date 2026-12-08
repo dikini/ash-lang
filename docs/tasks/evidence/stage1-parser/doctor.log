@@ -1,0 +1,16 @@
+ash 0.1.2 (668104110bae, release, x86_64-unknown-linux-gnu)
+binary: /home/dikini/.local/share/ash/stage0/bin/ash
+fingerprint: 375d53d680cd387bd7e828f2ad6afd1e6c220a6cb4e40d1af78a98d8d2383a08
+  [ok  ] path:ash         matches running binary (/home/dikini/.local/bin/ash)
+  [ok  ] ash-diff         ash-diff 0.1.2 (668104110bae, release) (/home/dikini/.local/share/ash/stage0/bin/ash-diff)
+  [ok  ] stdlib           installed toolchain @std root (/home/dikini/.local/share/ash/stage0/lib/ash/std)
+  [ok  ] rustc            rustc 1.97.1 (8bab26f4f 2026-07-14) (/home/dikini/.cargo/bin/rustc)
+  [ok  ] cargo            cargo 1.97.1 (c980f4866 2026-06-30) (/home/dikini/.cargo/bin/cargo)
+  [ok  ] clang-21         Ubuntu clang version 21.1.8 (6ubuntu1) (/usr/bin/clang-21)
+  [ok  ] opt-21           Ubuntu LLVM version 21.1.8 (/usr/bin/opt-21)
+  [ok  ] llvm-ar-21       Ubuntu LLVM version 21.1.8 (/usr/bin/llvm-ar-21)
+  [ok  ] llvm-nm-21       llvm-nm, compatible with GNU nm (/usr/bin/llvm-nm-21)
+  [ok  ] llvm-objcopy-21  llvm-objcopy, compatible with GNU objcopy (/usr/bin/llvm-objcopy-21)
+  [ok  ] readelf          GNU readelf (GNU Binutils for Ubuntu) 2.46 (/usr/bin/readelf)
+  [ok  ] ar               GNU ar (GNU Binutils for Ubuntu) 2.46 (/usr/bin/ar)
+status: ready

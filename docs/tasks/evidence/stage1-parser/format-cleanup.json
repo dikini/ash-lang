@@ -1,0 +1,7 @@
+{
+  "before_source_sha256": "ac3fc031e2a38e56a194473a0974116db23d0eb4c9481598c852e34ca424f012",
+  "after_source_sha256": "241204a1b5a18320958af1a8af5e0d7dffdca337a5ff5c370095c67f998ff9fe",
+  "token_kinds_and_payloads_equal": true,
+  "token_count": 1190,
+  "normalized_tokens_sha256": "0c81aeeebb1361e86cea7175303fe4fde34b248e5d04400836640a813a6f6675"
+}

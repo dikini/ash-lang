@@ -20,4 +20,16 @@ static = ["build/libstage1_posix.a"]
 [test]
 entries = [
     "tests/lexer_smoke.ash",
+    "tests/parser_cli.ash",
+    "tests/parser_declarations.ash",
+    "tests/parser_expressions.ash",
+    "tests/parser_recovery.ash",
+    "tests/parser_diagnostics.ash",
+    "tests/parser_syntax.ash",
+    "tests/parser_syntax_styles.ash",
+    "tests/parser_repetitions.ash",
+    "tests/parser_generators.ash",
+    "tests/parser_propositions.ash",
+    "tests/parser_invalid_declarations.ash",
+    "tests/parser_invalid_syntax.ash",
 ]

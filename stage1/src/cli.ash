@@ -3,6 +3,8 @@
 //! Operates over `@std.sys.{env,fs,io}` so the full CLI can be tested in memory
 //! with deterministic mock handlers as well as run against the POSIX adapter.
 
+import @builtin.bytes as B
+import @builtin.integer as I
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
 import @std.core.ord (Ordering, Lt, compare_int, sub_int)
@@ -17,11 +19,13 @@ import @std.sys.io (Io, impl IIo)
 import @std.text.format (int_to_string, parse_int)
 import @std.text.string (concat)
 import @stage1.lex.lexer (lex_bytes)
-import @stage1.diff_json (encode_lex_json_chunks)
+import @stage1.diff_json (encode_lex_json_chunks, encode_parse_json_chunks)
+import @stage1.parse.parser (parse)
 
 /// Parsed Stage-1 CLI command.
 pub type Command =
     CmdLex(String)
+    | CmdParse(String, Bool)
     | CmdUsage(String)
 
 read_forwarded_args : (Int, List<String>) -> List<String> ! {Env}
@@ -72,7 +76,10 @@ parse_subcommand args = match args {
             Cons(path, Nil) => CmdLex(path)
             _ => CmdUsage("usage: ash1 lex <file>\n")
         }
-        false => CmdUsage("ash1: unsupported subcommand (currently supported: lex)\n")
+        false => match S.equal((sub, "parse")) {
+            true => parse_parse_args(rest)
+            false => CmdUsage("ash1: unsupported subcommand (supported: lex, parse)\n")
+        }
     }
 }
 
@@ -103,3 +110,32 @@ write_stderr_message msg = {
 /// Runs the pure `lex` stage on raw source bytes and returns chunked `ash-diff` JSON bytes.
 pub lex_to_json_chunks : Bytes -> List<Bytes>
 lex_to_json_chunks raw = encode_lex_json_chunks(lex_bytes(raw))
+
+parse_parse_args : List<String> -> Command
+parse_parse_args args = match args {
+    Cons(path, Nil) => match S.equal((path, "--tree")) {
+        true => CmdUsage("usage: ash1 parse <file> [--tree]\n")
+        false => parse_path((path, false))
+    }
+    Cons(first, Cons(second, Nil)) => match S.equal((first, "--tree")) {
+        true => parse_path((second, true))
+        false => match S.equal((second, "--tree")) {
+            true => parse_path((first, true))
+            false => CmdUsage("usage: ash1 parse <file> [--tree]\n")
+        }
+    }
+    _ => CmdUsage("usage: ash1 parse <file> [--tree]\n")
+}
+
+/// Runs the pure parser and encodes its result with optional concrete syntax.
+pub parse_to_json_chunks : (Bytes, Bool) -> List<Bytes>
+parse_to_json_chunks (raw, tree) = encode_parse_json_chunks((parse(lex_bytes(raw)), tree))
+
+parse_path : (String, Bool) -> Command
+parse_path (path, tree) = match B.at((S.to_utf8(path), 0)) {
+    B.ByteAt(byte) => match I.equal((byte, 45)) {
+        true => CmdUsage("usage: ash1 parse <file> [--tree]\n")
+        false => CmdParse(path, tree)
+    }
+    _ => CmdUsage("usage: ash1 parse <file> [--tree]\n")
+}

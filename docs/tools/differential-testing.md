@@ -52,6 +52,10 @@ root as the current working directory and the following arguments:
 <candidate> [candidate-args...] <lex|parse|run> <file> [--root name=path]... [--tree]
 ```
 
+Candidate JSON permits up to 1,024 nested containers. This accommodates the
+object and array wrappers in concrete trees beyond Serde's default JSON depth
+limit while bounding the decoder stack. Delimiters inside strings do not count.
+
 The candidate writes one JSON object to `stdout` conforming to the stage schema
 below and exits `0`. Non-zero exit codes or malformed JSON are recorded as
 divergences.

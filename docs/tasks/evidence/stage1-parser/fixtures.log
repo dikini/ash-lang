@@ -1,0 +1,13 @@
+PASS tests/lexer_smoke.ash
+PASS tests/parser_cli.ash
+PASS tests/parser_declarations.ash
+PASS tests/parser_expressions.ash
+PASS tests/parser_recovery.ash
+PASS tests/parser_diagnostics.ash
+PASS tests/parser_syntax.ash
+PASS tests/parser_syntax_styles.ash
+PASS tests/parser_repetitions.ash
+PASS tests/parser_generators.ash
+PASS tests/parser_propositions.ash
+PASS tests/parser_invalid_declarations.ash
+PASS tests/parser_invalid_syntax.ash

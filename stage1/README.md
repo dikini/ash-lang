@@ -21,15 +21,20 @@ stage1/
 │   ├── cli.ash              # Pure effect-polymorphic CLI dispatcher (`@std.sys.{env,fs,io}`)
 │   ├── diff_json.ash        # `ash-diff` schema v1 JSON serializer
 │   ├── source.ash           # Shared `ByteSpan` type
-│   └── lex/
-│       ├── token.ash        # `Token`, `TokenKind`, `LexReason`, `LexDiagnostic`, `Lexed`
-│       └── lexer.ash        # Delimiter-aware lexer (`spec/lexical-structure.md`)
-├── tests/
-│   └── lexer_smoke.ash      # Pure in-memory unit/CLI smoke test (`ash test`)
+│   ├── lex/
+│   │   ├── token.ash        # Tokens, lexical diagnostics and `Lexed`
+│   │   └── lexer.ash        # Delimiter-aware lexer
+│   └── parse/
+│       ├── cst.ash          # Concrete nodes, events, recovery facts and `Parsed`
+│       ├── state.ash        # Pure cursor, bounded events and CST construction
+│       ├── parser.ash       # Recursive descent and Pratt precedence parsing
+│       ├── matcher.ash      # Restricted matcher FIRST/FOLLOW validation
+│       └── limits.ash       # Composed quotation depth validation
+├── tests/                  # Pure lexer, grammar, recovery and CLI entries
 └── build/                   # Ignored build outputs (`libstage1_posix.a`, `ash1`)
 ```
 
-Future pipeline directories (`src/parse/`, `src/resolve/`, `src/types/`,
+Future pipeline directories (`src/resolve/`, `src/types/`,
 `src/core/`, `src/eval/`, `src/emit/`) are added only when their corresponding
 milestone tasks begin.
 
@@ -51,7 +56,13 @@ Run pure in-memory Stage-1 tests (no native link required):
 
 ```bash
 ash test --manifest stage1/Ash.toml --deny-assumed
+python3 stage1/scripts/test.py
 ```
+
+The fixture runner also checks that every registered entry returns `true`;
+`ash test` alone checks successful execution. It resolves the installed toolchain
+and manifest roots and uses `tests/expected_true.json` under strict assumption
+admission.
 
 Build the standalone native Stage-1 binary (`stage1/build/ash1`):
 
@@ -73,10 +84,30 @@ ash-diff compare lex \
   --candidate stage1/scripts/ash1
 ```
 
+Parse a file, optionally retaining the concrete tree in the output:
+
+```bash
+stage1/scripts/ash1 parse tests/fixtures/machine-numerics/scalars.ash
+stage1/scripts/ash1 parse --tree tests/fixtures/machine-numerics/scalars.ash
+```
+
+Compare both parse output forms against Stage-0 on the full corpus:
+
+```bash
+ash-diff compare parse --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1
+ash-diff compare parse --tree --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1
+```
+
+Parsing preserves every lexer token, including end of input. Missing forms and
+errors remain in the concrete tree. `Parsed` retains lexical and structured
+parse diagnostics separately from implementation resource failures. Dependency
+loading, imported matcher selection, expansion and surface projection belong to
+later compiler stages.
+
 Check four-space Ash source indentation before committing:
 
 ```bash
-python3 tools/ash_indent.py --check stage1/src/*.ash stage1/src/lex/*.ash stage1/tests/*.ash
+python3 tools/ash_indent.py --check stage1/src/*.ash stage1/src/lex/*.ash stage1/src/parse/*.ash stage1/tests/*.ash
 ```
 
 ## Further reading
@@ -84,4 +115,6 @@ python3 tools/ash_indent.py --check stage1/src/*.ash stage1/src/lex/*.ash stage1
 - [Stage-1 workspace decision (AD-0024)](../docs/decisions/AD-0024-stage-1-workspace-layout-and-scaffolding.md)
 - [Stage-1 layout, scaffolding, and agent maintenance guide](../docs/project/stage-1-guide.md)
 - [Stage-0 vs Stage-1 differential testing](../docs/tools/differential-testing.md)
+- [Normative syntax](../spec/syntax.md)
+- [Parser architecture (AD-0005)](../docs/decisions/AD-0005-parser-architecture.md)
 - [Normative lexical structure](../spec/lexical-structure.md)

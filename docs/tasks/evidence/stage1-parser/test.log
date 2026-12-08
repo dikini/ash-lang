@@ -1,0 +1,14 @@
+PASS stage1/tests/lexer_smoke.ash
+PASS stage1/tests/parser_cli.ash
+PASS stage1/tests/parser_declarations.ash
+PASS stage1/tests/parser_expressions.ash
+PASS stage1/tests/parser_recovery.ash
+PASS stage1/tests/parser_diagnostics.ash
+PASS stage1/tests/parser_syntax.ash
+PASS stage1/tests/parser_syntax_styles.ash
+PASS stage1/tests/parser_repetitions.ash
+PASS stage1/tests/parser_generators.ash
+PASS stage1/tests/parser_propositions.ash
+PASS stage1/tests/parser_invalid_declarations.ash
+PASS stage1/tests/parser_invalid_syntax.ash
+tests: 13 passed, 0 failed

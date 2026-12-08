@@ -1,0 +1,64 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.24
+   Compiling quote v1.0.47
+   Compiling syn v3.0.5
+   Compiling version_check v0.9.5
+   Compiling generic-array v0.14.7
+   Compiling displaydoc v0.2.7
+   Compiling typenum v1.20.1
+   Compiling tinystr v0.8.4
+   Compiling unic-langid-impl v0.9.6
+   Compiling autocfg v1.5.1
+   Compiling num-traits v0.2.19
+   Compiling unic-langid v0.9.6
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling thiserror v2.0.20
+   Compiling serde_core v1.0.229
+   Compiling digest v0.10.7
+   Compiling thiserror-impl v2.0.20
+   Compiling memchr v2.8.3
+   Compiling cpufeatures v0.2.17
+   Compiling rustc-hash v2.1.3
+   Compiling cfg-if v1.0.5
+   Compiling zmij v1.0.23
+   Compiling sha2 v0.10.9
+   Compiling type-map v0.5.1
+   Compiling serde v1.0.229
+   Compiling serde_json v1.0.151
+   Compiling libc v0.2.191
+   Compiling num-integer v0.1.47
+   Compiling fluent-syntax v0.12.0
+   Compiling intl-memoizer v0.5.3
+   Compiling ash v0.1.1 (/home/dikini/.t3/worktrees/ash-lang/t3-65063777-427755d388d30c30)
+   Compiling intl_pluralrules v7.0.2
+   Compiling fluent-langneg v0.13.1
+   Compiling serde_derive v1.0.229
+   Compiling itoa v1.0.18
+   Compiling smallvec v1.16.0
+   Compiling self_cell v1.3.0
+   Compiling fluent-bundle v0.16.0
+   Compiling num-bigint v0.5.1
+   Compiling triomphe v0.1.17
+   Compiling unicode-width v0.2.2
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 38s
+     Running unittests src/bin/ash-diff.rs (target/debug/deps/ash_diff-0422a756fe665bd5)
+
+running 1 test
+test tests::candidate_json_accepts_the_deep_unwrap_corpus_tree ... FAILED
+
+failures:
+
+---- tests::candidate_json_accepts_the_deep_unwrap_corpus_tree stdout ----
+
+thread 'tests::candidate_json_accepts_the_deep_unwrap_corpus_tree' (3456467) panicked at src/bin/ash-diff.rs:985:49:
+candidate tree should decode: "recursion limit exceeded at line 1 column 3099"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::candidate_json_accepts_the_deep_unwrap_corpus_tree
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `--bin ash-diff`

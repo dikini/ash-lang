@@ -6,7 +6,8 @@ import @builtin.string as S
 import @std.bytes.builder as BB
 import @std.core.option (Option, None, Some)
 import @std.core.ord (Ordering, Lt, compare_int, sub_int)
-import @std.data.list (List, Nil, Cons, reverse)
+import @std.data.list (List, Nil, Cons, reverse, length, append)
+import @stage1.parse.cst as C
 import @std.text.format (int_to_bytes, bool_to_string)
 import @stage1.source (ByteSpan)
 import @stage1.lex.token (
@@ -175,4 +176,119 @@ encode_lex_json_chunks (Lexed(tokens, diags)) = {
     let c4 = push_diags_chunks((c3, diags, true))
     let c5 = Cons(S.to_utf8("]}\n"), c4)
     reverse(c5)
+}
+
+// Parse serialization retains small chunks even for deeply nested concrete trees.
+parse_diag_chunks : (List<Bytes>, List<C.ParseDiagnostic>, Bool) -> List<Bytes>
+parse_diag_chunks (chunks, diags, first) = match diags {
+    Nil => chunks
+    Cons(C.ParseDiagnostic(reason, span, _, _, _, _), rest) => {
+        let ByteSpan(start, end) = span
+        let bb = match first {
+            true => BB.empty(())
+            false => push_str((BB.empty(()), ","))
+        }
+        let bb = push_json_string((push_str((bb, "{\"reason\":")), reason))
+        let bb = push_int((push_str((bb, ",\"start\":")), start))
+        let bb = push_int((push_str((bb, ",\"end\":")), end))
+        parse_diag_chunks((Cons(BB.to_bytes(push_str((bb, "}"))), chunks), rest, false))
+    }
+}
+node_count : (List<C.ConcreteElement>, Int) -> Int
+node_count (pending, count) = match pending {
+    Nil => count
+    Cons(element, rest) => match element {
+        C.Node(C.ConcreteNode(_, children)) => node_count((append((children, rest)), I.add((count, 1))))
+        _ => node_count((rest, count))
+    }
+}
+resource_json : C.ResourceFailure -> String
+resource_json failure = match failure {
+    C.StructuralDepth(_) => "StructuralDepth { limit: 128 }"
+    C.SyntaxWork(_) => "SyntaxWork { limit: 1500000 }"
+}
+root_header : (BB.BytesBuilder, Option<C.ConcreteNode>) -> BB.BytesBuilder
+root_header (bb, root) = match root {
+    None => push_str((bb, "null,\"node_count\":0"))
+    Some(C.ConcreteNode(kind, children)) => {
+        let bb = push_json_string((bb, C.node_kind_name(kind)))
+        push_int((push_str((bb, ",\"node_count\":")), node_count((children, 1))))
+    }
+}
+
+/// Encodes parse output through per-element chunks, including optional tree traversal.
+pub encode_parse_json_chunks : (C.Parsed, Bool) -> List<Bytes>
+encode_parse_json_chunks (C.Parsed(tokens, lex_diags, parse_diags, failure, root), tree) = {
+    let ok = match (lex_diags, parse_diags, failure, root) {
+        (Nil, Nil, None, Some(_)) => true
+        _ => false
+    }
+    let bb = push_str((BB.empty(()), "{\"schema_version\":1,\"stage\":\"parse\",\"ok\":"))
+    let bb = push_str((bb, bool_to_string(ok)))
+    let bb = root_header((push_str((bb, ",\"root_kind\":")), root))
+    let bb = push_int((push_str((bb, ",\"token_count\":")), length(tokens)))
+    let chunks = Cons(BB.to_bytes(push_str((bb, ",\"lexical_diagnostics\":["))), Nil)
+    let chunks = push_diags_chunks((chunks, lex_diags, true))
+    let chunks = Cons(S.to_utf8("],\"parse_diagnostics\":["), chunks)
+    let chunks = parse_diag_chunks((chunks, parse_diags, true))
+    let chunks = Cons(S.to_utf8("]"), chunks)
+    let chunks = match failure {
+        None => chunks
+        Some(f) => Cons(BB.to_bytes(push_json_string((push_str((BB.empty(()), ",\"resource_failure\":")), resource_json(f)))), chunks)
+    }
+    let chunks = match tree {
+        true => tree_root_chunks((chunks, root))
+        false => chunks
+    }
+    reverse(Cons(S.to_utf8("}\n"), chunks))
+}
+
+tree_root_chunks : (List<Bytes>, Option<C.ConcreteNode>) -> List<Bytes>
+tree_root_chunks (chunks, root) = match root {
+    None => chunks
+    Some(C.ConcreteNode(kind, children)) => {
+        let bb = push_json_string((push_str((BB.empty(()), ",\"tree\":{\"kind\":")), C.node_kind_name(kind)))
+        let chunk = BB.to_bytes(push_str((bb, ",\"children\":[")))
+        tree_children((Cons(chunk, chunks), children, Nil, true))
+    }
+}
+pub type TreeFrame = TreeFrame(List<C.ConcreteElement>)
+tree_children : (List<Bytes>, List<C.ConcreteElement>, List<TreeFrame>, Bool) -> List<Bytes>
+tree_children (chunks, children, frames, first) = match children {
+    Nil => {
+        let chunks = Cons(S.to_utf8("]}"), chunks)
+        match frames {
+            Nil => chunks
+            Cons(TreeFrame(rest), stack) => tree_children((chunks, rest, stack, false))
+        }
+    }
+    Cons(child, rest) => {
+        let bb = match first {
+            true => BB.empty(())
+            false => push_str((BB.empty(()), ","))
+        }
+        tree_child((chunks, child, rest, frames, bb))
+    }
+}
+tree_child : (List<Bytes>, C.ConcreteElement, List<C.ConcreteElement>, List<TreeFrame>, BB.BytesBuilder) -> List<Bytes>
+tree_child (chunks, child, rest, frames, bb) = match child {
+    C.Node(C.ConcreteNode(kind, children)) => {
+        let bb = push_json_string((push_str((bb, "{\"element\":\"node\",\"kind\":")), C.node_kind_name(kind)))
+        let chunk = BB.to_bytes(push_str((bb, ",\"children\":[")))
+        tree_children((Cons(chunk, chunks), children, Cons(TreeFrame(rest), frames), true))
+    }
+    _ => tree_children((Cons(leaf_chunk((bb, child)), chunks), rest, frames, false))
+}
+leaf_chunk : (BB.BytesBuilder, C.ConcreteElement) -> Bytes
+leaf_chunk (bb, child) = match child {
+    C.TokenIndex(n) => BB.to_bytes(push_str((push_int((push_str((bb, "{\"element\":\"token\",\"index\":")), n)), "}")))
+    C.ErrorElement(reason) => BB.to_bytes(push_str((push_json_string((push_str((bb, "{\"element\":\"error\",\"reason\":")), reason)), "}")))
+    C.Missing(expected, sp) => {
+        let ByteSpan(start, end) = sp
+        let bb = push_json_string((push_str((bb, "{\"element\":\"missing\",\"expected\":")), C.expected_name(expected)))
+        let bb = push_int((push_str((bb, ",\"start\":")), start))
+        let bb = push_int((push_str((bb, ",\"end\":")), end))
+        BB.to_bytes(push_str((bb, "}")))
+    }
+    C.Node(_) => BB.to_bytes(bb)
 }

@@ -1,0 +1,85 @@
+   Compiling version_check v0.9.5
+   Compiling generic-array v0.14.7
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.24
+   Compiling quote v1.0.47
+   Compiling typenum v1.20.1
+   Compiling serde_core v1.0.229
+   Compiling zmij v1.0.23
+   Compiling syn v3.0.5
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling serde_json v1.0.151
+   Compiling serde v1.0.229
+   Compiling digest v0.10.7
+   Compiling serde_derive v1.0.229
+   Compiling itoa v1.0.18
+   Compiling memchr v2.8.3
+   Compiling cpufeatures v0.2.17
+   Compiling cfg-if v1.0.5
+   Compiling sha2 v0.10.9
+   Compiling xtask v0.1.2 (/home/dikini/.t3/worktrees/ash-lang/t3-65063777-427755d388d30c30/xtask)
+    Finished `verification` profile [optimized + debuginfo] target(s) in 13.06s
+     Running `target/verification/xtask install-stage0`
+building release Stage-0 binaries (`ash`, `ash-diff`)...
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.24
+   Compiling quote v1.0.47
+   Compiling version_check v0.9.5
+   Compiling generic-array v0.14.7
+   Compiling syn v3.0.5
+   Compiling displaydoc v0.2.7
+   Compiling typenum v1.20.1
+   Compiling tinystr v0.8.4
+   Compiling unic-langid-impl v0.9.6
+   Compiling autocfg v1.5.1
+   Compiling num-traits v0.2.19
+   Compiling unic-langid v0.9.6
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling serde_core v1.0.229
+   Compiling thiserror v2.0.20
+   Compiling digest v0.10.7
+   Compiling thiserror-impl v2.0.20
+   Compiling zmij v1.0.23
+   Compiling memchr v2.8.3
+   Compiling rustc-hash v2.1.3
+   Compiling cfg-if v1.0.5
+   Compiling cpufeatures v0.2.17
+   Compiling sha2 v0.10.9
+   Compiling type-map v0.5.1
+   Compiling serde_json v1.0.151
+   Compiling libc v0.2.191
+   Compiling serde v1.0.229
+   Compiling num-integer v0.1.47
+   Compiling fluent-syntax v0.12.0
+   Compiling intl-memoizer v0.5.3
+   Compiling ash v0.1.2 (/home/dikini/.t3/worktrees/ash-lang/t3-65063777-427755d388d30c30)
+   Compiling intl_pluralrules v7.0.2
+   Compiling fluent-langneg v0.13.1
+   Compiling serde_derive v1.0.229
+   Compiling self_cell v1.3.0
+   Compiling itoa v1.0.18
+   Compiling smallvec v1.16.0
+   Compiling fluent-bundle v0.16.0
+   Compiling num-bigint v0.5.1
+   Compiling triomphe v0.1.17
+   Compiling unicode-width v0.2.2
+    Finished `release` profile [optimized] target(s) in 4m 04s
+installed Stage-0 0.1.2 (668104110bae, 375d53d680cd387b) to /home/dikini/.local/share/ash/stage0
+ash 0.1.2 (668104110bae, release, x86_64-unknown-linux-gnu)
+binary: /home/dikini/.local/share/ash/stage0/bin/ash
+fingerprint: 375d53d680cd387bd7e828f2ad6afd1e6c220a6cb4e40d1af78a98d8d2383a08
+  [ok  ] path:ash         matches running binary (/home/dikini/.local/bin/ash)
+  [ok  ] ash-diff         ash-diff 0.1.2 (668104110bae, release) (/home/dikini/.local/share/ash/stage0/bin/ash-diff)
+  [ok  ] stdlib           installed toolchain @std root (/home/dikini/.local/share/ash/stage0/lib/ash/std)
+  [ok  ] rustc            rustc 1.97.1 (8bab26f4f 2026-07-14) (/home/dikini/.cargo/bin/rustc)
+  [ok  ] cargo            cargo 1.97.1 (c980f4866 2026-06-30) (/home/dikini/.cargo/bin/cargo)
+  [ok  ] clang-21         Ubuntu clang version 21.1.8 (6ubuntu1) (/usr/bin/clang-21)
+  [ok  ] opt-21           Ubuntu LLVM version 21.1.8 (/usr/bin/opt-21)
+  [ok  ] llvm-ar-21       Ubuntu LLVM version 21.1.8 (/usr/bin/llvm-ar-21)
+  [ok  ] llvm-nm-21       llvm-nm, compatible with GNU nm (/usr/bin/llvm-nm-21)
+  [ok  ] llvm-objcopy-21  llvm-objcopy, compatible with GNU objcopy (/usr/bin/llvm-objcopy-21)
+  [ok  ] readelf          GNU readelf (GNU Binutils for Ubuntu) 2.46 (/usr/bin/readelf)
+  [ok  ] ar               GNU ar (GNU Binutils for Ubuntu) 2.46 (/usr/bin/ar)
+status: ready

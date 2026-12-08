@@ -10,13 +10,15 @@ import @cabi.posix_sys as Posix
 import @stage1.cli (
     Command,
     CmdLex,
+    CmdParse,
     CmdUsage,
     resolve_argv,
     parse_argv,
     read_source_file,
     write_stdout_chunks,
     write_stderr_message,
-    lex_to_json_chunks
+    lex_to_json_chunks,
+    parse_to_json_chunks
 )
 
 foreign library Stage1Host {
@@ -49,6 +51,22 @@ main () = {
             match loaded {
                 Ok(raw) => {
                     let json_chunks = lex_to_json_chunks(raw)
+                    handle (Io) using (Posix.run_io) {
+                        write_stdout_chunks(json_chunks)
+                    }
+                }
+                Err(_) => handle (Io) using (Posix.run_io) {
+                    write_stderr_message("ash1: failed to read input file\n")
+                }
+            }
+        }
+        CmdParse(path, tree) => {
+            let loaded = handle (Fs) using (Posix.run_fs) {
+                read_source_file(path)
+            }
+            match loaded {
+                Ok(raw) => {
+                    let json_chunks = parse_to_json_chunks((raw, tree))
                     handle (Io) using (Posix.run_io) {
                         write_stdout_chunks(json_chunks)
                     }

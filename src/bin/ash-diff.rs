@@ -21,6 +21,8 @@ use serde_json::Value;
 
 const SCHEMA_VERSION: u8 = 1;
 const MAX_REPORTED_MISMATCHES: usize = 10;
+// Concrete nodes add JSON object/array wrappers beyond source structural depth.
+const CANDIDATE_JSON_DEPTH_LIMIT: usize = 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Stage {
@@ -800,7 +802,7 @@ fn run_candidate(args: &CompareArgs, file: &Path, roots: &[RootBinding]) -> Resu
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    match serde_json::from_str::<Value>(stdout.trim()) {
+    match decode_candidate_json(stdout.trim()) {
         Ok(value) => Ok(value),
         Err(error) => Ok(serde_json::json!({
             "candidate_error": format!("invalid candidate JSON: {error}"),
@@ -964,5 +966,83 @@ fn token_kind_tag_and_value(kind: &TokenKind) -> (&'static str, Option<String>) 
         TokenKind::Question => ("Question", None),
         TokenKind::LineEnd => ("LineEnd", None),
         TokenKind::EndOfFile => ("EndOfFile", None),
+    }
+}
+
+fn decode_candidate_json(text: &str) -> Result<Value, String> {
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for byte in text.bytes() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+        } else {
+            match byte {
+                b'"' => in_string = true,
+                b'{' | b'[' => {
+                    depth += 1;
+                    if depth > CANDIDATE_JSON_DEPTH_LIMIT {
+                        return Err(format!(
+                            "candidate JSON nesting exceeds {CANDIDATE_JSON_DEPTH_LIMIT} containers"
+                        ));
+                    }
+                }
+                b'}' | b']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    let mut decoder = serde_json::Deserializer::from_str(text);
+    decoder.disable_recursion_limit();
+    let value = Value::deserialize(&mut decoder).map_err(|error| error.to_string())?;
+    decoder.end().map_err(|error| error.to_string())?;
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidate_json_accepts_the_deep_unwrap_corpus_tree() {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let source = workspace.join("tests/fixtures/surface-macros/entry_unwrap_deep.ash");
+        let expected = oracle_parse(&source, workspace, true).expect("valid corpus tree");
+        let text = serde_json::to_string(&expected).expect("tree should serialize");
+        assert_eq!(
+            decode_candidate_json(&text).expect("candidate tree should decode"),
+            expected
+        );
+    }
+
+    #[test]
+    fn candidate_json_keeps_a_bounded_container_depth() {
+        let at_limit = format!(
+            "{}null{}",
+            "[".repeat(CANDIDATE_JSON_DEPTH_LIMIT),
+            "]".repeat(CANDIDATE_JSON_DEPTH_LIMIT)
+        );
+        assert!(decode_candidate_json(&at_limit).is_ok());
+        let too_deep = format!("[{at_limit}]");
+        assert!(
+            decode_candidate_json(&too_deep)
+                .unwrap_err()
+                .contains("nesting exceeds")
+        );
+    }
+
+    #[test]
+    fn candidate_json_checks_syntax_and_ignores_delimiters_in_strings() {
+        let quoted = serde_json::to_string(&"[\"\\{}]".repeat(CANDIDATE_JSON_DEPTH_LIMIT)).unwrap();
+        assert!(decode_candidate_json(&quoted).is_ok());
+        assert!(decode_candidate_json("{} {}").is_err());
+        assert!(decode_candidate_json("[}").is_err());
+        assert!(decode_candidate_json("\"unterminated").is_err());
     }
 }
