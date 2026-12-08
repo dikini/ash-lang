@@ -216,15 +216,30 @@ builtin_foreign_summary () = {
     ModuleSummary(mid, BuiltinModule(Cons("foreign", Nil)), noms, Nil, Nil, Nil, Nil, globs, Nil, Nil)
 }
 
-/// Compiler-owned `@builtin.machine` summary (opaque machine scalar types).
+/// Compiler-owned `@builtin.machine` summary (opaque machine scalar types, `I32Failure`, and I32 operations).
 pub builtin_machine_summary : Unit -> ModuleSummary
 builtin_machine_summary () = {
     let mid = ModuleId(104)
+    let conv_id = NominalId(mid, 16, false)
+    let arith_id = NominalId(mid, 17, false)
+    let fail_eid = EffectId(mid, 1)
+    let c1 = ConstructorExport("I32Converted", ConstructorId(conv_id, 0), conv_id, true, z ())
+    let c2 = ConstructorExport("I32OutOfRange", ConstructorId(conv_id, 1), conv_id, true, z ())
+    let c3 = ConstructorExport("I32Value", ConstructorId(arith_id, 0), arith_id, true, z ())
+    let c4 = ConstructorExport("I32ZeroDivisor", ConstructorId(arith_id, 1), arith_id, true, z ())
+    let c5 = ConstructorExport("I32Unrepresentable", ConstructorId(arith_id, 2), arith_id, true, z ())
+    let conv_ctors = Cons(c1, Cons(c2, Nil))
+    let arith_ctors = Cons(c3, Cons(c4, Cons(c5, Nil)))
+    let all_ctors = Cons(c1, Cons(c2, Cons(c3, Cons(c4, Cons(c5, Nil)))))
     let n1 = Cons(mk_opaque_nom((mid, 1, "I8")), Cons(mk_opaque_nom((mid, 2, "U8")), Cons(mk_opaque_nom((mid, 3, "I16")), Cons(mk_opaque_nom((mid, 4, "U16")), Nil))))
     let n2 = Cons(mk_opaque_nom((mid, 5, "I32")), Cons(mk_opaque_nom((mid, 6, "U32")), Cons(mk_opaque_nom((mid, 7, "I64")), Cons(mk_opaque_nom((mid, 8, "U64")), n1))))
     let n3 = Cons(mk_opaque_nom((mid, 9, "ISize")), Cons(mk_opaque_nom((mid, 10, "USize")), Cons(mk_opaque_nom((mid, 11, "F32")), Cons(mk_opaque_nom((mid, 12, "F64")), n2))))
-    let noms = Cons(mk_opaque_nom((mid, 13, "CChar")), Cons(mk_opaque_nom((mid, 14, "CLongLong")), Cons(mk_opaque_nom((mid, 15, "CULongLong")), n3)))
-    ModuleSummary(mid, BuiltinModule(Cons("machine", Nil)), noms, Nil, Nil, Nil, Nil, Nil, Nil, Nil)
+    let n4 = Cons(mk_opaque_nom((mid, 13, "CChar")), Cons(mk_opaque_nom((mid, 14, "CLongLong")), Cons(mk_opaque_nom((mid, 15, "CULongLong")), n3)))
+    let noms = Cons(NominalExport("I32Conversion", conv_id, false, Nil, conv_ctors, z ()), Cons(NominalExport("I32Arithmetic", arith_id, false, Nil, arith_ctors, z ()), n4))
+    let effs = Cons(EffectExport("I32Failure", fail_eid, Nil, Nil, z ()), Nil)
+    let g1 = Cons(mk_global((mid, 6, "i32_eq")), Cons(mk_global((mid, 7, "i32_checked_add")), Cons(mk_global((mid, 8, "i32_checked_sub")), Cons(mk_global((mid, 9, "i32_checked_mul")), Cons(mk_global((mid, 10, "i32_handle")), Nil)))))
+    let globs = Cons(mk_global((mid, 1, "i32_from_int")), Cons(mk_global((mid, 2, "i32_to_int")), Cons(mk_global((mid, 3, "i32_add")), Cons(mk_global((mid, 4, "i32_sub")), Cons(mk_global((mid, 5, "i32_mul")), g1)))))
+    ModuleSummary(mid, BuiltinModule(Cons("machine", Nil)), noms, all_ctors, Nil, Nil, effs, globs, Nil, Nil)
 }
 
 /// Compiler-owned `@builtin.compiler.syntax` summary (opaque handles and structural types).

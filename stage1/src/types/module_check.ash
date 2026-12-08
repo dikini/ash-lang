@@ -1,4 +1,5 @@
 //! Dependency-ordered module checking, Core zonking, and live ModuleSummary publication (AD-0006, AD-0007).
+import @builtin.integer as I
 import @std.core.option (Option, None, Some)
 import @std.data.list (List, Nil, Cons, append, reverse)
 import @stage1.source (ByteSpan)
@@ -36,8 +37,60 @@ zonk_pat_list (sub, ps) = match ps {
     Cons(p, rest) => Cons(zonk_pat((sub, p)), zonk_pat_list((sub, rest)))
 }
 
-zonk_val : (U.Subst, C.CoreValue) -> C.CoreValue
-zonk_val (sub, v) = match v {
+span_equal : (ByteSpan, ByteSpan) -> Bool
+span_equal (ByteSpan(s1, e1), ByteSpan(s2, e2)) = match I.equal((s1, s2)) {
+    true => I.equal((e1, e2))
+    false => false
+}
+
+lookup_evidence : (ByteSpan, ID.InterfaceId, List<SV.EvidenceEntry>) -> Option<ID.ImplId>
+lookup_evidence (sp, iid, evs) = match evs {
+    Nil => None
+    Cons(ev, rest) => {
+        let SV.EvidenceEntry(esp, eiid, imp_id) = ev
+        match ID.interface_id_equal((iid, eiid)) {
+            true => match span_equal((sp, esp)) {
+                true => Some(imp_id)
+                false => lookup_evidence((sp, iid, rest))
+            }
+            false => lookup_evidence((sp, iid, rest))
+        }
+    }
+}
+
+wrap_arg_tys : (List<C.CoreExpr>, T.Ty) -> T.Ty
+wrap_arg_tys (args, res_ty) = match args {
+    Nil => res_ty
+    Cons(a, rest) => T.ty_fun_pure((C.core_expr_ty(a), wrap_arg_tys((rest, res_ty))))
+}
+
+apply_args_typed : (C.CoreExpr, List<C.CoreExpr>, T.Ty, C.CoreProvenance) -> C.CoreExpr
+apply_args_typed (callee, args, res_ty, prov) = match args {
+    Nil => callee
+    Cons(a, rest) => {
+        let step_ty = wrap_arg_tys((rest, res_ty))
+        apply_args_typed((C.CExprApp(callee, a, step_ty, prov), rest, res_ty, prov))
+    }
+}
+
+lower_method_call : (E.TypeEnv, List<SV.EvidenceEntry>, ID.MethodId, ID.ImplId, List<C.CoreExpr>, T.Ty, C.CoreProvenance) -> C.CoreExpr
+lower_method_call (env, evs, mid, fallback_imp, zargs, zty, prov) = {
+    let ID.MethodId(iid, _) = mid
+    let sp = C.prov_span(prov)
+    match lookup_evidence((sp, iid, evs)) {
+        None => C.CExprMethodCall(mid, fallback_imp, zargs, zty, prov)
+        Some(sel_imp) => match E.lookup_impl_method((env, sel_imp, mid)) {
+            None => C.CExprMethodCall(mid, sel_imp, zargs, zty, prov)
+            Some(hidden_bid) => {
+                let fn_ty = wrap_arg_tys((zargs, zty))
+                apply_args_typed((C.CExprVal(C.CValVar(hidden_bid, fn_ty, prov)), zargs, zty, prov))
+            }
+        }
+    }
+}
+
+zonk_val : (E.TypeEnv, List<SV.EvidenceEntry>, U.Subst, C.CoreValue) -> C.CoreValue
+zonk_val (env, evs, sub, v) = match v {
     C.CValInt(s, ty, p) => C.CValInt(s, U.apply_subst_ty((sub, ty)), p)
     C.CValFloat(s, ty, p) => C.CValFloat(s, U.apply_subst_ty((sub, ty)), p)
     C.CValString(s, ty, p) => C.CValString(s, U.apply_subst_ty((sub, ty)), p)
@@ -45,57 +98,57 @@ zonk_val (sub, v) = match v {
     C.CValUnit(ty, p) => C.CValUnit(U.apply_subst_ty((sub, ty)), p)
     C.CValVar(bid, ty, p) => C.CValVar(bid, U.apply_subst_ty((sub, ty)), p)
     C.CValConstructor(cid, ty, p) => C.CValConstructor(cid, U.apply_subst_ty((sub, ty)), p)
-    C.CValLambda(bid, name, pty, body, lty, p) => C.CValLambda(bid, name, U.apply_subst_ty((sub, pty)), zonk_expr((sub, body)), U.apply_subst_ty((sub, lty)), p)
+    C.CValLambda(bid, name, pty, body, lty, p) => C.CValLambda(bid, name, U.apply_subst_ty((sub, pty)), zonk_expr((env, evs, sub, body)), U.apply_subst_ty((sub, lty)), p)
 }
 
-zonk_expr_list : (U.Subst, List<C.CoreExpr>) -> List<C.CoreExpr>
-zonk_expr_list (sub, xs) = match xs {
+zonk_expr_list : (E.TypeEnv, List<SV.EvidenceEntry>, U.Subst, List<C.CoreExpr>) -> List<C.CoreExpr>
+zonk_expr_list (env, evs, sub, xs) = match xs {
     Nil => Nil
-    Cons(x, rest) => Cons(zonk_expr((sub, x)), zonk_expr_list((sub, rest)))
+    Cons(x, rest) => Cons(zonk_expr((env, evs, sub, x)), zonk_expr_list((env, evs, sub, rest)))
 }
 
-zonk_arms : (U.Subst, List<C.CoreMatchArm>) -> List<C.CoreMatchArm>
-zonk_arms (sub, xs) = match xs {
+zonk_arms : (E.TypeEnv, List<SV.EvidenceEntry>, U.Subst, List<C.CoreMatchArm>) -> List<C.CoreMatchArm>
+zonk_arms (env, evs, sub, xs) = match xs {
     Nil => Nil
     Cons(arm, rest) => {
         let C.CoreMatchArm(pat, body, p) = arm
-        Cons(C.CoreMatchArm(zonk_pat((sub, pat)), zonk_expr((sub, body)), p), zonk_arms((sub, rest)))
+        Cons(C.CoreMatchArm(zonk_pat((sub, pat)), zonk_expr((env, evs, sub, body)), p), zonk_arms((env, evs, sub, rest)))
     }
 }
 
-zonk_recs : (U.Subst, List<C.CoreRecDef>) -> List<C.CoreRecDef>
-zonk_recs (sub, xs) = match xs {
+zonk_recs : (E.TypeEnv, List<SV.EvidenceEntry>, U.Subst, List<C.CoreRecDef>) -> List<C.CoreRecDef>
+zonk_recs (env, evs, sub, xs) = match xs {
     Nil => Nil
     Cons(def, rest) => {
         let C.CoreRecDef(bid, name, ty, rhs, p) = def
-        Cons(C.CoreRecDef(bid, name, U.apply_subst_ty((sub, ty)), zonk_expr((sub, rhs)), p), zonk_recs((sub, rest)))
+        Cons(C.CoreRecDef(bid, name, U.apply_subst_ty((sub, ty)), zonk_expr((env, evs, sub, rhs)), p), zonk_recs((env, evs, sub, rest)))
     }
 }
 
-zonk_op : (U.Subst, C.CoreOpFamily) -> C.CoreOpFamily
-zonk_op (sub, op) = {
+zonk_op : (E.TypeEnv, List<SV.EvidenceEntry>, U.Subst, C.CoreOpFamily) -> C.CoreOpFamily
+zonk_op (env, evs, sub, op) = {
     let C.OpEffectRequest(eid, args, oid, arg_opt) = op
     let args2 = U.apply_subst_ty_list((sub, args))
     match arg_opt {
         None => C.OpEffectRequest(eid, args2, oid, None)
-        Some(a) => C.OpEffectRequest(eid, args2, oid, Some(zonk_expr((sub, a))))
+        Some(a) => C.OpEffectRequest(eid, args2, oid, Some(zonk_expr((env, evs, sub, a))))
     }
 }
 
-zonk_expr : (U.Subst, C.CoreExpr) -> C.CoreExpr
-zonk_expr (sub, e) = match e {
-    C.CExprVal(v) => C.CExprVal(zonk_val((sub, v)))
-    C.CExprTuple(xs, ty, p) => C.CExprTuple(zonk_expr_list((sub, xs)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprApp(a, b, ty, p) => C.CExprApp(zonk_expr((sub, a)), zonk_expr((sub, b)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprInfix(op, a, b, ty, p) => C.CExprInfix(op, zonk_expr((sub, a)), zonk_expr((sub, b)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprLet(pat, rhs, body, ty, p) => C.CExprLet(zonk_pat((sub, pat)), zonk_expr((sub, rhs)), zonk_expr((sub, body)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprLetRec(defs, body, ty, p) => C.CExprLetRec(zonk_recs((sub, defs)), zonk_expr((sub, body)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprMatch(s, arms, ty, p) => C.CExprMatch(zonk_expr((sub, s)), zonk_arms((sub, arms)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprScope(nid, body, ty, p) => C.CExprScope(nid, zonk_expr((sub, body)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprMethodCall(mid, iid, args, ty, p) => C.CExprMethodCall(mid, iid, zonk_expr_list((sub, args)), U.apply_subst_ty((sub, ty)), p)
+zonk_expr : (E.TypeEnv, List<SV.EvidenceEntry>, U.Subst, C.CoreExpr) -> C.CoreExpr
+zonk_expr (env, evs, sub, e) = match e {
+    C.CExprVal(v) => C.CExprVal(zonk_val((env, evs, sub, v)))
+    C.CExprTuple(xs, ty, p) => C.CExprTuple(zonk_expr_list((env, evs, sub, xs)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprApp(a, b, ty, p) => C.CExprApp(zonk_expr((env, evs, sub, a)), zonk_expr((env, evs, sub, b)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprInfix(op, a, b, ty, p) => C.CExprInfix(op, zonk_expr((env, evs, sub, a)), zonk_expr((env, evs, sub, b)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprLet(pat, rhs, body, ty, p) => C.CExprLet(zonk_pat((sub, pat)), zonk_expr((env, evs, sub, rhs)), zonk_expr((env, evs, sub, body)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprLetRec(defs, body, ty, p) => C.CExprLetRec(zonk_recs((env, evs, sub, defs)), zonk_expr((env, evs, sub, body)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprMatch(s, arms, ty, p) => C.CExprMatch(zonk_expr((env, evs, sub, s)), zonk_arms((env, evs, sub, arms)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprScope(nid, body, ty, p) => C.CExprScope(nid, zonk_expr((env, evs, sub, body)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprMethodCall(mid, iid, args, ty, p) => lower_method_call((env, evs, mid, iid, zonk_expr_list((env, evs, sub, args)), U.apply_subst_ty((sub, ty)), p))
     C.CExprHole(name, ty, p) => C.CExprHole(name, U.apply_subst_ty((sub, ty)), p)
     C.CExprAssume(ty, p) => C.CExprAssume(U.apply_subst_ty((sub, ty)), p)
-    C.CExprOp(op, ty, p) => C.CExprOp(zonk_op((sub, op)), U.apply_subst_ty((sub, ty)), p)
+    C.CExprOp(op, ty, p) => C.CExprOp(zonk_op((env, evs, sub, op)), U.apply_subst_ty((sub, ty)), p)
 }
 
 // --- Pass 1: Collect module declarations into TypeEnv & export builders ---
@@ -191,6 +244,15 @@ find_impl_rank (iid, facts) = match facts {
             true => (h, r, o)
             false => find_impl_rank((iid, rest))
         }
+    }
+}
+
+collect_impl_method_binds : List<R.ResolvedImplMethod> -> List<(ID.MethodId, ID.BinderId)>
+collect_impl_method_binds ms = match ms {
+    Nil => Nil
+    Cons(m, rest) => {
+        let R.ResolvedImplMethod(_, mid, hidden_bid, _, _) = m
+        Cons((mid, hidden_bid), collect_impl_method_binds(rest))
     }
 }
 
@@ -293,12 +355,13 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let acc2 = ExportAcc(ns, cs, ms, imps, bs, csigs, nexp, cexp, iexp, mexp, eexp2, gexp, lexp)
             (env, acc2)
         }
-        R.RDeclImpl(vis, imp_id, tvs, app, reqs, _, _) => {
+        R.RDeclImpl(vis, imp_id, tvs, app, reqs, methods, _) => {
             let R.ResolvedInterfaceApp(iid, arg_rtys, _) = app
             let args = U.resolved_list_to_ty(arg_rtys)
             let rcs = reqs_to_constraints(reqs)
             let (h, r, o) = find_impl_rank((imp_id, eff_impls))
-            let ii = E.ImplInfo(imp_id, iid, tvs, args, rcs, h, r, o)
+            let mbinds = collect_impl_method_binds(methods)
+            let ii = E.ImplInfo(imp_id, iid, tvs, args, rcs, h, r, o, mbinds)
             let env1 = E.env_add_impl((env, ii))
             let imps2 = match is_public(vis) {
                 true => Cons(ii, imps)
@@ -380,8 +443,8 @@ elaborate_decls (env, st, decls, acc_g) = match decls {
             let sch = T.Scheme(tvs, givens, body_ty)
             let st0 = clear_wanted(st)
             let (raw_body, st1) = EL.elaborate_equations((env, st0, pres, eqs, body_ty, sp))
-            let st2 = SV.solve_constraints((env, st1, givens, E.state_wanted(st1)))
-            let z_body = zonk_expr((E.state_subst(st2), raw_body))
+            let (st2, evs) = SV.solve_constraints_with_evidence((env, st1, givens, E.state_wanted(st1)))
+            let z_body = zonk_expr((env, evs, E.state_subst(st2), raw_body))
             let origin = match pres {
                 A.EquationalPresentation => C.OriginEquationalClause
                 A.InlineOperationalPresentation => C.OriginInlineOperational
@@ -389,11 +452,11 @@ elaborate_decls (env, st, decls, acc_g) = match decls {
             let cg = C.CoreGlobal(bid, name, sch, z_body, E.state_uses_assume(st2), C.CoreProvenance(sp, origin))
             elaborate_decls((env, st2, rest, Cons(cg, acc_g)))
         }
-        R.RDeclImpl(_, _, _, app, reqs, methods, _) => {
+        R.RDeclImpl(_, _, impl_tvs, app, reqs, methods, _) => {
             let R.ResolvedInterfaceApp(_, arg_rtys, _) = app
             let head_args = U.resolved_list_to_ty(arg_rtys)
             let givens = reqs_to_constraints(reqs)
-            let (acc_g2, st1) = elaborate_impl_methods((env, st, head_args, givens, methods, acc_g))
+            let (acc_g2, st1) = elaborate_impl_methods((env, st, impl_tvs, head_args, givens, methods, acc_g))
             elaborate_decls((env, st1, rest, acc_g2))
         }
         _ => elaborate_decls((env, st, rest, acc_g))
@@ -412,24 +475,25 @@ zip_tv_args (tvs, args) = match tvs {
     }
 }
 
-elaborate_impl_methods : (E.TypeEnv, E.CheckState, List<T.Ty>, List<T.ConstraintTy>, List<R.ResolvedImplMethod>, List<C.CoreGlobal>) -> (List<C.CoreGlobal>, E.CheckState)
-elaborate_impl_methods (env, st, head_args, givens, ms, acc_g) = match ms {
+elaborate_impl_methods : (E.TypeEnv, E.CheckState, List<ID.TypeVarRecord>, List<T.Ty>, List<T.ConstraintTy>, List<R.ResolvedImplMethod>, List<C.CoreGlobal>) -> (List<C.CoreGlobal>, E.CheckState)
+elaborate_impl_methods (env, st, impl_tvs, head_args, givens, ms, acc_g) = match ms {
     Nil => (acc_g, st)
     Cons(m, rest) => {
         let R.ResolvedImplMethod(_, mid, hidden_bid, eqs, sp) = m
-        let mty = match E.lookup_method((env, mid)) {
-            None => T.TyError
+        let (mty, meth_tvs) = match E.lookup_method((env, mid)) {
+            None => (T.TyError, Nil)
             Some(mi) => {
-                let E.MethodInfo(_, _, iface_tvs, _, ty) = mi
-                U.subst_tv_ty((zip_tv_args((iface_tvs, head_args)), Nil, ty))
+                let E.MethodInfo(_, _, iface_tvs, mtvs, ty) = mi
+                (U.subst_tv_ty((zip_tv_args((iface_tvs, head_args)), Nil, ty)), mtvs)
             }
         }
         let st0 = clear_wanted(st)
         let (raw_body, st1) = EL.elaborate_equations((env, st0, A.EquationalPresentation, eqs, mty, sp))
-        let st2 = SV.solve_constraints((env, st1, givens, E.state_wanted(st1)))
-        let z_body = zonk_expr((E.state_subst(st2), raw_body))
-        let cg = C.CoreGlobal(hidden_bid, "_impl_method", T.mono_scheme(mty), z_body, E.state_uses_assume(st2), C.CoreProvenance(sp, C.OriginEquationalClause))
-        elaborate_impl_methods((env, st2, head_args, givens, rest, Cons(cg, acc_g)))
+        let (st2, evs) = SV.solve_constraints_with_evidence((env, st1, givens, E.state_wanted(st1)))
+        let z_body = zonk_expr((env, evs, E.state_subst(st2), raw_body))
+        let all_tvs = append((impl_tvs, meth_tvs))
+        let cg = C.CoreGlobal(hidden_bid, "_impl_method", T.Scheme(all_tvs, givens, mty), z_body, E.state_uses_assume(st2), C.CoreProvenance(sp, C.OriginEquationalClause))
+        elaborate_impl_methods((env, st2, impl_tvs, head_args, givens, rest, Cons(cg, acc_g)))
     }
 }
 

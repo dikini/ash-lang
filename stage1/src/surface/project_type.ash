@@ -245,7 +245,10 @@ project_atomic_type (tokens, nodes, idxs, sp) = match U.find_child_kind((nodes, 
     Some(tt) => project_type((tokens, tt))
     None => match U.find_child_kind((nodes, "ParenthesizedType")) {
         Some(pt) => project_type((tokens, pt))
-        None => project_atomic_leaf((tokens, nodes, idxs, sp))
+        None => match U.find_child_kind((nodes, "TraceLiteral")) {
+            Some(tr) => project_type((tokens, tr))
+            None => project_atomic_leaf((tokens, nodes, idxs, sp))
+        }
     }
 }
 

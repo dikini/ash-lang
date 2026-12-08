@@ -386,7 +386,25 @@ builtin_name_table () = {
     let app_nid = ID.NominalId(ID.ModuleId(101), 1, false)
     let rd_nid = ID.NominalId(ID.ModuleId(101), 2, false)
     let dec_nid = ID.NominalId(ID.ModuleId(102), 1, false)
-    let noms = Cons((split_nid, "SplitResult", false), Cons((app_nid, "AppendResult", false), Cons((rd_nid, "ReadResult", false), Cons((dec_nid, "DecodeResult", false), Nil))))
+    let m_mid = ID.ModuleId(104)
+    let i32_nid = ID.NominalId(m_mid, 5, false)
+    let conv_nid = ID.NominalId(m_mid, 16, false)
+    let arith_nid = ID.NominalId(m_mid, 17, false)
+    let m_noms = Cons((i32_nid, "I32", false), Cons((conv_nid, "I32Conversion", false), Cons((arith_nid, "I32Arithmetic", false), Nil)))
+    let noms = Cons((split_nid, "SplitResult", false), Cons((app_nid, "AppendResult", false), Cons((rd_nid, "ReadResult", false), Cons((dec_nid, "DecodeResult", false), m_noms))))
+    let m_ctors = Cons(
+        (ID.ConstructorId(conv_nid, 0), "I32Converted", false),
+        Cons(
+        (ID.ConstructorId(conv_nid, 1), "I32OutOfRange", false),
+        Cons(
+        (ID.ConstructorId(arith_nid, 0), "I32Value", false),
+        Cons(
+        (ID.ConstructorId(arith_nid, 1), "I32ZeroDivisor", false),
+        Cons((ID.ConstructorId(arith_nid, 2), "I32Unrepresentable", false), Nil)
+        )
+        )
+        )
+    )
     let ctors = Cons(
         (ID.ConstructorId(split_nid, 0), "Parts", false),
         Cons(
@@ -401,7 +419,7 @@ builtin_name_table () = {
         (ID.ConstructorId(rd_nid, 1), "InvalidIndex", false),
         Cons(
         (ID.ConstructorId(dec_nid, 0), "Decoded", false),
-        Cons((ID.ConstructorId(dec_nid, 1), "InvalidUtf8", false), Nil)
+        Cons((ID.ConstructorId(dec_nid, 1), "InvalidUtf8", false), m_ctors)
         )
         )
         )

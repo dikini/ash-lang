@@ -9,6 +9,9 @@ import @stage1.types.ty as T
 import @stage1.types.unify as U
 import @stage1.types.env as E
 
+/// Resolved evidence entry mapping a call-site `(span, interface_id)` to the selected `ImplId`.
+pub type EvidenceEntry = EvidenceEntry(ByteSpan, ID.InterfaceId, ID.ImplId)
+
 type MatchCand = MatchCand(E.ImplInfo, U.Subst, List<T.ConstraintTy>, Int)
 
 pub compare_rank : (Int, Int, Int, Int, Int, Int) -> Ordering
@@ -43,7 +46,7 @@ matches_given (sub, wanted, givens) = match givens {
 try_match_impl : (U.Subst, Int, T.ConstraintTy, E.ImplInfo) -> Option<MatchCand>
 try_match_impl (sub, next_m, wanted, imp) = {
     let T.ConstraintTy(wi, wargs, _) = wanted
-    let E.ImplInfo(_, ii, tvs, iargs, reqs, _, _, _) = imp
+    let E.ImplInfo(_, ii, tvs, iargs, reqs, _, _, _, _) = imp
     match ID.interface_id_equal((wi, ii)) {
         false => None
         true => {
@@ -77,7 +80,7 @@ type BestResult =
 
 cand_rank : MatchCand -> (Int, Int, Int)
 cand_rank (MatchCand(imp, _, _, _)) = {
-    let E.ImplInfo(_, _, _, _, _, h, r, o) = imp
+    let E.ImplInfo(_, _, _, _, _, h, r, o, _) = imp
     (h, r, o)
 }
 
@@ -99,23 +102,25 @@ pick_best (cands, cur) = match cands {
     }
 }
 
-solve_one : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, T.ConstraintTy, Int) -> E.CheckState
-solve_one (env, st, givens, wanted, fuel) = {
-    let T.ConstraintTy(_, _, sp) = wanted
+solve_one : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, T.ConstraintTy, Int, List<EvidenceEntry>) -> (E.CheckState, List<EvidenceEntry>)
+solve_one (env, st, givens, wanted, fuel, evs) = {
+    let T.ConstraintTy(wi, _, sp) = wanted
     match I.equal((fuel, 0)) {
-        true => E.add_diag((st, T.diag_simple(("type.constraint-depth", sp, "Constraint resolution exceeded bounded recursion depth"))))
+        true => (E.add_diag((st, T.diag_simple(("type.constraint-depth", sp, "Constraint resolution exceeded bounded recursion depth")))), evs)
         false => {
             let sub = E.state_subst(st)
             match matches_given((sub, wanted, givens)) {
-                true => st
+                true => (st, evs)
                 false => {
                     let cands = collect_matching_impls((sub, E.state_next_meta(st), wanted, E.env_impls(env), Nil))
                     match pick_best((cands, BestNone)) {
-                        BestNone => E.add_diag((st, T.diag_simple(("type.unsatisfied-constraint", sp, "No matching implementation or scoped evidence satisfies this constraint"))))
-                        BestAmbiguous => E.add_diag((st, T.diag_simple(("type.ambiguous-constraint", sp, "Multiple equally ranked implementations match this constraint"))))
-                        BestUnique(MatchCand(_, sub2, sub_reqs, nm2)) => {
+                        BestNone => (E.add_diag((st, T.diag_simple(("type.unsatisfied-constraint", sp, "No matching implementation or scoped evidence satisfies this constraint")))), evs)
+                        BestAmbiguous => (E.add_diag((st, T.diag_simple(("type.ambiguous-constraint", sp, "Multiple equally ranked implementations match this constraint")))), evs)
+                        BestUnique(MatchCand(imp, sub2, sub_reqs, nm2)) => {
+                            let E.ImplInfo(imp_id, _, _, _, _, _, _, _, _) = imp
                             let st1 = E.set_next_meta((E.set_subst((st, sub2)), nm2))
-                            solve_list((env, st1, givens, sub_reqs, sub_int((fuel, 1))))
+                            let evs1 = Cons(EvidenceEntry(sp, wi, imp_id), evs)
+                            solve_list((env, st1, givens, sub_reqs, sub_int((fuel, 1)), evs1))
                         }
                     }
                 }
@@ -124,15 +129,22 @@ solve_one (env, st, givens, wanted, fuel) = {
     }
 }
 
-solve_list : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, List<T.ConstraintTy>, Int) -> E.CheckState
-solve_list (env, st, givens, wanted_list, fuel) = match wanted_list {
-    Nil => st
+solve_list : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, List<T.ConstraintTy>, Int, List<EvidenceEntry>) -> (E.CheckState, List<EvidenceEntry>)
+solve_list (env, st, givens, wanted_list, fuel, evs) = match wanted_list {
+    Nil => (st, evs)
     Cons(w, rest) => {
-        let st1 = solve_one((env, st, givens, w, fuel))
-        solve_list((env, st1, givens, rest, fuel))
+        let (st1, evs1) = solve_one((env, st, givens, w, fuel, evs))
+        solve_list((env, st1, givens, rest, fuel, evs1))
     }
 }
 
+/// Solves all wanted constraints against `givens` and in-scope implementations, returning resolved evidence.
+pub solve_constraints_with_evidence : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, List<T.ConstraintTy>) -> (E.CheckState, List<EvidenceEntry>)
+solve_constraints_with_evidence (env, st, givens, wanted_list) = solve_list((env, st, givens, wanted_list, 16, Nil))
+
 /// Solves all wanted constraints against `givens` and in-scope implementations.
 pub solve_constraints : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, List<T.ConstraintTy>) -> E.CheckState
-solve_constraints (env, st, givens, wanted_list) = solve_list((env, st, givens, wanted_list, 16))
+solve_constraints (env, st, givens, wanted_list) = {
+    let (st1, _) = solve_constraints_with_evidence((env, st, givens, wanted_list))
+    st1
+}

@@ -96,6 +96,7 @@ format_escaped_string s = {
 pub format_value : (NameTable, V.RuntimeValue) -> String
 format_value (nt, val) = match val {
     V.VInt(n) => int_to_string(n)
+    V.VMachineI32(n) => int_to_string(n)
     V.VFloat(s) => s
     V.VString(s) => format_escaped_string(s)
     V.VBytes(bs) => concat(("Bytes(", concat((int_to_string(B.length(bs)), ")"))))

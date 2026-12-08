@@ -229,6 +229,22 @@ step_eval (expr, env, frames, ctors, budget, steps, cur_d, max_d) = {
     }
 }
 
+unwind_i32_overflow : (ByteSpan, List<F.Frame>, List<C.CoreCtorSig>, Int, Int, Int, Int) -> StepResult
+unwind_i32_overflow (sp, frames, ctors, budget, steps, cur_d, max_d) = match frames {
+    Nil => StepFail(V.RuntimeFailure("runtime.unhandled-i32-overflow", sp, "Unhandled checked I32 overflow outside i32_handle"), steps, max_d)
+    Cons(frame, rest) => {
+        let next_d = sub_int((cur_d, 1))
+        match frame {
+            F.FrameMachineHandle(_) => {
+                let arith_nid = ID.NominalId(ID.ModuleId(104), 17, false)
+                let unrep = V.VConstructor(ID.ConstructorId(arith_nid, 2), None)
+                StepContinue(F.MachineState(F.CtrlReturn(unrep), rest, ctors, budget, steps, next_d, max_d))
+            }
+            _ => unwind_i32_overflow((sp, rest, ctors, budget, steps, next_d, max_d))
+        }
+    }
+}
+
 apply_callable : (V.RuntimeValue, V.RuntimeValue, ByteSpan, List<F.Frame>, List<C.CoreCtorSig>, Int, Int, Int, Int) -> StepResult
 apply_callable (callee, arg, sp, frames, ctors, budget, steps, cur_d, max_d) = match callee {
     V.VClosure(pbid, _, body, cap_env) => {
@@ -244,6 +260,12 @@ apply_callable (callee, arg, sp, frames, ctors, budget, steps, cur_d, max_d) = m
     V.VBuiltin(op) => match BI.apply_builtin((op, arg, sp)) {
         BI.PrimOk(rv) => StepContinue(F.MachineState(F.CtrlReturn(rv), frames, ctors, budget, steps, cur_d, max_d))
         BI.PrimErr(err) => StepFail(err, steps, max_d)
+        BI.PrimI32Overflow(osp) => unwind_i32_overflow((osp, frames, ctors, budget, steps, cur_d, max_d))
+        BI.PrimInvokeThunk(thunk, hsp) => {
+            let next_d = I.add((cur_d, 1))
+            let next_max = max_int((max_d, next_d))
+            apply_callable((thunk, V.VUnit, hsp, Cons(F.FrameMachineHandle(hsp), frames), ctors, budget, steps, next_d, next_max))
+        }
     }
     _ => StepFail(V.RuntimeFailure("runtime.non-callable", sp, "Attempted to apply a non-callable value"), steps, max_d)
 }
@@ -265,6 +287,7 @@ step_frame (val, frame, rest, ctors, budget, steps, cur_d, max_d) = match frame 
     F.FrameInfixApply(op, lhs_val, sp) => match BI.apply_infix((op, lhs_val, val, sp)) {
         BI.PrimOk(rv) => StepContinue(F.MachineState(F.CtrlReturn(rv), rest, ctors, budget, steps, cur_d, max_d))
         BI.PrimErr(err) => StepFail(err, steps, max_d)
+        _ => StepFail(V.RuntimeFailure("runtime.unsupported-infix", sp, "Unexpected primitive result in infix op"), steps, max_d)
     }
     F.FrameTupleElem(done_rev, pending, env, sp) => {
         let done2 = Cons(val, done_rev)
@@ -288,6 +311,11 @@ step_frame (val, frame, rest, ctors, budget, steps, cur_d, max_d) = match frame 
         None => StepFail(V.RuntimeFailure("runtime.match-failure", sp, "Non-exhaustive match failure at runtime"), steps, max_d)
     }
     F.FrameScopeExit(_, _) => StepContinue(F.MachineState(F.CtrlReturn(val), rest, ctors, budget, steps, cur_d, max_d))
+    F.FrameMachineHandle(_) => {
+        let arith_nid = ID.NominalId(ID.ModuleId(104), 17, false)
+        let wrapped = V.VConstructor(ID.ConstructorId(arith_nid, 0), Some(val))
+        StepContinue(F.MachineState(F.CtrlReturn(wrapped), rest, ctors, budget, steps, cur_d, max_d))
+    }
 }
 
 control_span : F.Control -> ByteSpan
@@ -488,6 +516,25 @@ builtin_ctor_sigs () = {
     let rd_ty = T.TyNominal(rd_nid, Nil)
     let dec_nid = ID.NominalId(ID.ModuleId(102), 1, false)
     let dec_ty = T.TyNominal(dec_nid, Nil)
+    let m_mid = ID.ModuleId(104)
+    let i32_t = T.TyNominal(ID.NominalId(m_mid, 5, false), Nil)
+    let conv_nid = ID.NominalId(m_mid, 16, false)
+    let conv_ty = T.TyNominal(conv_nid, Nil)
+    let arith_nid = ID.NominalId(m_mid, 17, false)
+    let arith_ty = T.TyNominal(arith_nid, Nil)
+    let m_ctors = Cons(
+        C.CoreCtorSig(ID.ConstructorId(conv_nid, 0), conv_nid, Some(i32_t), conv_ty),
+        Cons(
+        C.CoreCtorSig(ID.ConstructorId(conv_nid, 1), conv_nid, None, conv_ty),
+        Cons(
+        C.CoreCtorSig(ID.ConstructorId(arith_nid, 0), arith_nid, Some(i32_t), arith_ty),
+        Cons(
+        C.CoreCtorSig(ID.ConstructorId(arith_nid, 1), arith_nid, None, arith_ty),
+        Cons(C.CoreCtorSig(ID.ConstructorId(arith_nid, 2), arith_nid, None, arith_ty), Nil)
+        )
+        )
+        )
+    )
     Cons(
         C.CoreCtorSig(ID.ConstructorId(split_nid, 0), split_nid, Some(int_pair), split_ty),
         Cons(
@@ -504,7 +551,7 @@ builtin_ctor_sigs () = {
         C.CoreCtorSig(ID.ConstructorId(dec_nid, 0), dec_nid, Some(str_t), dec_ty),
         Cons(
         C.CoreCtorSig(ID.ConstructorId(dec_nid, 1), dec_nid, None, dec_ty),
-        Nil
+        m_ctors
         )
         )
         )

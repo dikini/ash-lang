@@ -173,6 +173,10 @@ synth_tuple (env, st, elems, sp) = {
     (C.CExprTuple(ces, T.TyTuple(tys), C.CoreProvenance(sp, C.OriginExpr)), st1)
 }
 
+is_pure_row : T.EffectRowTy -> Bool
+is_pure_row (T.EffectRowTy(Nil, None)) = true
+is_pure_row _ = false
+
 synth_app : (E.TypeEnv, E.CheckState, R.ResolvedExpr, R.ResolvedExpr, ByteSpan) -> (C.CoreExpr, E.CheckState)
 synth_app (env, st, callee, arg, sp) = {
     let (c_callee, st1) = synth_expr((env, st, callee))
@@ -180,7 +184,11 @@ synth_app (env, st, callee, arg, sp) = {
     match U.expose_function((E.state_subst(st1), callee_ty)) {
         Some((dom, cod, eff)) => {
             let (c_arg, st2) = check_expr((env, st1, arg, dom))
-            let st3 = E.unify_rows_or_diag((st2, E.env_row(env), eff, sp, "Call effect row is not permitted in ambient effect row"))
+            let eff_z = U.apply_subst_row((E.state_subst(st2), eff))
+            let st3 = match is_pure_row(eff_z) {
+                true => st2
+                false => E.unify_rows_or_diag((st2, E.env_row(env), eff_z, sp, "Call effect row is not permitted in ambient effect row"))
+            }
             let res_ty = U.apply_subst_ty((E.state_subst(st3), cod))
             (C.CExprApp(c_callee, c_arg, res_ty, C.CoreProvenance(sp, C.OriginExpr)), st3)
         }
@@ -317,7 +325,7 @@ synth_block_item (env, st, item, rest, final_e, sp, exp_opt) = match item {
     R.RBlockLexicalEvidence(_, iface_app, _, _) => {
         let R.ResolvedInterfaceApp(iid, arg_rtys, _) = iface_app
         let args = U.resolved_list_to_ty(arg_rtys)
-        let local_impl = E.ImplInfo(ID.ImplId(ID.ModuleId(0), 0), iid, Nil, args, Nil, 0, 0, 0)
+        let local_impl = E.ImplInfo(ID.ImplId(ID.ModuleId(0), 0), iid, Nil, args, Nil, 0, 0, 0, Nil)
         let env2 = E.env_add_impl((env, local_impl))
         synth_block((env2, st, rest, final_e, sp, exp_opt))
     }

@@ -94,5 +94,21 @@ main () = {
     let ok_assume_deny = has_err_code((V.validate_program((prog_assume, true)), "core.assumed-denied"))
     let ok_assume_allow = is_valid(V.validate_program((prog_assume, false)))
 
-    all_true(Cons(ok_valid, Cons(ok_transforms, Cons(ok_unbound, Cons(ok_ty, Cons(ok_app, Cons(ok_dialect_rej, Cons(ok_dialect_ok, Cons(ok_prov, Cons(ok_assume_deny, Cons(ok_assume_allow, Nil)))))))))))
+    // 9. Polymorphic scheme instantiation: rejects TyError, unzonked TyMeta, and ill-typed instantiation
+    let tv = ID.TypeVariableId(mid, 1)
+    let tv_rec = ID.TypeVarRecord(tv, "A", ID.RKindType, ByteSpan(0, 1))
+    let poly_bid = ID.BinderId(mid, 20)
+    let px_bid = ID.BinderId(mid, 21)
+    let poly_sch = T.Scheme(Cons(tv_rec, Nil), Nil, T.ty_fun_pure((T.TyVar(tv), T.TyVar(tv))))
+    let poly_body = C.CExprVal(C.CValLambda(px_bid, "x", T.TyVar(tv), C.CExprVal(C.CValVar(px_bid, T.TyVar(tv), prov)), T.ty_fun_pure((T.TyVar(tv), T.TyVar(tv))), prov))
+    let g_poly = C.CoreGlobal(poly_bid, "id", poly_sch, poly_body, false, prov)
+    let bad_poly_err = C.CoreGlobal(ID.BinderId(mid, 22), "m1", T.mono_scheme(T.TyError), C.CExprVal(C.CValVar(poly_bid, T.TyError, prov)), false, prov)
+    let bad_poly_meta = C.CoreGlobal(ID.BinderId(mid, 23), "m2", T.mono_scheme(T.TyMeta(5)), C.CExprVal(C.CValVar(poly_bid, T.TyMeta(5), prov)), false, prov)
+    let bad_poly_inst_ty = T.ty_fun_pure((T.ty_bool (), int_t))
+    let bad_poly_inst = C.CoreGlobal(ID.BinderId(mid, 24), "m3", T.mono_scheme(bad_poly_inst_ty), C.CExprVal(C.CValVar(poly_bid, bad_poly_inst_ty, prov)), false, prov)
+    let ok_poly_err = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(g_poly, Cons(bad_poly_err, Nil)), false), true)), "core.type-mismatch"))
+    let ok_poly_meta = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(g_poly, Cons(bad_poly_meta, Nil)), false), true)), "core.type-mismatch"))
+    let ok_poly_inst = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(g_poly, Cons(bad_poly_inst, Nil)), false), true)), "core.type-mismatch"))
+
+    all_true(Cons(ok_valid, Cons(ok_transforms, Cons(ok_unbound, Cons(ok_ty, Cons(ok_app, Cons(ok_dialect_rej, Cons(ok_dialect_ok, Cons(ok_prov, Cons(ok_assume_deny, Cons(ok_assume_allow, Cons(ok_poly_err, Cons(ok_poly_meta, Cons(ok_poly_inst, Nil))))))))))))))
 }

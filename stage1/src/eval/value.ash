@@ -23,6 +23,27 @@ pub type BuiltinOp =
     | BStringFromUtf8
     | BStringByteLength
     | BStringEqual
+    | BMachineI32FromInt
+    | BMachineI32ToInt
+    | BMachineI32Add
+    | BMachineI32Sub
+    | BMachineI32Mul
+    | BMachineI32Eq
+    | BMachineI32CheckedAdd
+    | BMachineI32CheckedSub
+    | BMachineI32CheckedMul
+    | BMachineI32Handle
+
+/// Finite I32 range classification for compile-time algebraic laws.
+pub type I32RangeClass =
+    RangeNegOverflow
+    | RangeInBounds
+    | RangePosOverflow
+
+/// Finite checked machine-arithmetic status for compile-time algebraic laws.
+pub type I32ArithStatus =
+    ArithOk
+    | ArithOverflow
 
 /// Finite outcome tag for compile-time algebraic laws.
 pub type OutcomeTag =
@@ -35,6 +56,7 @@ pub type Env = Env(List<(ID.BinderId, RuntimeValue)>)
 /// Inspectable first-order runtime value (no host closures as Ash functions, per AD-0008).
 pub type RuntimeValue =
     VInt(Int)
+    | VMachineI32(Int)
     | VFloat(String)
     | VString(String)
     | VBytes(Bytes)
@@ -125,6 +147,55 @@ pub prove join_outcome_tag_commutative = JoinOutcomeTagCommutative(join_outcome_
 pub prove join_outcome_tag_associative = JoinOutcomeTagAssociative(join_outcome_tag)
 pub prove join_outcome_tag_idempotent = JoinOutcomeTagIdempotent(join_outcome_tag)
 
+pub range_class_to_status : I32RangeClass -> I32ArithStatus
+range_class_to_status r = match r {
+    RangeInBounds => ArithOk
+    RangeNegOverflow => ArithOverflow
+    RangePosOverflow => ArithOverflow
+}
+
+pub join_arith_status : (I32ArithStatus, I32ArithStatus) -> I32ArithStatus
+join_arith_status pair = {
+    let (a, b) = pair
+    match a {
+        ArithOk => b
+        ArithOverflow => ArithOverflow
+    }
+}
+
+pub range_class_equal : (I32RangeClass, I32RangeClass) -> Bool
+range_class_equal pair = {
+    let (a, b) = pair
+    match a {
+        RangeNegOverflow => match b {
+            RangeNegOverflow => true
+            _ => false
+        }
+        RangeInBounds => match b {
+            RangeInBounds => true
+            _ => false
+        }
+        RangePosOverflow => match b {
+            RangePosOverflow => true
+            _ => false
+        }
+    }
+}
+
+pub law RangeClassEqualReflexive(eq : (I32RangeClass, I32RangeClass) -> Bool) = forall (x : I32RangeClass). eq((x, x)) = true
+pub law RangeClassEqualSymmetric(eq : (I32RangeClass, I32RangeClass) -> Bool) = forall (a : I32RangeClass, b : I32RangeClass). eq((a, b)) = eq((b, a))
+pub law JoinArithStatusCommutative(op : (I32ArithStatus, I32ArithStatus) -> I32ArithStatus) = forall (a : I32ArithStatus, b : I32ArithStatus). op((a, b)) = op((b, a))
+pub law JoinArithStatusAssociative(op : (I32ArithStatus, I32ArithStatus) -> I32ArithStatus) = forall (a : I32ArithStatus, b : I32ArithStatus, c : I32ArithStatus). op((op((a, b)), c)) = op((a, op((b, c))))
+pub law JoinArithStatusIdempotent(op : (I32ArithStatus, I32ArithStatus) -> I32ArithStatus) = forall (a : I32ArithStatus). op((a, a)) = a
+pub law RangeStatusRightIdentity(f : I32RangeClass -> I32ArithStatus, op : (I32ArithStatus, I32ArithStatus) -> I32ArithStatus) = forall (r : I32RangeClass). op((f(r), ArithOk)) = f(r)
+
+pub prove range_class_equal_reflexive = RangeClassEqualReflexive(range_class_equal)
+pub prove range_class_equal_symmetric = RangeClassEqualSymmetric(range_class_equal)
+pub prove join_arith_status_commutative = JoinArithStatusCommutative(join_arith_status)
+pub prove join_arith_status_associative = JoinArithStatusAssociative(join_arith_status)
+pub prove join_arith_status_idempotent = JoinArithStatusIdempotent(join_arith_status)
+pub prove range_status_right_identity = RangeStatusRightIdentity(range_class_to_status, join_arith_status)
+
 bool_eq : (Bool, Bool) -> Bool
 bool_eq (true, true) = true
 bool_eq (false, false) = true
@@ -135,6 +206,10 @@ pub value_equal : (RuntimeValue, RuntimeValue) -> Bool
 value_equal (a, b) = match a {
     VInt(x) => match b {
         VInt(y) => I.equal((x, y))
+        _ => false
+    }
+    VMachineI32(x) => match b {
+        VMachineI32(y) => I.equal((x, y))
         _ => false
     }
     VFloat(x) => match b {

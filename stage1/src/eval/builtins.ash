@@ -1,4 +1,4 @@
-//! Canonical `@builtin.{integer,bytes,string}` and infix primitive evaluation (AD-0004, AD-0008).
+//! Canonical `@builtin.{integer,bytes,string,machine}` and infix primitive evaluation (AD-0004, AD-0008).
 import @builtin.bytes as B
 import @builtin.integer as I
 import @builtin.string as S
@@ -15,22 +15,57 @@ import @stage1.eval.value as V
 pub type PrimOutcome =
     PrimOk(V.RuntimeValue)
     | PrimErr(V.RuntimeFailure)
+    | PrimI32Overflow(ByteSpan)
+    | PrimInvokeThunk(V.RuntimeValue, ByteSpan)
 
-/// Returns the initial binder environment mapping `@builtin.{integer,bytes,string}` IDs to `VBuiltin`.
+machine_env_entries : Unit -> List<(ID.BinderId, V.RuntimeValue)>
+machine_env_entries () = {
+    let mm = ID.ModuleId(104)
+    let t = Cons(
+        (ID.BinderId(mm, 6), V.VBuiltin(V.BMachineI32Eq)),
+        Cons(
+        (ID.BinderId(mm, 7), V.VBuiltin(V.BMachineI32CheckedAdd)),
+        Cons(
+        (ID.BinderId(mm, 8), V.VBuiltin(V.BMachineI32CheckedSub)),
+        Cons(
+        (ID.BinderId(mm, 9), V.VBuiltin(V.BMachineI32CheckedMul)),
+        Cons((ID.BinderId(mm, 10), V.VBuiltin(V.BMachineI32Handle)), Nil)
+        )
+        )
+        )
+    )
+    Cons(
+        (ID.BinderId(mm, 1), V.VBuiltin(V.BMachineI32FromInt)),
+        Cons(
+        (ID.BinderId(mm, 2), V.VBuiltin(V.BMachineI32ToInt)),
+        Cons(
+        (ID.BinderId(mm, 3), V.VBuiltin(V.BMachineI32Add)),
+        Cons(
+        (ID.BinderId(mm, 4), V.VBuiltin(V.BMachineI32Sub)),
+        Cons((ID.BinderId(mm, 5), V.VBuiltin(V.BMachineI32Mul)), t)
+        )
+        )
+        )
+    )
+}
+
+/// Returns the initial binder environment mapping `@builtin.{integer,bytes,string,machine}` IDs to `VBuiltin`.
 pub builtin_env_entries : Unit -> List<(ID.BinderId, V.RuntimeValue)>
 builtin_env_entries () = {
     let im = ID.ModuleId(100)
     let bm = ID.ModuleId(101)
     let sm = ID.ModuleId(102)
-    Cons(
-        (ID.BinderId(im, 1), V.VBuiltin(V.BIntSplitBase256)),
+    let str_e = Cons(
+        (ID.BinderId(sm, 1), V.VBuiltin(V.BStringToUtf8)),
         Cons(
-        (ID.BinderId(im, 2), V.VBuiltin(V.BIntAdd)),
+        (ID.BinderId(sm, 2), V.VBuiltin(V.BStringFromUtf8)),
         Cons(
-        (ID.BinderId(im, 3), V.VBuiltin(V.BIntMul)),
-        Cons(
-        (ID.BinderId(im, 4), V.VBuiltin(V.BIntEqual)),
-        Cons(
+        (ID.BinderId(sm, 3), V.VBuiltin(V.BStringByteLength)),
+        Cons((ID.BinderId(sm, 4), V.VBuiltin(V.BStringEqual)), machine_env_entries ())
+        )
+        )
+    )
+    let bytes_e = Cons(
         (ID.BinderId(bm, 1), V.VBuiltin(V.BBytesEmpty)),
         Cons(
         (ID.BinderId(bm, 2), V.VBuiltin(V.BBytesLength)),
@@ -38,27 +73,18 @@ builtin_env_entries () = {
         (ID.BinderId(bm, 3), V.VBuiltin(V.BBytesEqual)),
         Cons(
         (ID.BinderId(bm, 4), V.VBuiltin(V.BBytesAppendByte)),
+        Cons((ID.BinderId(bm, 5), V.VBuiltin(V.BBytesAt)), str_e)
+        )
+        )
+        )
+    )
+    Cons(
+        (ID.BinderId(im, 1), V.VBuiltin(V.BIntSplitBase256)),
         Cons(
-        (ID.BinderId(bm, 5), V.VBuiltin(V.BBytesAt)),
+        (ID.BinderId(im, 2), V.VBuiltin(V.BIntAdd)),
         Cons(
-        (ID.BinderId(sm, 1), V.VBuiltin(V.BStringToUtf8)),
-        Cons(
-        (ID.BinderId(sm, 2), V.VBuiltin(V.BStringFromUtf8)),
-        Cons(
-        (ID.BinderId(sm, 3), V.VBuiltin(V.BStringByteLength)),
-        Cons(
-        (ID.BinderId(sm, 4), V.VBuiltin(V.BStringEqual)),
-        Nil
-        )
-        )
-        )
-        )
-        )
-        )
-        )
-        )
-        )
-        )
+        (ID.BinderId(im, 3), V.VBuiltin(V.BIntMul)),
+        Cons((ID.BinderId(im, 4), V.VBuiltin(V.BIntEqual)), bytes_e)
         )
         )
     )
@@ -277,7 +303,102 @@ apply_string_builtin (op, arg, sp) = match op {
     }
 }
 
-/// Applies a canonical `@builtin.{integer,bytes,string}` operation to its evaluated argument.
+// --- `@builtin.machine` I32 operations ---
+
+pub classify_i32_range : Int -> V.I32RangeClass
+classify_i32_range n = {
+    let min_i32 = sub_int((0, 2147483648))
+    let max_i32 = 2147483647
+    match compare_int((n, min_i32)) {
+        Lt => V.RangeNegOverflow
+        _ => match compare_int((n, max_i32)) {
+            Gt => V.RangePosOverflow
+            _ => V.RangeInBounds
+        }
+    }
+}
+
+wrap_i32_arith : Int -> PrimOutcome
+wrap_i32_arith n = {
+    let arith_nid = ID.NominalId(ID.ModuleId(104), 17, false)
+    match V.range_class_to_status(classify_i32_range(n)) {
+        V.ArithOk => PrimOk(V.VConstructor(ID.ConstructorId(arith_nid, 0), Some(V.VMachineI32(n))))
+        V.ArithOverflow => PrimOk(V.VConstructor(ID.ConstructorId(arith_nid, 2), None))
+    }
+}
+
+wrap_i32_checked : (Int, ByteSpan) -> PrimOutcome
+wrap_i32_checked (n, sp) = match V.range_class_to_status(classify_i32_range(n)) {
+    V.ArithOk => PrimOk(V.VMachineI32(n))
+    V.ArithOverflow => PrimI32Overflow(sp)
+}
+
+unpack_i32_pair : V.RuntimeValue -> Option<(Int, Int)>
+unpack_i32_pair val = match val {
+    V.VTuple(Cons(a, Cons(b, Nil))) => unpack_i32_two((a, b))
+    _ => None
+}
+
+unpack_i32_two : (V.RuntimeValue, V.RuntimeValue) -> Option<(Int, Int)>
+unpack_i32_two (a, b) = match a {
+    V.VMachineI32(x) => match b {
+        V.VMachineI32(y) => Some((x, y))
+        _ => None
+    }
+    _ => None
+}
+
+apply_machine_arith_op : (Int, Bool, V.RuntimeValue, ByteSpan) -> PrimOutcome
+apply_machine_arith_op (kind, checked, arg, sp) = match unpack_i32_pair(arg) {
+    None => PrimErr(V.RuntimeFailure("runtime.type-error", sp, "@builtin.machine I32 binary op expects (I32, I32)"))
+    Some((a, b)) => {
+        let res = match I.equal((kind, 0)) {
+            true => I.add((a, b))
+            false => match I.equal((kind, 1)) {
+                true => sub_int((a, b))
+                false => I.mul((a, b))
+            }
+        }
+        match checked {
+            true => wrap_i32_checked((res, sp))
+            false => wrap_i32_arith(res)
+        }
+    }
+}
+
+apply_machine_builtin : (V.BuiltinOp, V.RuntimeValue, ByteSpan) -> PrimOutcome
+apply_machine_builtin (op, arg, sp) = match op {
+    V.BMachineI32FromInt => match arg {
+        V.VInt(n) => {
+            let conv_nid = ID.NominalId(ID.ModuleId(104), 16, false)
+            match classify_i32_range(n) {
+                V.RangeInBounds => PrimOk(V.VConstructor(ID.ConstructorId(conv_nid, 0), Some(V.VMachineI32(n))))
+                _ => PrimOk(V.VConstructor(ID.ConstructorId(conv_nid, 1), None))
+            }
+        }
+        _ => PrimErr(V.RuntimeFailure("runtime.type-error", sp, "@builtin.machine.i32_from_int expects Int"))
+    }
+    V.BMachineI32ToInt => match arg {
+        V.VMachineI32(n) => PrimOk(V.VInt(n))
+        _ => PrimErr(V.RuntimeFailure("runtime.type-error", sp, "@builtin.machine.i32_to_int expects I32"))
+    }
+    V.BMachineI32Add => apply_machine_arith_op((0, false, arg, sp))
+    V.BMachineI32Sub => apply_machine_arith_op((1, false, arg, sp))
+    V.BMachineI32Mul => apply_machine_arith_op((2, false, arg, sp))
+    V.BMachineI32Eq => match unpack_i32_pair(arg) {
+        Some((a, b)) => match I.equal((a, b)) {
+            true => PrimOk(V.VMachineI32(1))
+            false => PrimOk(V.VMachineI32(0))
+        }
+        None => PrimErr(V.RuntimeFailure("runtime.type-error", sp, "@builtin.machine.i32_eq expects (I32, I32)"))
+    }
+    V.BMachineI32CheckedAdd => apply_machine_arith_op((0, true, arg, sp))
+    V.BMachineI32CheckedSub => apply_machine_arith_op((1, true, arg, sp))
+    V.BMachineI32CheckedMul => apply_machine_arith_op((2, true, arg, sp))
+    _ => PrimInvokeThunk(arg, sp)
+}
+
+/// Applies a canonical `@builtin.{integer,bytes,string,machine}` operation to its evaluated argument.
 pub apply_builtin : (V.BuiltinOp, V.RuntimeValue, ByteSpan) -> PrimOutcome
 apply_builtin (op, arg, sp) = match op {
     V.BIntSplitBase256 => apply_int_builtin((op, arg, sp))
@@ -289,5 +410,9 @@ apply_builtin (op, arg, sp) = match op {
     V.BBytesEqual => apply_bytes_builtin((op, arg, sp))
     V.BBytesAppendByte => apply_bytes_builtin((op, arg, sp))
     V.BBytesAt => apply_bytes_builtin((op, arg, sp))
-    _ => apply_string_builtin((op, arg, sp))
+    V.BStringToUtf8 => apply_string_builtin((op, arg, sp))
+    V.BStringFromUtf8 => apply_string_builtin((op, arg, sp))
+    V.BStringByteLength => apply_string_builtin((op, arg, sp))
+    V.BStringEqual => apply_string_builtin((op, arg, sp))
+    _ => apply_machine_builtin((op, arg, sp))
 }

@@ -62,4 +62,8 @@ entries = [
     "tests/props_eval_preservation.ash",
     "tests/module_loader_memfs.ash",
     "tests/run_cli.ash",
+    "tests/eval_machine_i32.ash",
+    "tests/props_machine_i32.ash",
+    "tests/eval_method_and_indices.ash",
+    "tests/eval_trace_indices.ash",
 ]

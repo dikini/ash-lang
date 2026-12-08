@@ -65,7 +65,7 @@ stage1/
 │   └── eval/
 │       ├── value.ash        # First-order runtime values, environments, and `RuntimeFailure`
 │       ├── frame.ash        # Explicit typed continuation frames and machine state
-│       ├── builtins.ash     # `@builtin.{integer,bytes,string}` and infix primitive evaluation
+│       ├── builtins.ash     # `@builtin.{integer,bytes,string,machine}` and infix primitive evaluation
 │       ├── machine.ash      # Explicit bounded small-step evaluator over `ValidatedCore`
 │       └── format.ash       # Canonical `<value> : <Type>` result formatting
 ├── tests/                   # Pure lexer, parser, front-end, typechecker, Core, loader, and eval entries

@@ -21,15 +21,15 @@ pub type ValidationOutcome =
     Validated(ValidatedCore)
     | ValidationFailed(List<CoreValidationError>)
 
-type ValEnv = ValEnv(C.CoreDialect, Bool, List<C.CoreCtorSig>, List<(ID.BinderId, T.Ty)>)
+type ValEnv = ValEnv(C.CoreDialect, Bool, List<C.CoreCtorSig>, List<(ID.BinderId, T.Scheme)>)
 
-lookup_binder : (ID.BinderId, List<(ID.BinderId, T.Ty)>) -> Option<T.Ty>
+lookup_binder : (ID.BinderId, List<(ID.BinderId, T.Scheme)>) -> Option<T.Scheme>
 lookup_binder (bid, xs) = match xs {
     Nil => None
     Cons(pair, rest) => {
-        let (k, ty) = pair
+        let (k, sch) = pair
         match ID.binder_id_equal((k, bid)) {
-            true => Some(ty)
+            true => Some(sch)
             false => lookup_binder((bid, rest))
         }
     }
@@ -72,7 +72,7 @@ check_ty_eq (expected, found, sp, code, msg, errs) = match U.ty_equal((expected,
     false => Cons(CoreValidationError(code, sp, msg), errs)
 }
 
-collect_pat_binders : (ValEnv, C.CorePattern, T.Ty, List<(ID.BinderId, T.Ty)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Ty)>, List<CoreValidationError>)
+collect_pat_binders : (ValEnv, C.CorePattern, T.Ty, List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>)
 collect_pat_binders (env, pat, expected_ty, binds, errs) = {
     let prov = C.core_pat_prov(pat)
     let sp = C.prov_span(prov)
@@ -83,7 +83,7 @@ collect_pat_binders (env, pat, expected_ty, binds, errs) = {
         C.CPatWildcard(_, _) => (binds, errs2)
         C.CPatBool(_, _, _) => (binds, check_ty_eq((T.ty_bool (), pty, sp, "core.pattern-type", "Bool pattern must have Bool type", errs2)))
         C.CPatUnit(_, _) => (binds, check_ty_eq((T.ty_unit (), pty, sp, "core.pattern-type", "Unit pattern must have Unit type", errs2)))
-        C.CPatVar(bid, _, _, _) => (Cons((bid, pty), binds), errs2)
+        C.CPatVar(bid, _, _, _) => (Cons((bid, T.mono_scheme(pty)), binds), errs2)
         C.CPatTuple(ps, _, _) => match pty {
             T.TyTuple(elem_tys) => collect_pat_list((env, ps, elem_tys, sp, binds, errs2))
             _ => (binds, Cons(CoreValidationError("core.pattern-type", sp, "Tuple pattern must have tuple type"), errs2))
@@ -101,7 +101,7 @@ collect_pat_binders (env, pat, expected_ty, binds, errs) = {
     }
 }
 
-validate_ctor_subpats : (ValEnv, List<C.CorePattern>, Option<T.Ty>, ByteSpan, List<(ID.BinderId, T.Ty)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Ty)>, List<CoreValidationError>)
+validate_ctor_subpats : (ValEnv, List<C.CorePattern>, Option<T.Ty>, ByteSpan, List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>)
 validate_ctor_subpats (env, subpats, payload_opt, sp, binds, errs) = match payload_opt {
     None => match subpats {
         Nil => (binds, errs)
@@ -110,7 +110,7 @@ validate_ctor_subpats (env, subpats, payload_opt, sp, binds, errs) = match paylo
     Some(payload_ty) => validate_ctor_payload_pats((env, subpats, payload_ty, sp, binds, errs))
 }
 
-validate_ctor_payload_pats : (ValEnv, List<C.CorePattern>, T.Ty, ByteSpan, List<(ID.BinderId, T.Ty)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Ty)>, List<CoreValidationError>)
+validate_ctor_payload_pats : (ValEnv, List<C.CorePattern>, T.Ty, ByteSpan, List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>)
 validate_ctor_payload_pats (env, subpats, payload_ty, sp, binds, errs) = match subpats {
     Nil => (binds, Cons(CoreValidationError("core.pattern-type", sp, "Constructor pattern missing payload"), errs))
     Cons(p, rest) => match rest {
@@ -122,7 +122,7 @@ validate_ctor_payload_pats (env, subpats, payload_ty, sp, binds, errs) = match s
     }
 }
 
-collect_pat_list : (ValEnv, List<C.CorePattern>, List<T.Ty>, ByteSpan, List<(ID.BinderId, T.Ty)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Ty)>, List<CoreValidationError>)
+collect_pat_list : (ValEnv, List<C.CorePattern>, List<T.Ty>, ByteSpan, List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>)
 collect_pat_list (env, ps, tys, sp, binds, errs) = match ps {
     Nil => match tys {
         Nil => (binds, errs)
@@ -133,6 +133,56 @@ collect_pat_list (env, ps, tys, sp, binds, errs) = match ps {
         Cons(t, tr) => {
             let (b2, e2) = collect_pat_binders((env, p, t, binds, errs))
             collect_pat_list((env, pr, tr, sp, b2, e2))
+        }
+    }
+}
+
+ty_list_has_error_or_meta : List<T.Ty> -> Bool
+ty_list_has_error_or_meta xs = match xs {
+    Nil => false
+    Cons(x, rest) => match ty_has_error_or_meta(x) {
+        true => true
+        false => ty_list_has_error_or_meta(rest)
+    }
+}
+
+row_has_meta : T.EffectRowTy -> Bool
+row_has_meta (T.EffectRowTy(_, tail)) = match tail {
+    Some(T.TailMeta(_)) => true
+    _ => false
+}
+
+ty_has_error_or_meta : T.Ty -> Bool
+ty_has_error_or_meta ty = match ty {
+    T.TyError => true
+    T.TyMeta(_) => true
+    T.TyNominal(_, args) => ty_list_has_error_or_meta(args)
+    T.TyTuple(elems) => ty_list_has_error_or_meta(elems)
+    T.TyFun(dom, cod, eff) => match ty_has_error_or_meta(dom) {
+        true => true
+        false => match ty_has_error_or_meta(cod) {
+            true => true
+            false => row_has_meta(eff)
+        }
+    }
+    T.TySupport(_, inner) => ty_has_error_or_meta(inner)
+    _ => false
+}
+
+check_scheme_instance : (T.Scheme, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+check_scheme_instance (sch, found, sp, errs) = {
+    let T.Scheme(tvs, _, body_ty) = sch
+    match tvs {
+        Nil => check_ty_eq((body_ty, found, sp, "core.type-mismatch", "Binder reference type disagrees with binder definition", errs))
+        Cons(_, _) => match ty_has_error_or_meta(found) {
+            true => Cons(CoreValidationError("core.type-mismatch", sp, "Polymorphic binder reference type cannot contain TyError or unzonked TyMeta"), errs)
+            false => {
+                let (inst_ty, _, _) = U.instantiate_scheme((sch, 1000000))
+                match U.unify((U.empty_subst (), inst_ty, found)) {
+                    U.UnifyOk(_) => errs
+                    _ => Cons(CoreValidationError("core.type-mismatch", sp, "Binder reference type is not an instance of binder scheme"), errs)
+                }
+            }
         }
     }
 }
@@ -152,7 +202,7 @@ validate_val (env, v, errs) = {
             let ValEnv(_, _, _, binds) = env
             match lookup_binder((bid, binds)) {
                 None => Cons(CoreValidationError("core.unbound-binder", sp, "Reference to unbound Core binder"), errs1)
-                Some(bty) => check_ty_eq((bty, ty, sp, "core.type-mismatch", "Binder reference type disagrees with binder definition", errs1))
+                Some(sch) => check_scheme_instance((sch, ty, sp, errs1))
             }
         }
         C.CValConstructor(cid, _, _) => {
@@ -169,7 +219,7 @@ validate_val (env, v, errs) = {
 validate_lambda : (ValEnv, ID.BinderId, T.Ty, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
 validate_lambda (env, param_bid, param_ty, body, lam_ty, sp, errs) = {
     let ValEnv(d, da, ctors, binds) = env
-    let env2 = ValEnv(d, da, ctors, Cons((param_bid, param_ty), binds))
+    let env2 = ValEnv(d, da, ctors, Cons((param_bid, T.mono_scheme(param_ty)), binds))
     let errs1 = validate_expr((env2, body, errs))
     let body_ty = C.core_expr_ty(body)
     match lam_ty {
@@ -206,12 +256,12 @@ validate_arms (env, scrut_ty, res_ty, arms, errs) = match arms {
     }
 }
 
-collect_rec_binds : (List<C.CoreRecDef>, List<(ID.BinderId, T.Ty)>) -> List<(ID.BinderId, T.Ty)>
+collect_rec_binds : (List<C.CoreRecDef>, List<(ID.BinderId, T.Scheme)>) -> List<(ID.BinderId, T.Scheme)>
 collect_rec_binds (defs, acc) = match defs {
     Nil => acc
     Cons(def, rest) => {
         let C.CoreRecDef(bid, _, ty, _, _) = def
-        collect_rec_binds((rest, Cons((bid, ty), acc)))
+        collect_rec_binds((rest, Cons((bid, T.mono_scheme(ty)), acc)))
     }
 }
 
@@ -306,13 +356,12 @@ validate_expr (env, e, errs) = {
     }
 }
 
-collect_global_binds : (List<C.CoreGlobal>, List<(ID.BinderId, T.Ty)>) -> List<(ID.BinderId, T.Ty)>
+collect_global_binds : (List<C.CoreGlobal>, List<(ID.BinderId, T.Scheme)>) -> List<(ID.BinderId, T.Scheme)>
 collect_global_binds (gs, acc) = match gs {
     Nil => acc
     Cons(g, rest) => {
         let C.CoreGlobal(bid, _, sch, _, _, _) = g
-        let T.Scheme(_, _, ty) = sch
-        collect_global_binds((rest, Cons((bid, ty), acc)))
+        collect_global_binds((rest, Cons((bid, sch), acc)))
     }
 }
 
@@ -374,7 +423,68 @@ builtin_core_ctors () = {
     )
 }
 
-builtin_core_binds : Unit -> List<(ID.BinderId, T.Ty)>
+machine_core_ctors : Unit -> List<C.CoreCtorSig>
+machine_core_ctors () = {
+    let m_mid = ID.ModuleId(104)
+    let i32_t = T.TyNominal(ID.NominalId(m_mid, 5, false), Nil)
+    let conv_nid = ID.NominalId(m_mid, 16, false)
+    let conv_ty = T.TyNominal(conv_nid, Nil)
+    let arith_nid = ID.NominalId(m_mid, 17, false)
+    let arith_ty = T.TyNominal(arith_nid, Nil)
+    Cons(
+        C.CoreCtorSig(ID.ConstructorId(conv_nid, 0), conv_nid, Some(i32_t), conv_ty),
+        Cons(
+        C.CoreCtorSig(ID.ConstructorId(conv_nid, 1), conv_nid, None, conv_ty),
+        Cons(
+        C.CoreCtorSig(ID.ConstructorId(arith_nid, 0), arith_nid, Some(i32_t), arith_ty),
+        Cons(
+        C.CoreCtorSig(ID.ConstructorId(arith_nid, 1), arith_nid, None, arith_ty),
+        Cons(C.CoreCtorSig(ID.ConstructorId(arith_nid, 2), arith_nid, None, arith_ty), Nil)
+        )
+        )
+        )
+    )
+}
+
+machine_core_binds : Unit -> List<(ID.BinderId, T.Scheme)>
+machine_core_binds () = {
+    let int_t = T.ty_int ()
+    let unit_t = T.ty_unit ()
+    let m_mid = ID.ModuleId(104)
+    let i32_t = T.TyNominal(ID.NominalId(m_mid, 5, false), Nil)
+    let i32_pair = T.TyTuple(Cons(i32_t, Cons(i32_t, Nil)))
+    let conv_ty = T.TyNominal(ID.NominalId(m_mid, 16, false), Nil)
+    let arith_ty = T.TyNominal(ID.NominalId(m_mid, 17, false), Nil)
+    let fail_row = T.EffectRowTy(Cons(T.EffectInstanceTy(ID.EffectId(m_mid, 1), Nil), Nil), None)
+    let tail = Cons(
+        (ID.BinderId(m_mid, 6), T.mono_scheme(T.ty_fun_pure((i32_pair, i32_t)))),
+        Cons(
+        (ID.BinderId(m_mid, 7), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))),
+        Cons(
+        (ID.BinderId(m_mid, 8), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))),
+        Cons(
+        (ID.BinderId(m_mid, 9), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))),
+        Cons((ID.BinderId(m_mid, 10), T.mono_scheme(T.ty_fun_pure((T.TyFun(unit_t, i32_t, fail_row), arith_ty)))), Nil)
+        )
+        )
+        )
+    )
+    Cons(
+        (ID.BinderId(m_mid, 1), T.mono_scheme(T.ty_fun_pure((int_t, conv_ty)))),
+        Cons(
+        (ID.BinderId(m_mid, 2), T.mono_scheme(T.ty_fun_pure((i32_t, int_t)))),
+        Cons(
+        (ID.BinderId(m_mid, 3), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))),
+        Cons(
+        (ID.BinderId(m_mid, 4), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))),
+        Cons((ID.BinderId(m_mid, 5), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))), tail)
+        )
+        )
+        )
+    )
+}
+
+builtin_core_binds : Unit -> List<(ID.BinderId, T.Scheme)>
 builtin_core_binds () = {
     let int_t = T.ty_int ()
     let bool_t = T.ty_bool ()
@@ -392,43 +502,36 @@ builtin_core_binds () = {
     let rd_ty = T.TyNominal(ID.NominalId(bytes_mid, 2, false), Nil)
     let str_mid = ID.ModuleId(102)
     let dec_ty = T.TyNominal(ID.NominalId(str_mid, 1, false), Nil)
+    let str_binds = Cons(
+        (ID.BinderId(str_mid, 1), T.mono_scheme(T.ty_fun_pure((str_t, bytes_t)))),
+        Cons(
+        (ID.BinderId(str_mid, 2), T.mono_scheme(T.ty_fun_pure((bytes_t, dec_ty)))),
+        Cons(
+        (ID.BinderId(str_mid, 3), T.mono_scheme(T.ty_fun_pure((str_t, int_t)))),
+        Cons((ID.BinderId(str_mid, 4), T.mono_scheme(T.ty_fun_pure((str_pair, bool_t)))), machine_core_binds ())
+        )
+        )
+    )
+    let bytes_binds = Cons(
+        (ID.BinderId(bytes_mid, 1), T.mono_scheme(T.ty_fun_pure((unit_t, bytes_t)))),
+        Cons(
+        (ID.BinderId(bytes_mid, 2), T.mono_scheme(T.ty_fun_pure((bytes_t, int_t)))),
+        Cons(
+        (ID.BinderId(bytes_mid, 3), T.mono_scheme(T.ty_fun_pure((bytes_pair, bool_t)))),
+        Cons(
+        (ID.BinderId(bytes_mid, 4), T.mono_scheme(T.ty_fun_pure((bytes_int, app_ty)))),
+        Cons((ID.BinderId(bytes_mid, 5), T.mono_scheme(T.ty_fun_pure((bytes_int, rd_ty)))), str_binds)
+        )
+        )
+        )
+    )
     Cons(
-        (ID.BinderId(int_mid, 1), T.ty_fun_pure((int_t, split_ty))),
+        (ID.BinderId(int_mid, 1), T.mono_scheme(T.ty_fun_pure((int_t, split_ty)))),
         Cons(
-        (ID.BinderId(int_mid, 2), T.ty_fun_pure((int_pair, int_t))),
+        (ID.BinderId(int_mid, 2), T.mono_scheme(T.ty_fun_pure((int_pair, int_t)))),
         Cons(
-        (ID.BinderId(int_mid, 3), T.ty_fun_pure((int_pair, int_t))),
-        Cons(
-        (ID.BinderId(int_mid, 4), T.ty_fun_pure((int_pair, bool_t))),
-        Cons(
-        (ID.BinderId(bytes_mid, 1), T.ty_fun_pure((unit_t, bytes_t))),
-        Cons(
-        (ID.BinderId(bytes_mid, 2), T.ty_fun_pure((bytes_t, int_t))),
-        Cons(
-        (ID.BinderId(bytes_mid, 3), T.ty_fun_pure((bytes_pair, bool_t))),
-        Cons(
-        (ID.BinderId(bytes_mid, 4), T.ty_fun_pure((bytes_int, app_ty))),
-        Cons(
-        (ID.BinderId(bytes_mid, 5), T.ty_fun_pure((bytes_int, rd_ty))),
-        Cons(
-        (ID.BinderId(str_mid, 1), T.ty_fun_pure((str_t, bytes_t))),
-        Cons(
-        (ID.BinderId(str_mid, 2), T.ty_fun_pure((bytes_t, dec_ty))),
-        Cons(
-        (ID.BinderId(str_mid, 3), T.ty_fun_pure((str_t, int_t))),
-        Cons(
-        (ID.BinderId(str_mid, 4), T.ty_fun_pure((str_pair, bool_t))),
-        Nil
-        )
-        )
-        )
-        )
-        )
-        )
-        )
-        )
-        )
-        )
+        (ID.BinderId(int_mid, 3), T.mono_scheme(T.ty_fun_pure((int_pair, int_t)))),
+        Cons((ID.BinderId(int_mid, 4), T.mono_scheme(T.ty_fun_pure((int_pair, bool_t)))), bytes_binds)
         )
         )
     )
@@ -438,7 +541,7 @@ builtin_core_binds () = {
 pub validate_program : (C.CoreProgram, Bool) -> ValidationOutcome
 validate_program (prog, deny_assumed) = {
     let C.CoreProgram(dialect, ctors, globals, _) = prog
-    let all_ctors = append((ctors, builtin_core_ctors ()))
+    let all_ctors = append((ctors, append((builtin_core_ctors (), machine_core_ctors ()))))
     let binds = append((collect_global_binds((globals, Nil)), builtin_core_binds ()))
     let env = ValEnv(dialect, deny_assumed, all_ctors, binds)
     let errs = reverse(validate_globals((env, globals, Nil)))

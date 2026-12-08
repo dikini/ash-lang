@@ -20,8 +20,8 @@ pub type MethodInfo = MethodInfo(ID.MethodId, ID.InterfaceId, List<ID.TypeVarRec
 /// Interface prerequisite (`implies`) record: `(child_iface, parent_iface)`.
 pub type ImpliesInfo = ImpliesInfo(ID.InterfaceId, ID.InterfaceId)
 
-/// Implementation typing record with deterministic route ranks from `ImplFact`.
-pub type ImplInfo = ImplInfo(ID.ImplId, ID.InterfaceId, List<ID.TypeVarRecord>, List<T.Ty>, List<T.ConstraintTy>, Int, Int, Int)
+/// Implementation typing record with deterministic route ranks from `ImplFact` and lowered method binders.
+pub type ImplInfo = ImplInfo(ID.ImplId, ID.InterfaceId, List<ID.TypeVarRecord>, List<T.Ty>, List<T.ConstraintTy>, Int, Int, Int, List<(ID.MethodId, ID.BinderId)>)
 
 /// Effect operation typing record.
 pub type EffectOpInfo = EffectOpInfo(ID.OperationId, ID.EffectId, List<ID.TypeVarRecord>, T.Ty)
@@ -289,6 +289,34 @@ lookup_method_list (mid, xs) = match xs {
 pub lookup_method : (TypeEnv, ID.MethodId) -> Option<MethodInfo>
 lookup_method (TypeEnv(_, _, _, ms, _, _, _, _, _), mid) = lookup_method_list((mid, ms))
 
+lookup_pair_method : (ID.MethodId, List<(ID.MethodId, ID.BinderId)>) -> Option<ID.BinderId>
+lookup_pair_method (mid, xs) = match xs {
+    Nil => None
+    Cons(pair, rest) => {
+        let (other, bid) = pair
+        match ID.method_id_equal((mid, other)) {
+            true => Some(bid)
+            false => lookup_pair_method((mid, rest))
+        }
+    }
+}
+
+lookup_impl_method_list : (ID.ImplId, ID.MethodId, List<ImplInfo>) -> Option<ID.BinderId>
+lookup_impl_method_list (imp_id, mid, imps) = match imps {
+    Nil => None
+    Cons(ii, rest) => {
+        let ImplInfo(other, _, _, _, _, _, _, _, mb) = ii
+        match ID.impl_id_equal((imp_id, other)) {
+            true => lookup_pair_method((mid, mb))
+            false => lookup_impl_method_list((imp_id, mid, rest))
+        }
+    }
+}
+
+/// Looks up the lowered `CoreGlobal` binder ID for `(impl_id, method_id)`.
+pub lookup_impl_method : (TypeEnv, ID.ImplId, ID.MethodId) -> Option<ID.BinderId>
+lookup_impl_method (TypeEnv(_, _, _, _, _, imps, _, _, _), imp_id, mid) = lookup_impl_method_list((imp_id, mid, imps))
+
 /// Installs verified dependency exports into the typing environment (AD-0006).
 pub install_exports : (TypeEnv, List<CheckedModuleExport>) -> TypeEnv
 install_exports (env, exports) = match exports {
@@ -311,7 +339,7 @@ install_exports (env, exports) = match exports {
     }
 }
 
-/// Installs compiler-owned `@builtin.integer`, `@builtin.bytes`, and `@builtin.string` typed signatures.
+/// Installs compiler-owned `@builtin.{integer,bytes,string,machine}` typed signatures.
 pub with_builtin_env : TypeEnv -> TypeEnv
 with_builtin_env env = {
     let int_t = T.ty_int ()
@@ -366,5 +394,44 @@ with_builtin_env env = {
     let b10 = env_bind((b9, ID.BinderId(str_mid, 1), T.mono_scheme(T.ty_fun_pure((str_t, bytes_t)))))
     let b11 = env_bind((b10, ID.BinderId(str_mid, 2), T.mono_scheme(T.ty_fun_pure((bytes_t, dec_ty)))))
     let b12 = env_bind((b11, ID.BinderId(str_mid, 3), T.mono_scheme(T.ty_fun_pure((str_t, int_t)))))
-    env_bind((b12, ID.BinderId(str_mid, 4), T.mono_scheme(T.ty_fun_pure((str_pair, bool_t)))))
+    let b13 = env_bind((b12, ID.BinderId(str_mid, 4), T.mono_scheme(T.ty_fun_pure((str_pair, bool_t)))))
+    with_machine_i32_env(b13)
+}
+
+with_machine_i32_env : TypeEnv -> TypeEnv
+with_machine_i32_env env = {
+    let int_t = T.ty_int ()
+    let unit_t = T.ty_unit ()
+    let mid = ID.ModuleId(104)
+    let i32_nid = ID.NominalId(mid, 5, false)
+    let i32_t = T.TyNominal(i32_nid, Nil)
+    let i32_pair = T.TyTuple(Cons(i32_t, Cons(i32_t, Nil)))
+    let conv_nid = ID.NominalId(mid, 16, false)
+    let conv_ty = T.TyNominal(conv_nid, Nil)
+    let conv_ok = ID.ConstructorId(conv_nid, 0)
+    let conv_err = ID.ConstructorId(conv_nid, 1)
+    let arith_nid = ID.NominalId(mid, 17, false)
+    let arith_ty = T.TyNominal(arith_nid, Nil)
+    let arith_ok = ID.ConstructorId(arith_nid, 0)
+    let arith_zdiv = ID.ConstructorId(arith_nid, 1)
+    let arith_unrep = ID.ConstructorId(arith_nid, 2)
+    let fail_row = T.EffectRowTy(Cons(T.EffectInstanceTy(ID.EffectId(mid, 1), Nil), Nil), None)
+    let e1 = env_add_nominal((env, NominalInfo(i32_nid, false, Nil, Nil)))
+    let e2 = env_add_nominal((e1, NominalInfo(conv_nid, false, Nil, Cons(conv_ok, Cons(conv_err, Nil)))))
+    let e3 = env_add_ctor((e2, CtorInfo(conv_ok, conv_nid, Nil, Some(i32_t), conv_ty)))
+    let e4 = env_add_ctor((e3, CtorInfo(conv_err, conv_nid, Nil, None, conv_ty)))
+    let e5 = env_add_nominal((e4, NominalInfo(arith_nid, false, Nil, Cons(arith_ok, Cons(arith_zdiv, Cons(arith_unrep, Nil))))))
+    let e6 = env_add_ctor((e5, CtorInfo(arith_ok, arith_nid, Nil, Some(i32_t), arith_ty)))
+    let e7 = env_add_ctor((e6, CtorInfo(arith_zdiv, arith_nid, Nil, None, arith_ty)))
+    let e8 = env_add_ctor((e7, CtorInfo(arith_unrep, arith_nid, Nil, None, arith_ty)))
+    let b1 = env_bind((e8, ID.BinderId(mid, 1), T.mono_scheme(T.ty_fun_pure((int_t, conv_ty)))))
+    let b2 = env_bind((b1, ID.BinderId(mid, 2), T.mono_scheme(T.ty_fun_pure((i32_t, int_t)))))
+    let b3 = env_bind((b2, ID.BinderId(mid, 3), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))))
+    let b4 = env_bind((b3, ID.BinderId(mid, 4), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))))
+    let b5 = env_bind((b4, ID.BinderId(mid, 5), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))))
+    let b6 = env_bind((b5, ID.BinderId(mid, 6), T.mono_scheme(T.ty_fun_pure((i32_pair, i32_t)))))
+    let b7 = env_bind((b6, ID.BinderId(mid, 7), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))))
+    let b8 = env_bind((b7, ID.BinderId(mid, 8), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))))
+    let b9 = env_bind((b8, ID.BinderId(mid, 9), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))))
+    env_bind((b9, ID.BinderId(mid, 10), T.mono_scheme(T.ty_fun_pure((T.TyFun(unit_t, i32_t, fail_row), arith_ty)))))
 }

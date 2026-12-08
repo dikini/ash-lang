@@ -22,6 +22,7 @@ pub type Frame =
     | FrameLetBody(C.CorePattern, C.CoreExpr, V.Env, ByteSpan)
     | FrameMatchArms(List<C.CoreMatchArm>, V.Env, ByteSpan)
     | FrameScopeExit(ID.NominalId, ByteSpan)
+    | FrameMachineHandle(ByteSpan)
 
 /// Finite control-direction tag for compile-time state-machine algebra laws.
 pub type ControlMode =
