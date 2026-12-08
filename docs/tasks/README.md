@@ -9,9 +9,10 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Pending deliveries
 
-- [TASK-0098: Stage-1 parser milestone](TASK-0098-stage-1-parser.md)
-  authorizes `stage1/src/parse/`, `parse [--tree]` CLI/JSON support, pure
-  parser tests, and `767/767` `ash-diff compare parse` parity under
+- [TASK-0099: Stage-1 surface projection and name resolution](TASK-0099-stage-1-surface-projection-and-name-resolution.md)
+  authorizes the spanned surface AST, recovery-rejecting CST projection,
+  module-header and syntax-expansion boundary checkpoints, stable binder
+  identities, scope lookup, and focused front-end evidence under
   `--deny-assumed`.
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
   plans a separate source proposal over the accepted ordinary foundation.
@@ -39,6 +40,14 @@ uses that boundary in the proposed workspace and installed standard-library
 workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
+
+[TASK-0098: Stage-1 parser milestone](TASK-0098-stage-1-parser.md#verification-results)
+delivered the token-complete, error-bearing CST parser (`stage1/src/parse/`),
+`parse [--tree]` CLI/JSON output, seventeen registered pure test entries, and
+`767/767` parity on `ash-diff compare parse`, `parse --tree`, and `lex` on
+`main` at `1c2220ad` (source `dbcea2d9`, Stage-0 `0.1.2`,
+[AD-0005](../decisions/AD-0005-parser-architecture.md),
+[AD-0024](../decisions/AD-0024-stage-1-workspace-layout-and-scaffolding.md)).
 
 [TASK-0097: Stage-1 workspace scaffolding, documentation, and lexer milestone](TASK-0097-stage-1-scaffolding-and-lexer.md)
 established the `stage1/` compiler workspace, `stage1/Ash.toml`, agent
