@@ -1,0 +1,870 @@
+//! Stage-1 name resolution over expanded SurfaceModule and body-free ModuleSummary views.
+import @builtin.integer as I
+import @builtin.string as S
+import @std.core.option (Option, None, Some)
+import @std.data.list (List, Nil, Cons, append, reverse)
+import @stage1.source (ByteSpan)
+import @stage1.surface.ast as A
+import @stage1.resolve.ids as ID
+import @stage1.resolve.resolved as R
+import @stage1.resolve.env as E
+import @stage1.resolve.resolve_type as RT
+
+/// Allocator counters carried across Pass 1 and Pass 2/3.
+type Counters = Counters(Int, Int, Int, Int, Int, Int, Int, Int)
+
+init_counters : Unit -> Counters
+init_counters () = Counters(1, 1, 1, 1, 1, 1, 1, 1)
+
+/// Pre-allocated Pass 1 identity attached to each top-level declaration in source order.
+type PreDecl =
+    PreType(A.Decl, ID.NominalId, List<ID.ConstructorId>)
+    | PreNewtype(A.Decl, ID.NominalId, ID.ConstructorId)
+    | PreInterface(A.Decl, ID.InterfaceId, List<ID.MethodId>)
+    | PreEffect(A.Decl, ID.EffectId)
+    | PreImpl(A.Decl, ID.ImplId)
+    | PreGlobal(A.Decl, ID.BinderId)
+    | PreForeignAbstract(A.Decl, ID.NominalId)
+    | PreIndex(A.Decl, ID.NominalId)
+    | PreLaw(A.Decl, ID.LawId)
+    | PreOther(A.Decl)
+
+/// Resolves an expanded, recovery-free `SurfaceModule` against explicit dependency summaries plus compiler-owned `@builtin.*` summaries.
+pub resolve_module : (ID.ModuleId, A.SurfaceModule, List<String>, List<ID.ModuleSummary>) -> R.ResolveOutcome
+resolve_module (mod_id, surface, current_dir, dep_summaries) = {
+    let A.SurfaceModule(header, decls, sp) = surface
+    let all_summaries = append((dep_summaries, ID.builtin_summaries ()))
+    let env0 = E.install_header_imports((E.empty_env(mod_id), header, current_dir, all_summaries))
+    let (pre_decls, env1, c1) = allocate_decls((decls, env0, init_counters (), Nil))
+    let (rdecls, env2, _) = resolve_pre_decls((reverse(pre_decls), env1, c1, Nil))
+    let diags = E.env_diags(env2)
+    match diags {
+        Cons(_, _) => R.ResolveFailed(diags)
+        Nil => R.Resolved(R.ResolvedModule(mod_id, reverse(rdecls), E.env_effective_impls(env2), E.env_public_impls(env2), E.env_type_vars(env2), sp))
+    }
+}
+
+// --- Pass 1: Interleaved module-level identity allocation ---
+
+allocate_decls : (List<A.Decl>, E.ResolveEnv, Counters, List<PreDecl>) -> (List<PreDecl>, E.ResolveEnv, Counters)
+allocate_decls (decls, env, c, acc) = match decls {
+    Nil => (acc, env, c)
+    Cons(d, rest) => {
+        let (pd, env1, c1) = allocate_one_decl((d, env, c))
+        allocate_decls((rest, env1, c1, Cons(pd, acc)))
+    }
+}
+
+allocate_one_decl : (A.Decl, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+allocate_one_decl (decl, env, c) = match decl {
+    A.DeclType(_, name, _, ctors, _, _) => alloc_type_decl((decl, name, ctors, env, c))
+    A.DeclNewtype(_, name, _, ctor_name, _, _, _) => alloc_newtype_decl((decl, name, ctor_name, env, c))
+    A.DeclInterface(_, name, _, _, methods, _, _) => alloc_interface_decl((decl, name, methods, env, c))
+    A.DeclEffect(_, name, _, _, _, _) => alloc_effect_decl((decl, name, env, c))
+    A.DeclImpl(_, _, _, _, _, _, _, _) => alloc_impl_decl((decl, env, c))
+    A.DeclGlobal(_, _, name, _, _, _, _, _, _, _) => alloc_global_decl((decl, name, env, c))
+    A.DeclForeignAbstract(_, name, _, _) => alloc_foreign_abstract((decl, name, env, c))
+    A.DeclIndex(_, name, _) => alloc_index_decl((decl, name, env, c))
+    A.DeclLaw(_, _, _, _, _, _) => alloc_law_decl((decl, env, c))
+    _ => (PreOther(decl), env, c)
+}
+
+alloc_type_decl : (A.Decl, A.SpannedName, List<A.ConstructorDecl>, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_type_decl (decl, sn, ctors, env, c) = {
+    let A.SpannedName(w, sp, _) = sn
+    let Counters(no, io, eo, mo, ro, lo, lx, le) = c
+    let nid = ID.NominalId(E.env_module_id(env), no, false)
+    let env1 = E.define_module_type((env, w, E.TNominal(nid), sp, false))
+    let (cids, env2) = alloc_ctors((ctors, nid, 0, env1, Nil))
+    (PreType(decl, nid, reverse(cids)), env2, Counters(I.add((no, 1)), io, eo, mo, ro, lo, lx, le))
+}
+
+alloc_ctors : (List<A.ConstructorDecl>, ID.NominalId, Int, E.ResolveEnv, List<ID.ConstructorId>) -> (List<ID.ConstructorId>, E.ResolveEnv)
+alloc_ctors (ctors, nid, ord, env, acc) = match ctors {
+    Nil => (acc, env)
+    Cons(cd, rest) => {
+        let A.ConstructorDecl(sn, _, _) = cd
+        let A.SpannedName(w, sp, _) = sn
+        let cid = ID.ConstructorId(nid, ord)
+        let env1 = E.define_module_term((env, w, E.VConstructor(cid), R.LocalOrigin, sp, false))
+        alloc_ctors((rest, nid, I.add((ord, 1)), env1, Cons(cid, acc)))
+    }
+}
+
+alloc_newtype_decl : (A.Decl, A.SpannedName, A.SpannedName, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_newtype_decl (decl, sn, csn, env, c) = {
+    let A.SpannedName(w, sp, _) = sn
+    let A.SpannedName(cw, csp, _) = csn
+    let Counters(no, io, eo, mo, ro, lo, lx, le) = c
+    let nid = ID.NominalId(E.env_module_id(env), no, false)
+    let cid = ID.ConstructorId(nid, 0)
+    let env1 = E.define_module_type((env, w, E.TNominal(nid), sp, false))
+    let env2 = match S.equal((w, cw)) {
+        true => env1
+        false => E.add_diag((env1, R.ResolveDiagnostic("resolve.newtype-constructor-name", csp, Cons(sp, Nil), cw)))
+    }
+    let env3 = E.define_module_term((env2, cw, E.VConstructor(cid), R.LocalOrigin, csp, false))
+    (PreNewtype(decl, nid, cid), env3, Counters(I.add((no, 1)), io, eo, mo, ro, lo, lx, le))
+}
+
+alloc_interface_decl : (A.Decl, A.SpannedName, List<A.InterfaceMethod>, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_interface_decl (decl, sn, methods, env, c) = {
+    let A.SpannedName(w, sp, _) = sn
+    let Counters(no, io, eo, mo, ro, lo, lx, le) = c
+    let iid = ID.InterfaceId(E.env_module_id(env), io)
+    let env1 = E.define_module_type((env, w, E.TInterface(iid), sp, false))
+    let (mids, env2) = alloc_methods((methods, iid, 0, env1, Nil))
+    (PreInterface(decl, iid, reverse(mids)), env2, Counters(no, I.add((io, 1)), eo, mo, ro, lo, lx, le))
+}
+
+alloc_methods : (List<A.InterfaceMethod>, ID.InterfaceId, Int, E.ResolveEnv, List<ID.MethodId>) -> (List<ID.MethodId>, E.ResolveEnv)
+alloc_methods (methods, iid, ord, env, acc) = match methods {
+    Nil => (acc, env)
+    Cons(im, rest) => {
+        let A.InterfaceMethod(sn, _, _, _, _) = im
+        let A.SpannedName(w, sp, _) = sn
+        let mid = ID.MethodId(iid, ord)
+        let env1 = E.define_module_term((env, w, E.VMethod(mid), R.LocalOrigin, sp, false))
+        alloc_methods((rest, iid, I.add((ord, 1)), env1, Cons(mid, acc)))
+    }
+}
+
+alloc_effect_decl : (A.Decl, A.SpannedName, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_effect_decl (decl, sn, env, c) = {
+    let A.SpannedName(w, sp, _) = sn
+    let Counters(no, io, eo, mo, ro, lo, lx, le) = c
+    let eid = ID.EffectId(E.env_module_id(env), eo)
+    let env1 = E.define_module_type((env, w, E.TEffect(eid), sp, false))
+    (PreEffect(decl, eid), env1, Counters(no, io, I.add((eo, 1)), mo, ro, lo, lx, le))
+}
+
+alloc_impl_decl : (A.Decl, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_impl_decl (decl, env, c) = {
+    let Counters(no, io, eo, mo, ro, lo, lx, le) = c
+    let impl_id = ID.ImplId(E.env_module_id(env), mo)
+    (PreImpl(decl, impl_id), env, Counters(no, io, eo, I.add((mo, 1)), ro, lo, lx, le))
+}
+
+alloc_global_decl : (A.Decl, A.SpannedName, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_global_decl (decl, sn, env, c) = {
+    let A.SpannedName(w, sp, _) = sn
+    let (bid, env1) = E.alloc_binder(env)
+    let env2 = E.define_module_term((env1, w, E.VGlobal(bid), R.LocalOrigin, sp, false))
+    (PreGlobal(decl, bid), env2, c)
+}
+
+alloc_foreign_abstract : (A.Decl, A.SpannedName, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_foreign_abstract (decl, sn, env, c) = {
+    let A.SpannedName(w, sp, _) = sn
+    let Counters(no, io, eo, mo, ro, lo, lx, le) = c
+    let nid = ID.NominalId(E.env_module_id(env), no, false)
+    let env1 = E.define_module_type((env, w, E.TNominal(nid), sp, false))
+    (PreForeignAbstract(decl, nid), env1, Counters(I.add((no, 1)), io, eo, mo, ro, lo, lx, le))
+}
+
+alloc_index_decl : (A.Decl, A.SpannedName, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_index_decl (decl, sn, env, c) = {
+    let A.SpannedName(w, sp, _) = sn
+    let Counters(no, io, eo, mo, ro, lo, lx, le) = c
+    let nid = ID.NominalId(E.env_module_id(env), no, false)
+    let env1 = E.define_module_type((env, w, E.TNominal(nid), sp, false))
+    (PreIndex(decl, nid), env1, Counters(I.add((no, 1)), io, eo, mo, ro, lo, lx, le))
+}
+
+alloc_law_decl : (A.Decl, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_law_decl (decl, env, c) = {
+    let Counters(no, io, eo, mo, ro, lo, lx, le) = c
+    let lid = ID.LawId(E.env_module_id(env), lo)
+    (PreLaw(decl, lid), env, Counters(no, io, eo, mo, ro, I.add((lo, 1)), lx, le))
+}
+
+// --- Pass 2 & 3: Interleaved declaration & body resolution ---
+
+resolve_pre_decls : (List<PreDecl>, E.ResolveEnv, Counters, List<R.ResolvedDecl>) -> (List<R.ResolvedDecl>, E.ResolveEnv, Counters)
+resolve_pre_decls (pds, env, c, acc) = match pds {
+    Nil => (acc, env, c)
+    Cons(pd, rest) => {
+        let (rd, env1, c1) = resolve_one_pre_decl((pd, env, c))
+        resolve_pre_decls((rest, env1, c1, Cons(rd, acc)))
+    }
+}
+
+resolve_one_pre_decl : (PreDecl, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
+resolve_one_pre_decl (pd, env, c) = match pd {
+    PreType(d, nid, cids) => resolve_type_decl((d, nid, cids, env, c))
+    PreNewtype(d, nid, cid) => resolve_newtype_decl((d, nid, cid, env, c))
+    PreInterface(d, iid, mids) => resolve_interface_decl((d, iid, mids, env, c))
+    PreEffect(d, eid) => resolve_effect_decl((d, eid, env, c))
+    PreImpl(d, impl_id) => resolve_impl_decl((d, impl_id, env, c))
+    PreGlobal(d, bid) => resolve_global_decl((d, bid, env, c))
+    PreForeignAbstract(d, nid) => resolve_foreign_abstract_decl((d, nid, env, c))
+    PreIndex(d, nid) => resolve_index_decl((d, nid, env, c))
+    PreLaw(d, lid) => resolve_law_decl((d, lid, env, c))
+    PreOther(_) => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+resolve_type_decl : (A.Decl, ID.NominalId, List<ID.ConstructorId>, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
+resolve_type_decl (decl, nid, cids, env, c) = match decl {
+    A.DeclType(vis, sn, params, ctors, _, sp) => {
+        let A.SpannedName(w, _, _) = sn
+        let saved_ty = E.snapshot_types(env)
+        let saved_tm = E.snapshot_terms(env)
+        let (tv_recs, env1) = RT.bind_explicit_params((env, params, Nil))
+        let (rctors, env2) = resolve_ctors((ctors, cids, env1, Nil))
+        let env3 = E.restore_scopes((env2, saved_ty, saved_tm))
+        (R.RDeclType(vis, nid, w, tv_recs, reverse(rctors), sp), env3, c)
+    }
+    _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+resolve_ctors : (List<A.ConstructorDecl>, List<ID.ConstructorId>, E.ResolveEnv, List<R.ResolvedConstructor>) -> (List<R.ResolvedConstructor>, E.ResolveEnv)
+resolve_ctors (ctors, cids, env, acc) = match ctors {
+    Nil => (acc, env)
+    Cons(cd, crest) => match cids {
+        Nil => (acc, env)
+        Cons(cid, irest) => {
+            let A.ConstructorDecl(sn, payload_opt, sp) = cd
+            let A.SpannedName(w, _, _) = sn
+            let (rpayload, env1) = resolve_opt_type((env, payload_opt))
+            resolve_ctors((crest, irest, env1, Cons(R.ResolvedConstructor(cid, w, rpayload, sp), acc)))
+        }
+    }
+}
+
+resolve_newtype_decl : (A.Decl, ID.NominalId, ID.ConstructorId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
+resolve_newtype_decl (decl, nid, cid, env, c) = match decl {
+    A.DeclNewtype(vis, sn, params, _, repr, _, sp) => {
+        let A.SpannedName(w, _, _) = sn
+        let saved_ty = E.snapshot_types(env)
+        let saved_tm = E.snapshot_terms(env)
+        let (tv_recs, env1) = RT.bind_explicit_params((env, params, Nil))
+        let (rrepr, _, env2) = RT.resolve_type((env1, repr, "resolve.unknown-type"))
+        let env3 = E.restore_scopes((env2, saved_ty, saved_tm))
+        (R.RDeclNewtype(vis, nid, cid, w, tv_recs, rrepr, sp), env3, c)
+    }
+    _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+resolve_interface_decl : (A.Decl, ID.InterfaceId, List<ID.MethodId>, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
+resolve_interface_decl (decl, iid, mids, env, c) = match decl {
+    A.DeclInterface(vis, sn, params, _, methods, _, sp) => {
+        let A.SpannedName(w, _, _) = sn
+        let saved_ty = E.snapshot_types(env)
+        let saved_tm = E.snapshot_terms(env)
+        let (tv_recs, env1) = RT.bind_explicit_params((env, params, Nil))
+        let iface_names = tv_rec_names(tv_recs)
+        let (rmethods, env2) = resolve_methods((methods, mids, iface_names, env1, Nil))
+        let env3 = E.restore_scopes((env2, saved_ty, saved_tm))
+        (R.RDeclInterface(vis, iid, w, tv_recs, reverse(rmethods), sp), env3, c)
+    }
+    _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+resolve_methods : (List<A.InterfaceMethod>, List<ID.MethodId>, List<String>, E.ResolveEnv, List<R.ResolvedMethod>) -> (List<R.ResolvedMethod>, E.ResolveEnv)
+resolve_methods (methods, mids, iface_names, env, acc) = match methods {
+    Nil => (acc, env)
+    Cons(im, mrest) => match mids {
+        Nil => (acc, env)
+        Cons(mid, irest) => {
+            let A.InterfaceMethod(sn, mparams, has_exp, ty, sp) = im
+            let A.SpannedName(w, _, _) = sn
+            let saved_ty = E.snapshot_types(env)
+            let saved_tm = E.snapshot_terms(env)
+            let (mrecs, env1) = match has_exp {
+                true => RT.bind_explicit_params((env, mparams, iface_names))
+                false => (Nil, env)
+            }
+            let unk_reason = match has_exp {
+                true => "resolve.unknown-type"
+                false => "interface.method-parameter"
+            }
+            let (rty, used, env2) = RT.resolve_type((env1, ty, unk_reason))
+            let env3 = match has_exp {
+                true => RT.check_unused_params((env2, mrecs, used))
+                false => env2
+            }
+            let env4 = E.restore_scopes((env3, saved_ty, saved_tm))
+            resolve_methods((mrest, irest, iface_names, env4, Cons(R.ResolvedMethod(mid, w, mrecs, rty, sp), acc)))
+        }
+    }
+}
+
+resolve_effect_decl : (A.Decl, ID.EffectId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
+resolve_effect_decl (decl, eid, env, c) = match decl {
+    A.DeclEffect(vis, sn, params, _, _, sp) => {
+        let A.SpannedName(w, _, _) = sn
+        let saved_ty = E.snapshot_types(env)
+        let saved_tm = E.snapshot_terms(env)
+        let (tv_recs, env1) = RT.bind_explicit_params((env, params, Nil))
+        let env2 = E.restore_scopes((env1, saved_ty, saved_tm))
+        (R.RDeclEffect(vis, eid, w, tv_recs, sp), env2, c)
+    }
+    _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+resolve_impl_decl : (A.Decl, ID.ImplId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
+resolve_impl_decl (decl, impl_id, env, c) = match decl {
+    A.DeclImpl(vis, params, has_exp, head, prereqs, eqs, _, sp) => {
+        let saved_ty = E.snapshot_types(env)
+        let saved_tm = E.snapshot_terms(env)
+        let (tv_recs, env1) = match has_exp {
+            true => RT.bind_explicit_params((env, params, Nil))
+            false => RT.bind_implicit_impl_params((env, head))
+        }
+        let (rhead, head_used, env2) = RT.resolve_interface_app((env1, head, "resolve.unknown-type"))
+        let env3 = match has_exp {
+            true => RT.check_unused_params((env2, tv_recs, head_used))
+            false => env2
+        }
+        let (rprereqs, _, env4) = RT.resolve_interface_app_list((env3, prereqs, "impl.prerequisite-variable", Nil, Nil))
+        let R.ResolvedInterfaceApp(iid, _, _) = rhead
+        let is_pub = is_public_vis(vis)
+        let env5 = E.merge_impl_fact((env4, is_pub, ID.ImplFact(impl_id, iid, Nil, 0, 0, 0)))
+        let (rmethods, env6, c1) = resolve_impl_equations((eqs, impl_id, env5, c, Nil))
+        let env7 = E.restore_scopes((env6, saved_ty, saved_tm))
+        let reqs = tag_requirements((reverse(rprereqs), 0, 1))
+        (R.RDeclImpl(vis, impl_id, tv_recs, rhead, reqs, reverse(rmethods), sp), env7, c1)
+    }
+    _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+resolve_impl_equations : (List<A.Equation>, ID.ImplId, E.ResolveEnv, Counters, List<R.ResolvedImplMethod>) -> (List<R.ResolvedImplMethod>, E.ResolveEnv, Counters)
+resolve_impl_equations (eqs, impl_id, env, c, acc) = match eqs {
+    Nil => (acc, env, c)
+    Cons(eq, rest) => {
+        let A.Equation(A.SpannedName(w, msp, _), _, _, sp) = eq
+        let (mid, env1) = resolve_impl_method_head((env, w, msp))
+        let (hidden_bid, env2) = E.alloc_binder(env1)
+        let (req, env3, c1) = resolve_equation((eq, env2, c))
+        let rm = R.ResolvedImplMethod(ID.ImplMethodId(impl_id, mid), mid, hidden_bid, Cons(req, Nil), sp)
+        resolve_impl_equations((rest, impl_id, env3, c1, Cons(rm, acc)))
+    }
+}
+
+resolve_impl_method_head : (E.ResolveEnv, String, ByteSpan) -> (ID.MethodId, E.ResolveEnv)
+resolve_impl_method_head (env, w, sp) = {
+    let fallback = ID.MethodId(ID.InterfaceId(E.env_module_id(env), 0), 0)
+    match E.lookup_term((env, w)) {
+        None => (fallback, env)
+        Some(entry) => {
+            let E.TermEntry(_, target, _, _, _) = entry
+            match target {
+                E.VMethod(mid) => (mid, env)
+                _ => (fallback, env)
+            }
+        }
+    }
+}
+
+resolve_global_decl : (A.Decl, ID.BinderId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
+resolve_global_decl (decl, bid, env, c) = match decl {
+    A.DeclGlobal(vis, pres, sn, params, has_exp, ty, reqs, _, eqs, sp) => {
+        let A.SpannedName(w, nsp, _) = sn
+        let saved_ty = E.snapshot_types(env)
+        let saved_tm = E.snapshot_terms(env)
+        let (tv_recs, env1) = match has_exp {
+            true => RT.bind_explicit_params((env, params, Nil))
+            false => RT.bind_implicit_global_params((env, ty, reqs))
+        }
+        let (rty, u1, env2) = RT.resolve_type((env1, ty, "resolve.unknown-type"))
+        let (rreqs, u2, env3) = RT.resolve_interface_app_list((env2, reqs, "resolve.unknown-type", Nil, Nil))
+        let env4 = match has_exp {
+            true => RT.check_unused_params((env3, tv_recs, append((u1, u2))))
+            false => env3
+        }
+        let (reqs_out, env5, c1) = resolve_global_equations((eqs, w, nsp, env4, c, Nil))
+        let env6 = E.restore_scopes((env5, saved_ty, saved_tm))
+        let tagged_reqs = tag_requirements((reverse(rreqs), 1, 1))
+        (R.RDeclGlobal(vis, pres, bid, w, tv_recs, rty, tagged_reqs, reverse(reqs_out), sp), env6, c1)
+    }
+    _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+resolve_global_equations : (List<A.Equation>, String, ByteSpan, E.ResolveEnv, Counters, List<R.ResolvedEquation>) -> (List<R.ResolvedEquation>, E.ResolveEnv, Counters)
+resolve_global_equations (eqs, expected_name, sig_sp, env, c, acc) = match eqs {
+    Nil => (acc, env, c)
+    Cons(eq, rest) => {
+        let A.Equation(esn, _, _, _) = eq
+        let A.SpannedName(ew, esp, _) = esn
+        let env1 = match S.equal((ew, expected_name)) {
+            true => env
+            false => E.add_diag((env, R.ResolveDiagnostic("resolve.equation-name-mismatch", esp, Cons(sig_sp, Nil), ew)))
+        }
+        let (req, env2, c1) = resolve_equation((eq, env1, c))
+        resolve_global_equations((rest, expected_name, sig_sp, env2, c1, Cons(req, acc)))
+    }
+}
+
+resolve_foreign_abstract_decl : (A.Decl, ID.NominalId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
+resolve_foreign_abstract_decl (decl, nid, env, c) = match decl {
+    A.DeclForeignAbstract(vis, sn, params, sp) => {
+        let A.SpannedName(w, _, _) = sn
+        let saved_ty = E.snapshot_types(env)
+        let saved_tm = E.snapshot_terms(env)
+        let (tv_recs, env1) = RT.bind_explicit_params((env, params, Nil))
+        let env2 = E.restore_scopes((env1, saved_ty, saved_tm))
+        (R.RDeclForeignAbstract(vis, nid, w, tv_recs, sp), env2, c)
+    }
+    _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+resolve_index_decl : (A.Decl, ID.NominalId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
+resolve_index_decl (decl, nid, env, c) = match decl {
+    A.DeclIndex(vis, sn, sp) => {
+        let A.SpannedName(w, _, _) = sn
+        (R.RDeclIndex(vis, nid, w, sp), env, c)
+    }
+    _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+resolve_law_decl : (A.Decl, ID.LawId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
+resolve_law_decl (decl, lid, env, c) = match decl {
+    A.DeclLaw(vis, sn, params, _, _, sp) => {
+        let A.SpannedName(w, _, _) = sn
+        let saved_ty = E.snapshot_types(env)
+        let saved_tm = E.snapshot_terms(env)
+        let (tv_recs, env1) = RT.bind_explicit_params((env, params, Nil))
+        let env2 = E.restore_scopes((env1, saved_ty, saved_tm))
+        (R.RDeclLaw(vis, lid, w, tv_recs, sp), env2, c)
+    }
+    _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+// --- Equations, patterns, blocks, and expressions ---
+
+resolve_equation : (A.Equation, E.ResolveEnv, Counters) -> (R.ResolvedEquation, E.ResolveEnv, Counters)
+resolve_equation (eq, env, c) = {
+    let A.Equation(_, pats, body, sp) = eq
+    let saved_ty = E.snapshot_types(env)
+    let saved_tm = E.snapshot_terms(env)
+    let (rpats, binders, env1) = resolve_pattern_list((pats, env, Nil, Nil))
+    let env2 = install_pattern_binders((env1, binders))
+    let (rbody, env3, c1) = resolve_expr((body, env2, c))
+    let env4 = E.restore_scopes((env3, saved_ty, saved_tm))
+    (R.ResolvedEquation(reverse(rpats), rbody, sp), env4, c1)
+}
+
+type PatBinder = PatBinder(String, ID.BinderId, ByteSpan)
+
+resolve_pattern_list : (List<A.Pattern>, E.ResolveEnv, List<PatBinder>, List<R.ResolvedPattern>) -> (List<R.ResolvedPattern>, List<PatBinder>, E.ResolveEnv)
+resolve_pattern_list (pats, env, binders, acc) = match pats {
+    Nil => (acc, binders, env)
+    Cons(p, rest) => {
+        let (rp, b1, env1) = resolve_pattern((p, env, binders))
+        resolve_pattern_list((rest, env1, b1, Cons(rp, acc)))
+    }
+}
+
+resolve_pattern : (A.Pattern, E.ResolveEnv, List<PatBinder>) -> (R.ResolvedPattern, List<PatBinder>, E.ResolveEnv)
+resolve_pattern (pat, env, binders) = match pat {
+    A.PatWildcard(sp) => (R.RPatWildcard(sp), binders, env)
+    A.PatBool(b, sp) => (R.RPatBool(b, sp), binders, env)
+    A.PatUnit(sp) => (R.RPatUnit(sp), binders, env)
+    A.PatVar(sn) => {
+        let A.SpannedName(w, sp, _) = sn
+        resolve_pat_var((w, sp, env, binders))
+    }
+    A.PatConstructor(ref, args, sp) => resolve_pat_ctor((ref, args, sp, env, binders))
+    A.PatTuple(items, sp) => {
+        let (ritems, b1, env1) = resolve_pattern_list((items, env, binders, Nil))
+        (R.RPatTuple(reverse(ritems), sp), b1, env1)
+    }
+    A.PatTyped(inner, ty, sp) => {
+        let (rinner, b1, env1) = resolve_pattern((inner, env, binders))
+        let (rty, _, env2) = RT.resolve_type((env1, ty, "resolve.unknown-type"))
+        (R.RPatTyped(rinner, rty, sp), b1, env2)
+    }
+}
+
+resolve_pat_var : (String, ByteSpan, E.ResolveEnv, List<PatBinder>) -> (R.ResolvedPattern, List<PatBinder>, E.ResolveEnv)
+resolve_pat_var (w, sp, env, binders) = {
+    let (bid, env1) = E.alloc_binder(env)
+    let env2 = match find_pat_binder((binders, w)) {
+        Some(prev_sp) => E.add_diag((env1, R.ResolveDiagnostic("resolve.duplicate-pattern-binder", sp, Cons(prev_sp, Nil), w)))
+        None => env1
+    }
+    (R.RPatVar(bid, w, sp), Cons(PatBinder(w, bid, sp), binders), env2)
+}
+
+resolve_pat_ctor : (A.NameRef, List<A.Pattern>, ByteSpan, E.ResolveEnv, List<PatBinder>) -> (R.ResolvedPattern, List<PatBinder>, E.ResolveEnv)
+resolve_pat_ctor (ref, args, sp, env, binders) = {
+    let (cid, env1) = resolve_ctor_ref((env, ref, sp))
+    let (rargs, b1, env2) = resolve_pattern_list((args, env1, binders, Nil))
+    (R.RPatConstructor(cid, reverse(rargs), sp), b1, env2)
+}
+
+resolve_ctor_ref : (E.ResolveEnv, A.NameRef, ByteSpan) -> (ID.ConstructorId, E.ResolveEnv)
+resolve_ctor_ref (env, ref, sp) = {
+    let fallback = ID.ConstructorId(ID.NominalId(E.env_module_id(env), 0, false), 0)
+    match ref {
+        A.Unqualified(sn) => {
+            let A.SpannedName(w, nsp, _) = sn
+            resolve_unqualified_ctor((env, fallback, w, nsp))
+        }
+        A.Qualified(al_sn, mem_sn, _) => {
+            let A.SpannedName(al, asp, _) = al_sn
+            let A.SpannedName(mem, msp, _) = mem_sn
+            resolve_qualified_ctor((env, fallback, al, asp, mem, msp))
+        }
+    }
+}
+
+resolve_unqualified_ctor : (E.ResolveEnv, ID.ConstructorId, String, ByteSpan) -> (ID.ConstructorId, E.ResolveEnv)
+resolve_unqualified_ctor (env, fallback, w, nsp) = match E.lookup_term((env, w)) {
+    None => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-name", nsp, Nil, w))))
+    Some(entry) => {
+        let E.TermEntry(_, target, _, _, _) = entry
+        match target {
+            E.VConstructor(cid) => (cid, env)
+            _ => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-name", nsp, Nil, w))))
+        }
+    }
+}
+
+resolve_qualified_ctor : (E.ResolveEnv, ID.ConstructorId, String, ByteSpan, String, ByteSpan) -> (ID.ConstructorId, E.ResolveEnv)
+resolve_qualified_ctor (env, fallback, al, asp, mem, msp) = match E.lookup_alias((env, al)) {
+    None => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-name", asp, Nil, al))))
+    Some(al_entry) => {
+        let E.AliasEntry(_, summary, _) = al_entry
+        match E.summary_find_ctor((summary, mem)) {
+            None => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unavailable-export", msp, Nil, mem))))
+            Some(ce) => {
+                let ID.ConstructorExport(_, cid, _, accessible, _) = ce
+                match accessible {
+                    true => (cid, env)
+                    false => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.opaque-constructor", msp, Nil, mem))))
+                }
+            }
+        }
+    }
+}
+
+install_pattern_binders : (E.ResolveEnv, List<PatBinder>) -> E.ResolveEnv
+install_pattern_binders (env, binders) = match binders {
+    Nil => env
+    Cons(pb, rest) => {
+        let PatBinder(w, bid, sp) = pb
+        install_pattern_binders((E.push_local_term((env, w, E.VLocal(bid), sp)), rest))
+    }
+}
+
+resolve_expr : (A.Expr, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_expr (expr, env, c) = match expr {
+    A.ExprInt(d, sp) => (R.RExprInt(d, sp), env, c)
+    A.ExprFloat(f, sp) => (R.RExprFloat(f, sp), env, c)
+    A.ExprString(s, sp) => (R.RExprString(s, sp), env, c)
+    A.ExprBool(b, sp) => (R.RExprBool(b, sp), env, c)
+    A.ExprUnit(sp) => (R.RExprUnit(sp), env, c)
+    A.ExprHole(sn, sp) => {
+        let A.SpannedName(w, _, _) = sn
+        (R.RExprHole(w, sp), env, c)
+    }
+    A.ExprVar(ref) => resolve_var_expr((ref, env, c))
+    A.ExprParen(inner, _) => resolve_expr((inner, env, c))
+    A.ExprTuple(items, sp) => {
+        let (ritems, env1, c1) = resolve_expr_list((items, env, c, Nil))
+        (R.RExprTuple(reverse(ritems), sp), env1, c1)
+    }
+    A.ExprApp(f, a, sp) => {
+        let (rf, env1, c1) = resolve_expr((f, env, c))
+        let (ra, env2, c2) = resolve_expr((a, env1, c1))
+        (R.RExprApp(rf, ra, sp), env2, c2)
+    }
+    A.ExprInfix(op, l, r, sp, _) => {
+        let (rl, env1, c1) = resolve_expr((l, env, c))
+        let (rr, env2, c2) = resolve_expr((r, env1, c1))
+        (R.RExprInfix(op, rl, rr, sp), env2, c2)
+    }
+    A.ExprLambda(pats, ret, body, sp) => resolve_lambda((pats, ret, body, sp, env, c))
+    A.ExprBlock(items, res, sp) => resolve_block((items, res, sp, env, c))
+    A.ExprMatch(scrut, arms, sp) => resolve_match((scrut, arms, sp, env, c))
+    A.ExprScope(sn, body, sp) => resolve_scope_expr((sn, body, sp, env, c))
+    _ => (R.RExprUnit(ByteSpan(0, 0)), env, c)
+}
+
+resolve_var_expr : (A.NameRef, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_var_expr (ref, env, c) = match ref {
+    A.Unqualified(sn) => {
+        let A.SpannedName(w, sp, _) = sn
+        resolve_unqualified_term((w, sp, env, c))
+    }
+    A.Qualified(al_sn, mem_sn, qsp) => {
+        let A.SpannedName(al, asp, _) = al_sn
+        let A.SpannedName(mem, msp, _) = mem_sn
+        resolve_qualified_term((al, asp, mem, msp, qsp, env, c))
+    }
+}
+
+resolve_unqualified_term : (String, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_unqualified_term (w, sp, env, c) = match E.lookup_term((env, w)) {
+    None => (R.RExprUnit(sp), E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-name", sp, Nil, w))), c)
+    Some(entry) => {
+        let E.TermEntry(_, target, prov, _, _) = entry
+        (R.RExprRef(term_target_to_ref((target, prov, sp))), env, c)
+    }
+}
+
+resolve_qualified_term : (String, ByteSpan, String, ByteSpan, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_qualified_term (al, asp, mem, msp, qsp, env, c) = match E.lookup_alias((env, al)) {
+    None => (R.RExprUnit(qsp), E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-name", asp, Nil, al))), c)
+    Some(al_entry) => {
+        let E.AliasEntry(_, summary, al_sp) = al_entry
+        resolve_summary_term((summary, al, al_sp, mem, msp, qsp, env, c))
+    }
+}
+
+resolve_summary_term : (ID.ModuleSummary, String, ByteSpan, String, ByteSpan, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_summary_term (summary, al, al_sp, mem, msp, qsp, env, c) = {
+    let prov = R.CompleteImportOrigin(al, al_sp)
+    match E.summary_find_global((summary, mem)) {
+        Some(ge) => {
+            let ID.GlobalExport(_, bid, _) = ge
+            (R.RExprRef(R.RefBinder(bid, prov, qsp)), env, c)
+        }
+        None => resolve_summary_method_or_ctor((summary, prov, mem, msp, qsp, env, c))
+    }
+}
+
+resolve_summary_method_or_ctor : (ID.ModuleSummary, R.ImportProvenance, String, ByteSpan, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_summary_method_or_ctor (summary, prov, mem, msp, qsp, env, c) = match E.summary_find_method((summary, mem)) {
+    Some(me) => {
+        let ID.MethodExport(_, mid, _, _) = me
+        (R.RExprRef(R.RefMethod(mid, prov, qsp)), env, c)
+    }
+    None => resolve_summary_ctor((summary, prov, mem, msp, qsp, env, c))
+}
+
+resolve_summary_ctor : (ID.ModuleSummary, R.ImportProvenance, String, ByteSpan, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_summary_ctor (summary, prov, mem, msp, qsp, env, c) = match E.summary_find_ctor((summary, mem)) {
+    None => (R.RExprUnit(qsp), E.add_diag((env, R.ResolveDiagnostic("resolve.unavailable-export", msp, Nil, mem))), c)
+    Some(ce) => {
+        let ID.ConstructorExport(_, cid, _, accessible, _) = ce
+        match accessible {
+            true => (R.RExprRef(R.RefConstructor(cid, prov, qsp)), env, c)
+            false => (R.RExprUnit(qsp), E.add_diag((env, R.ResolveDiagnostic("resolve.opaque-constructor", msp, Nil, mem))), c)
+        }
+    }
+}
+
+term_target_to_ref : (E.TermTarget, R.ImportProvenance, ByteSpan) -> R.ResolvedTermRef
+term_target_to_ref (target, prov, sp) = match target {
+    E.VLocal(bid) => R.RefBinder(bid, prov, sp)
+    E.VGlobal(bid) => R.RefBinder(bid, prov, sp)
+    E.VConstructor(cid) => R.RefConstructor(cid, prov, sp)
+    E.VMethod(mid) => R.RefMethod(mid, prov, sp)
+}
+
+resolve_lambda : (List<A.Pattern>, Option<A.TypeExpr>, A.Expr, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_lambda (pats, ret, body, sp, env, c) = {
+    let saved_ty = E.snapshot_types(env)
+    let saved_tm = E.snapshot_terms(env)
+    let (rpats, binders, env1) = resolve_pattern_list((pats, env, Nil, Nil))
+    let (rret, env2) = resolve_opt_type((env1, ret))
+    let env3 = install_pattern_binders((env2, binders))
+    let (rbody, env4, c1) = resolve_expr((body, env3, c))
+    let env5 = E.restore_scopes((env4, saved_ty, saved_tm))
+    (R.RExprLambda(reverse(rpats), rret, rbody, sp), env5, c1)
+}
+
+resolve_block : (List<A.BlockItem>, A.Expr, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_block (items, res, sp, env, c) = {
+    let saved_ty = E.snapshot_types(env)
+    let saved_tm = E.snapshot_terms(env)
+    let (ritems, env1, c1) = resolve_block_items((items, env, c, Nil))
+    let (rres, env2, c2) = resolve_expr((res, env1, c1))
+    let env3 = E.restore_scopes((env2, saved_ty, saved_tm))
+    (R.RExprBlock(reverse(ritems), rres, sp), env3, c2)
+}
+
+resolve_block_items : (List<A.BlockItem>, E.ResolveEnv, Counters, List<R.ResolvedBlockItem>) -> (List<R.ResolvedBlockItem>, E.ResolveEnv, Counters)
+resolve_block_items (items, env, c, acc) = match items {
+    Nil => (acc, env, c)
+    Cons(item, rest) => {
+        let (ritem, env1, c1) = resolve_block_item((item, env, c))
+        resolve_block_items((rest, env1, c1, Cons(ritem, acc)))
+    }
+}
+
+resolve_block_item : (A.BlockItem, E.ResolveEnv, Counters) -> (R.ResolvedBlockItem, E.ResolveEnv, Counters)
+resolve_block_item (item, env, c) = match item {
+    A.BlockLet(pat, ann, rhs, sp) => {
+        let (rrhs, env1, c1) = resolve_expr((rhs, env, c))
+        let (rann, env2) = resolve_opt_type((env1, ann))
+        let (rpat, binders, env3) = resolve_pattern((pat, env2, Nil))
+        let env4 = install_pattern_binders((env3, binders))
+        (R.RBlockLet(rpat, rann, rrhs, sp), env4, c1)
+    }
+    A.BlockLetRec(members, sp) => resolve_let_rec((members, sp, env, c))
+    A.BlockNewtype(name, params, ctor_name, repr, sp) => resolve_local_newtype((name, params, ctor_name, repr, sp, env, c))
+    A.BlockLexicalEvidence(head, eqs, sp) => resolve_lexical_evidence((head, eqs, sp, env, c))
+    A.BlockAssume(_, sp) => (R.RBlockAssume(sp), env, c)
+}
+
+resolve_let_rec : (List<A.RecBinding>, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedBlockItem, E.ResolveEnv, Counters)
+resolve_let_rec (members, sp, env, c) = {
+    let (bids, env1) = alloc_rec_members((members, env, Nil, Nil))
+    let (rmembers, env2, c1) = resolve_rec_bodies((members, reverse(bids), env1, c, Nil))
+    (R.RBlockLetRec(reverse(rmembers), sp), env2, c1)
+}
+
+alloc_rec_members : (List<A.RecBinding>, E.ResolveEnv, List<String>, List<ID.BinderId>) -> (List<ID.BinderId>, E.ResolveEnv)
+alloc_rec_members (members, env, seen, acc) = match members {
+    Nil => (acc, env)
+    Cons(rb, rest) => {
+        let A.RecBinding(sn, _, _, _) = rb
+        let A.SpannedName(w, sp, _) = sn
+        let (bid, env1) = E.alloc_binder(env)
+        let env2 = match str_in_list((seen, w)) {
+            true => E.add_diag((env1, R.ResolveDiagnostic("resolve.duplicate-global", sp, Nil, w)))
+            false => env1
+        }
+        let env3 = E.push_local_term((env2, w, E.VLocal(bid), sp))
+        alloc_rec_members((rest, env3, Cons(w, seen), Cons(bid, acc)))
+    }
+}
+
+resolve_rec_bodies : (List<A.RecBinding>, List<ID.BinderId>, E.ResolveEnv, Counters, List<R.ResolvedRecBinding>) -> (List<R.ResolvedRecBinding>, E.ResolveEnv, Counters)
+resolve_rec_bodies (members, bids, env, c, acc) = match members {
+    Nil => (acc, env, c)
+    Cons(rb, mrest) => match bids {
+        Nil => (acc, env, c)
+        Cons(bid, brest) => {
+            let A.RecBinding(sn, ann, rhs, sp) = rb
+            let A.SpannedName(w, _, _) = sn
+            let (rann, env1) = resolve_opt_type((env, ann))
+            let (rrhs, env2, c1) = resolve_expr((rhs, env1, c))
+            resolve_rec_bodies((mrest, brest, env2, c1, Cons(R.ResolvedRecBinding(bid, w, rann, rrhs, sp), acc)))
+        }
+    }
+}
+
+resolve_local_newtype : (A.SpannedName, List<A.TypeParam>, A.SpannedName, A.TypeExpr, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedBlockItem, E.ResolveEnv, Counters)
+resolve_local_newtype (sn, params, csn, repr, bsp, env, c) = {
+    let A.SpannedName(w, sp, _) = sn
+    let A.SpannedName(cw, csp, _) = csn
+    let Counters(no, io, eo, mo, ro, lo, lx, le) = c
+    let nid = ID.NominalId(E.env_module_id(env), lx, true)
+    let cid = ID.ConstructorId(nid, 0)
+    let env1 = match S.equal((w, cw)) {
+        true => env
+        false => E.add_diag((env, R.ResolveDiagnostic("resolve.newtype-constructor-name", csp, Cons(sp, Nil), cw)))
+    }
+    let saved_ty = E.snapshot_types(env1)
+    let saved_tm = E.snapshot_terms(env1)
+    let (tv_recs, env2) = RT.bind_explicit_params((env1, params, Nil))
+    let (rrepr, _, env3) = RT.resolve_type((env2, repr, "resolve.unknown-type"))
+    let env4 = E.restore_scopes((env3, saved_ty, saved_tm))
+    let env5 = E.push_local_type((env4, w, E.TNominal(nid), sp))
+    let env6 = E.push_local_term((env5, cw, E.VConstructor(cid), csp))
+    (R.RBlockNewtype(nid, cid, tv_recs, rrepr, bsp), env6, Counters(no, io, eo, mo, ro, lo, I.add((lx, 1)), le))
+}
+
+resolve_lexical_evidence : (A.InterfaceApp, List<A.Equation>, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedBlockItem, E.ResolveEnv, Counters)
+resolve_lexical_evidence (head, eqs, sp, env, c) = {
+    let Counters(no, io, eo, mo, ro, lo, lx, le) = c
+    let ev_id = ID.LexicalEvidenceId(E.env_module_id(env), le)
+    let (rhead, _, env1) = RT.resolve_interface_app((env, head, "resolve.unknown-type"))
+    let fake_impl = ID.ImplId(E.env_module_id(env1), 0)
+    let (rmethods, env2, c1) = resolve_impl_equations((eqs, fake_impl, env1, Counters(no, io, eo, mo, ro, lo, lx, I.add((le, 1))), Nil))
+    (R.RBlockLexicalEvidence(ev_id, rhead, reverse(rmethods), sp), env2, c1)
+}
+
+resolve_scope_expr : (A.SpannedName, A.Expr, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_scope_expr (sn, body, sp, env, c) = {
+    let A.SpannedName(w, nsp, _) = sn
+    let Counters(no, io, eo, mo, ro, lo, lx, le) = c
+    let sid = ID.NominalId(E.env_module_id(env), lx, true)
+    let saved_ty = E.snapshot_types(env)
+    let saved_tm = E.snapshot_terms(env)
+    let env1 = E.push_local_type((env, w, E.TNominal(sid), nsp))
+    let (rbody, env2, c1) = resolve_expr((body, env1, Counters(no, io, eo, mo, ro, lo, I.add((lx, 1)), le)))
+    let env3 = E.restore_scopes((env2, saved_ty, saved_tm))
+    (R.RExprScope(sid, w, rbody, sp), env3, c1)
+}
+
+resolve_match : (A.Expr, List<A.MatchArm>, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_match (scrut, arms, sp, env, c) = {
+    let (rscrut, env1, c1) = resolve_expr((scrut, env, c))
+    let (rarms, env2, c2) = resolve_match_arms((arms, env1, c1, Nil))
+    (R.RExprMatch(rscrut, reverse(rarms), sp), env2, c2)
+}
+
+resolve_match_arms : (List<A.MatchArm>, E.ResolveEnv, Counters, List<R.ResolvedMatchArm>) -> (List<R.ResolvedMatchArm>, E.ResolveEnv, Counters)
+resolve_match_arms (arms, env, c, acc) = match arms {
+    Nil => (acc, env, c)
+    Cons(arm, rest) => {
+        let A.MatchArm(pat, body, sp) = arm
+        let saved_ty = E.snapshot_types(env)
+        let saved_tm = E.snapshot_terms(env)
+        let (rpat, binders, env1) = resolve_pattern((pat, env, Nil))
+        let env2 = install_pattern_binders((env1, binders))
+        let (rbody, env3, c1) = resolve_expr((body, env2, c))
+        let env4 = E.restore_scopes((env3, saved_ty, saved_tm))
+        resolve_match_arms((rest, env4, c1, Cons(R.ResolvedMatchArm(rpat, rbody, sp), acc)))
+    }
+}
+
+resolve_expr_list : (List<A.Expr>, E.ResolveEnv, Counters, List<R.ResolvedExpr>) -> (List<R.ResolvedExpr>, E.ResolveEnv, Counters)
+resolve_expr_list (exprs, env, c, acc) = match exprs {
+    Nil => (acc, env, c)
+    Cons(e, rest) => {
+        let (re, env1, c1) = resolve_expr((e, env, c))
+        resolve_expr_list((rest, env1, c1, Cons(re, acc)))
+    }
+}
+
+resolve_opt_type : (E.ResolveEnv, Option<A.TypeExpr>) -> (Option<R.ResolvedType>, E.ResolveEnv)
+resolve_opt_type (env, opt) = match opt {
+    None => (None, env)
+    Some(ty) => {
+        let (rt, _, env1) = RT.resolve_type((env, ty, "resolve.unknown-type"))
+        (Some(rt), env1)
+    }
+}
+
+// --- Small helpers ---
+
+tag_requirements : (List<R.ResolvedInterfaceApp>, Int, Int) -> List<R.ResolvedRequirement>
+tag_requirements (apps, owner_ord, ord) = match apps {
+    Nil => Nil
+    Cons(app, rest) => {
+        let R.ResolvedInterfaceApp(_, _, sp) = app
+        Cons(R.ResolvedRequirement(ID.RequirementId(owner_ord, ord), app, sp), tag_requirements((rest, owner_ord, I.add((ord, 1)))))
+    }
+}
+
+tv_rec_names : List<ID.TypeVarRecord> -> List<String>
+tv_rec_names recs = match recs {
+    Nil => Nil
+    Cons(r, rest) => {
+        let ID.TypeVarRecord(_, name, _, _) = r
+        Cons(name, tv_rec_names(rest))
+    }
+}
+
+is_public_vis : A.Visibility -> Bool
+is_public_vis v = match v {
+    A.Public => true
+    _ => false
+}
+
+find_pat_binder : (List<PatBinder>, String) -> Option<ByteSpan>
+find_pat_binder (binders, name) = match binders {
+    Nil => None
+    Cons(pb, rest) => {
+        let PatBinder(w, _, sp) = pb
+        match S.equal((w, name)) {
+            true => Some(sp)
+            false => find_pat_binder((rest, name))
+        }
+    }
+}
+
+str_in_list : (List<String>, String) -> Bool
+str_in_list (list, target) = match list {
+    Nil => false
+    Cons(s, rest) => match S.equal((s, target)) {
+        true => true
+        false => str_in_list((rest, target))
+    }
+}

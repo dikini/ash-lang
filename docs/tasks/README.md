@@ -9,11 +9,6 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Pending deliveries
 
-- [TASK-0099: Stage-1 surface projection and name resolution](TASK-0099-stage-1-surface-projection-and-name-resolution.md)
-  authorizes the spanned surface AST, recovery-rejecting CST projection,
-  module-header and syntax-expansion boundary checkpoints, stable binder
-  identities, scope lookup, and focused front-end evidence under
-  `--deny-assumed`.
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
   plans a separate source proposal over the accepted ordinary foundation.
 - [TASK-0069: Effects and Resources Foundation Proofs](TASK-0069-effects-foundation-proof-correspondence.md)
@@ -40,6 +35,17 @@ uses that boundary in the proposed workspace and installed standard-library
 workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
+
+[TASK-0099: Stage-1 surface projection and name resolution](TASK-0099-stage-1-surface-projection-and-name-resolution.md)
+delivered the spanned recovery-free surface AST and CST projection
+(`stage1/src/surface/`), fixed module-header discovery and acyclic dependency
+ordering (`stage1/src/module/`), immutable `MatcherEnv` and pre-resolution
+template expansion boundary (`stage1/src/expand/`), stable binder identities,
+`@builtin.*` summaries, and name resolution (`stage1/src/resolve/`), with
+`24/24` passing pure tests under `--deny-assumed` and `767/767` parity on
+`ash-diff compare lex`, `parse`, and `parse --tree`
+([AD-0005](../decisions/AD-0005-parser-architecture.md),
+[AD-0006](../decisions/AD-0006-front-end-semantic-boundaries.md)).
 
 [TASK-0098: Stage-1 parser milestone](TASK-0098-stage-1-parser.md#verification-results)
 delivered the token-complete, error-bearing CST parser (`stage1/src/parse/`),

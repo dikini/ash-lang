@@ -24,19 +24,35 @@ stage1/
 │   ├── lex/
 │   │   ├── token.ash        # Tokens, lexical diagnostics and `Lexed`
 │   │   └── lexer.ash        # Delimiter-aware lexer
-│   └── parse/
-│       ├── cst.ash          # Concrete nodes, events, recovery facts and `Parsed`
-│       ├── state.ash        # Pure cursor, bounded events and CST construction
-│       ├── parser.ash       # Recursive descent and Pratt precedence parsing
-│       ├── matcher.ash      # Restricted matcher FIRST/FOLLOW validation
-│       └── limits.ash       # Composed quotation depth validation
-├── tests/                  # Pure lexer, grammar, recovery and CLI entries
+│   ├── parse/
+│   │   ├── cst.ash          # Concrete nodes, events, recovery facts and `Parsed`
+│   │   ├── state.ash        # Pure cursor, bounded events and CST construction
+│   │   ├── parser.ash       # Recursive descent and Pratt precedence parsing
+│   │   ├── matcher.ash      # Restricted matcher FIRST/FOLLOW validation
+│   │   └── limits.ash       # Composed quotation depth validation
+│   ├── surface/
+│   │   ├── ast.ash          # Recovery-free spanned surface AST and provenance
+│   │   ├── cst_util.ash     # CST traversal, span helpers, and recovery scan
+│   │   ├── project_type.ash # Kind, type, effect-row, and pattern projection
+│   │   ├── project_expr.ash # Expression, block, equation, and contract projection
+│   │   └── project.ash      # Recovery-rejecting `Parsed` -> `SurfaceModule` projection
+│   ├── module/
+│   │   └── header.ash       # Fixed import-header discovery, canonical paths, acyclic graph
+│   ├── expand/
+│   │   ├── syntax_env.ash   # Immutable `MatcherEnv` and header-time syntax selection checks
+│   │   └── expand.ash       # Pre-resolution template expansion and procedural-transformer gate
+│   └── resolve/
+│       ├── ids.ash          # Stable front-end IDs, `ModuleSummary`, and `@builtin.*` views
+│       ├── resolved.ash     # Spanned `ResolvedModule` and structured `ResolveDiagnostic`
+│       ├── env.ash          # Scope tables, import installation, and impl route ranking
+│       ├── resolve_type.ash # Type, kind, support, interface-app, and type-param resolution
+│       └── resolve.ash      # Interleaved declaration identity allocation and body resolution
+├── tests/                   # Pure lexer, parser, projection, header/expansion, and resolution entries
 └── build/                   # Ignored build outputs (`libstage1_posix.a`, `ash1`)
 ```
 
-Future pipeline directories (`src/resolve/`, `src/types/`,
-`src/core/`, `src/eval/`, `src/emit/`) are added only when their corresponding
-milestone tasks begin.
+Future pipeline directories (`src/types/`, `src/core/`, `src/eval/`,
+`src/emit/`) are added only when their corresponding milestone tasks begin.
 
 ## Commands
 
@@ -107,7 +123,7 @@ later compiler stages.
 Check four-space Ash source indentation before committing:
 
 ```bash
-python3 tools/ash_indent.py --check stage1/src/*.ash stage1/src/lex/*.ash stage1/src/parse/*.ash stage1/tests/*.ash
+python3 tools/ash_indent.py --check stage1/src/*.ash stage1/src/*/*.ash stage1/tests/*.ash
 ```
 
 ## Further reading

@@ -1,0 +1,129 @@
+//! Spanned resolved surface AST and structured resolution diagnostics (AD-0006).
+import @std.core.option (Option)
+import @std.data.list (List)
+import @stage1.source (ByteSpan)
+import @stage1.surface.ast as A
+import @stage1.resolve.ids as ID
+
+/// Structured name-resolution failure independent from diagnostic rendering.
+pub type ResolveDiagnostic = ResolveDiagnostic(String, ByteSpan, List<ByteSpan>, String)
+
+/// Exact import provenance for a resolved imported occurrence.
+pub type ImportProvenance =
+    LocalOrigin
+    | CompleteImportOrigin(String, ByteSpan)
+    | TargetedImportOrigin(String, ByteSpan)
+
+/// Resolved term occurrence (distinct from spelling).
+pub type ResolvedTermRef =
+    RefBinder(ID.BinderId, ImportProvenance, ByteSpan)
+    | RefConstructor(ID.ConstructorId, ImportProvenance, ByteSpan)
+    | RefMethod(ID.MethodId, ImportProvenance, ByteSpan)
+
+/// Resolved type-head occurrence.
+pub type ResolvedTypeRef =
+    RefPrimitive(A.PrimitiveType, ByteSpan)
+    | RefNominal(ID.NominalId, ByteSpan)
+    | RefTypeVar(ID.TypeVariableId, ByteSpan)
+
+/// Resolved effect instance.
+pub type ResolvedEffectInstance = ResolvedEffectInstance(ID.EffectId, List<ResolvedType>, ByteSpan)
+
+/// Resolved effect row.
+pub type ResolvedEffectRow = ResolvedEffectRow(List<ResolvedEffectInstance>, Option<ID.TypeVariableId>, ByteSpan)
+
+/// Resolved support bound.
+pub type ResolvedSupportBound =
+    RSupportScope(ID.NominalId, ByteSpan)
+    | RSupportProjection(ID.TypeVariableId, ByteSpan)
+
+/// Resolved interface application retaining its complete ordered argument vector.
+pub type ResolvedInterfaceApp = ResolvedInterfaceApp(ID.InterfaceId, List<ResolvedType>, ByteSpan)
+
+/// Resolved surface type (with named type applications folded left into unary `RTypeApp`).
+pub type ResolvedType =
+    RTypeHead(ResolvedTypeRef, ByteSpan)
+    | RTypeApp(ResolvedType, ResolvedType, ByteSpan)
+    | RTypeTuple(List<ResolvedType>, ByteSpan)
+    | RTypeFunction(ResolvedType, ResolvedType, Option<ResolvedEffectRow>, ByteSpan)
+    | RTypeQualified(List<ResolvedInterfaceApp>, ResolvedType, ByteSpan)
+    | RTypeSupport(List<ResolvedSupportBound>, ResolvedType, ByteSpan)
+    | RTypeTrace(String, ByteSpan)
+
+/// Resolved pattern with stable binder and constructor identities.
+pub type ResolvedPattern =
+    RPatWildcard(ByteSpan)
+    | RPatBool(Bool, ByteSpan)
+    | RPatUnit(ByteSpan)
+    | RPatVar(ID.BinderId, String, ByteSpan)
+    | RPatConstructor(ID.ConstructorId, List<ResolvedPattern>, ByteSpan)
+    | RPatTuple(List<ResolvedPattern>, ByteSpan)
+    | RPatTyped(ResolvedPattern, ResolvedType, ByteSpan)
+
+/// Resolved `match` arm.
+pub type ResolvedMatchArm = ResolvedMatchArm(ResolvedPattern, ResolvedExpr, ByteSpan)
+
+/// Resolved `let rec` member.
+pub type ResolvedRecBinding = ResolvedRecBinding(ID.BinderId, String, Option<ResolvedType>, ResolvedExpr, ByteSpan)
+
+/// Resolved equational clause.
+pub type ResolvedEquation = ResolvedEquation(List<ResolvedPattern>, ResolvedExpr, ByteSpan)
+
+/// Resolved local block item.
+pub type ResolvedBlockItem =
+    RBlockLet(ResolvedPattern, Option<ResolvedType>, ResolvedExpr, ByteSpan)
+    | RBlockLetRec(List<ResolvedRecBinding>, ByteSpan)
+    | RBlockNewtype(ID.NominalId, ID.ConstructorId, List<ID.TypeVarRecord>, ResolvedType, ByteSpan)
+    | RBlockLexicalEvidence(ID.LexicalEvidenceId, ResolvedInterfaceApp, List<ResolvedImplMethod>, ByteSpan)
+    | RBlockAssume(ByteSpan)
+
+/// Resolved expression with every term, constructor, method, nominal, and scope bound by ID.
+pub type ResolvedExpr =
+    RExprInt(String, ByteSpan)
+    | RExprFloat(String, ByteSpan)
+    | RExprString(String, ByteSpan)
+    | RExprBool(Bool, ByteSpan)
+    | RExprUnit(ByteSpan)
+    | RExprRef(ResolvedTermRef)
+    | RExprHole(String, ByteSpan)
+    | RExprTuple(List<ResolvedExpr>, ByteSpan)
+    | RExprApp(ResolvedExpr, ResolvedExpr, ByteSpan)
+    | RExprInfix(A.InfixOp, ResolvedExpr, ResolvedExpr, ByteSpan)
+    | RExprLambda(List<ResolvedPattern>, Option<ResolvedType>, ResolvedExpr, ByteSpan)
+    | RExprBlock(List<ResolvedBlockItem>, ResolvedExpr, ByteSpan)
+    | RExprMatch(ResolvedExpr, List<ResolvedMatchArm>, ByteSpan)
+    | RExprScope(ID.NominalId, String, ResolvedExpr, ByteSpan)
+    | RExprEffectRequest(ResolvedEffectInstance, ID.OperationId, Option<ResolvedExpr>, ByteSpan)
+
+/// Resolved constructor declaration.
+pub type ResolvedConstructor = ResolvedConstructor(ID.ConstructorId, String, Option<ResolvedType>, ByteSpan)
+
+/// Resolved interface method declaration.
+pub type ResolvedMethod = ResolvedMethod(ID.MethodId, String, List<ID.TypeVarRecord>, ResolvedType, ByteSpan)
+
+/// Resolved implementation method body with its hidden `BinderId`.
+pub type ResolvedImplMethod = ResolvedImplMethod(ID.ImplMethodId, ID.MethodId, ID.BinderId, List<ResolvedEquation>, ByteSpan)
+
+/// Resolved requirement attached to a global or implementation.
+pub type ResolvedRequirement = ResolvedRequirement(ID.RequirementId, ResolvedInterfaceApp, ByteSpan)
+
+/// Resolved top-level declaration in interleaved source order.
+pub type ResolvedDecl =
+    RDeclType(A.Visibility, ID.NominalId, String, List<ID.TypeVarRecord>, List<ResolvedConstructor>, ByteSpan)
+    | RDeclNewtype(A.Visibility, ID.NominalId, ID.ConstructorId, String, List<ID.TypeVarRecord>, ResolvedType, ByteSpan)
+    | RDeclInterface(A.Visibility, ID.InterfaceId, String, List<ID.TypeVarRecord>, List<ResolvedMethod>, ByteSpan)
+    | RDeclEffect(A.Visibility, ID.EffectId, String, List<ID.TypeVarRecord>, ByteSpan)
+    | RDeclImpl(A.Visibility, ID.ImplId, List<ID.TypeVarRecord>, ResolvedInterfaceApp, List<ResolvedRequirement>, List<ResolvedImplMethod>, ByteSpan)
+    | RDeclGlobal(A.Visibility, A.GlobalPresentation, ID.BinderId, String, List<ID.TypeVarRecord>, ResolvedType, List<ResolvedRequirement>, List<ResolvedEquation>, ByteSpan)
+    | RDeclForeignAbstract(A.Visibility, ID.NominalId, String, List<ID.TypeVarRecord>, ByteSpan)
+    | RDeclIndex(A.Visibility, ID.NominalId, String, ByteSpan)
+    | RDeclLaw(A.Visibility, ID.LawId, String, List<ID.TypeVarRecord>, ByteSpan)
+    | RDeclOther(ByteSpan)
+
+/// Complete resolved module produced for bidirectional typechecking and Core elaboration.
+pub type ResolvedModule = ResolvedModule(ID.ModuleId, List<ResolvedDecl>, List<ID.ImplFact>, List<ID.ImplFact>, List<ID.TypeVarRecord>, ByteSpan)
+
+/// Outcome of name resolution.
+pub type ResolveOutcome =
+    Resolved(ResolvedModule)
+    | ResolveFailed(List<ResolveDiagnostic>)

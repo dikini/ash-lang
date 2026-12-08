@@ -1,7 +1,7 @@
 # TASK-0099: Stage-1 surface projection and name resolution
 
 - ID: `TASK-0099`
-- Status: active
+- Status: completed
 - Related: [AD-0005](../decisions/AD-0005-parser-architecture.md),
   [AD-0006](../decisions/AD-0006-front-end-semantic-boundaries.md),
   [AD-0023](../decisions/AD-0023-stage-0-baseline-and-cli-services.md),
@@ -164,9 +164,28 @@ before advancing to the next.
 
 ## Progress
 
-- Task scoped and added to `docs/tasks/README.md` following completion of
-  `TASK-0098` on `main` (`1c2220ad`).
-- Implementation not yet started.
+- Implemented Checkpoint A (`stage1/src/surface/{ast,cst_util,project_type,project_expr,project}.ash`):
+  spanned, recovery-free surface AST with presentation provenance and syntax-context
+  hooks, plus recovery-rejecting CST projection (`project`).
+- Implemented Checkpoint B (`stage1/src/module/header.ash`,
+  `stage1/src/expand/{syntax_env,expand}.ash`): fixed header discovery (`no prelude`,
+  canonical paths, reserved roots, acyclic topological graph), immutable `MatcherEnv`
+  with conflict and syntax-reservation checks, pre-resolution template expansion with
+  hygiene contexts, and explicit gating of procedural transformers.
+- Implemented Checkpoint C (`stage1/src/resolve/{ids,resolved,env,resolve_type,resolve}.ash`):
+  stable front-end identity allocation, `@builtin.*` and `@ash.prelude` summaries,
+  interleaved declaration and `TypeVariableId` encounter ordering, explicit vs. implicit
+  parameter lists, block/local `newtype`/`let rec`/`scope<S>` scoping, complete and
+  targeted imports with shortest-route `impl` ranking, opacity/privacy checks, and
+  structured `ResolveDiagnostic` values.
+- Added seven registered pure test entries (`surface_projection.ash`,
+  `surface_recovery.ash`, `module_expand.ash`, `resolve_scopes.ash`,
+  `resolve_blocks.ash`, `resolve_imports.ash`, `resolve_diagnostics.ash`) and updated
+  `stage1/README.md`.
+- Verified all `TASK-0099` gates: `ash doctor` (`0.1.2`, ready), `ash check --deny-assumed`,
+  `ash test --deny-assumed` (`24/24`), `stage1/scripts/test.py` (`24/24`),
+  `tools/ash_indent.py --check` (`0` changes needed), `./stage1/scripts/build.sh`, and
+  `ash-diff compare` for `lex`, `parse`, and `parse --tree` (`767/767`, `0` divergences).
 
 ## Verification
 
@@ -223,7 +242,11 @@ All checks below must pass before marking `TASK-0099` completed:
 
 ## Discoveries
 
-- None yet.
+- Splitting CST projection (`cst_util`, `project_type`, `project_expr`, `project`) and
+  name resolution (`ids`, `resolved`, `env`, `resolve_type`, `resolve`) into focused
+  acyclic modules, dispatching on `node_kind_name`/`kind_tag_and_payload`, and
+  destructuring one ADT layer per `let` binding keeps every pass well within Stage-0's
+  `internal.resource.structural-depth` and `internal.resource.coverage` budgets.
 
 ## Deviations
 

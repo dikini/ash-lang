@@ -36,4 +36,11 @@ entries = [
     "tests/parser_conformance_expressions.ash",
     "tests/parser_conformance_impls.ash",
     "tests/parser_conformance_syntax.ash",
+    "tests/surface_projection.ash",
+    "tests/surface_recovery.ash",
+    "tests/module_expand.ash",
+    "tests/resolve_scopes.ash",
+    "tests/resolve_blocks.ash",
+    "tests/resolve_imports.ash",
+    "tests/resolve_diagnostics.ash",
 ]
