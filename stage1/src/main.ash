@@ -2,20 +2,16 @@
 
 import @builtin.foreign as F
 import @builtin.machine as M
-import @std.core.option (Option, None, Some)
 import @std.core.result (Result, Ok, Err)
-import @std.data.list (List, Nil, Cons)
-import @std.sys.env as EnvMod
 import @std.sys.env (Env, impl IEnv)
-import @std.sys.fs as FsMod
 import @std.sys.fs (Fs, impl IFs)
-import @std.sys.io as IoMod
 import @std.sys.io (Io, impl IIo)
 import @cabi.posix_sys as Posix
 import @stage1.cli (
     Command,
     CmdLex,
     CmdUsage,
+    resolve_argv,
     parse_argv,
     read_source_file,
     write_stdout_chunks,
@@ -37,21 +33,10 @@ to_i32 n = match M.i32_from_int(n) {
     M.I32OutOfRange => to_i32(1)
 }
 
-get_argv : Unit -> List<String> ! {Env}
-using (Env : EnvMod.EnvHandler) answering EnvMod.EnvStep<List<String>>
-get_argv () = {
-    let env_stage = perform Env.get_var ("ASH1_STAGE")
-    let env_file = perform Env.get_var ("ASH1_FILE")
-    match (env_stage, env_file) {
-        (Some(stage), Some(file)) => Cons("ash1", Cons(stage, Cons(file, Nil)))
-        _ => perform Env.args ()
-    }
-}
-
 main : Unit -> Unit ! {Posix.FsReadFile, Posix.FsWriteFile, Posix.FsExists, Posix.IoReadStdin, Posix.IoWriteStdout, Posix.IoWriteStderr, Posix.EnvArgs, Posix.EnvGetVar, Posix.EnvCwd, Posix.ResultStatus, Posix.ResultData, Posix.ResultFree, HostExit}
 main () = {
     let argv = handle (Env) using (Posix.run_env) {
-        get_argv ()
+        resolve_argv ()
     }
     let code = match parse_argv(argv) {
         CmdUsage(msg) => handle (Io) using (Posix.run_io) {

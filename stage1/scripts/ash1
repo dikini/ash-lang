@@ -4,9 +4,10 @@ set -euo pipefail
 # Thin CLI launcher for the Stage-0-built `stage1/build/ash1` binary.
 #
 # Stage-0's generated standalone runtime parses `argv` itself and rejects
-# positional arguments with `invocation.usage`. Forwarding `<stage>` and
-# `<file>` through `ASH1_STAGE` and `ASH1_FILE` lets `ash1` serve `ash-diff`
-# without modifying the frozen Stage-0 runtime (AD-0023, AD-0024).
+# positional arguments with `invocation.usage`. Forwarding `$@` through
+# `ASH1_ARGC` and `ASH1_ARG_1`..`ASH1_ARG_N` lets `ash1` serve multi-argument
+# `ash-diff` invocations (`lex`, `parse --tree`, `run --root ...`) without
+# modifying the frozen Stage-0 runtime (AD-0023, AD-0024).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN="${SCRIPT_DIR}/../build/ash1"
@@ -16,8 +17,11 @@ if [[ ! -x "${BIN}" ]]; then
     exit 1
 fi
 
-if [[ $# -eq 2 ]]; then
-    ASH1_STAGE="$1" ASH1_FILE="$2" exec "${BIN}"
-fi
+env_args=("ASH1_ARGC=$#")
+idx=1
+for arg in "$@"; do
+    env_args+=("ASH1_ARG_${idx}=${arg}")
+    idx=$((idx + 1))
+done
 
-exec "${BIN}"
+exec env "${env_args[@]}" "${BIN}"

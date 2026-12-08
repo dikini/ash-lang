@@ -4,12 +4,18 @@
 //! with deterministic mock handlers as well as run against the POSIX adapter.
 
 import @builtin.string as S
+import @std.core.option (Option, None, Some)
+import @std.core.ord (Ordering, Lt, compare_int, sub_int)
 import @std.core.result (Result, Ok, Err)
 import @std.data.list (List, Nil, Cons)
+import @std.sys.env as EnvMod
+import @std.sys.env (Env, impl IEnv)
 import @std.sys.fs as FsMod
 import @std.sys.fs (Fs, impl IFs)
 import @std.sys.io as IoMod
 import @std.sys.io (Io, impl IIo)
+import @std.text.format (int_to_string, parse_int)
+import @std.text.string (concat)
 import @stage1.lex.lexer (lex_bytes)
 import @stage1.diff_json (encode_lex_json_chunks)
 
@@ -17,6 +23,39 @@ import @stage1.diff_json (encode_lex_json_chunks)
 pub type Command =
     CmdLex(String)
     | CmdUsage(String)
+
+read_forwarded_args : (Int, List<String>) -> List<String> ! {Env}
+using (Env : EnvMod.EnvHandler) answering EnvMod.EnvStep<List<String>>
+read_forwarded_args (idx, acc) = match compare_int((idx, 1)) {
+    Lt => Cons("ash1", acc)
+    _ => {
+        let key = concat(("ASH1_ARG_", int_to_string(idx)))
+        let next_acc = match perform Env.get_var (key) {
+            Some(arg) => Cons(arg, acc)
+            None => Cons("", acc)
+        }
+        read_forwarded_args((sub_int((idx, 1)), next_acc))
+    }
+}
+
+resolve_forwarded_argc : Option<Int> -> List<String> ! {Env}
+using (Env : EnvMod.EnvHandler) answering EnvMod.EnvStep<List<String>>
+resolve_forwarded_argc parsed = match parsed {
+    Some(argc) => match compare_int((argc, 0)) {
+        Lt => perform Env.args ()
+        _ => read_forwarded_args((argc, Nil))
+    }
+    None => perform Env.args ()
+}
+
+/// Resolves `argv` from `ASH1_ARGC` and `ASH1_ARG_1`..`ASH1_ARG_N` when
+/// forwarded by `stage1/scripts/ash1`, falling back to `Env.args ()` when unset.
+pub resolve_argv : Unit -> List<String> ! {Env}
+using (Env : EnvMod.EnvHandler) answering EnvMod.EnvStep<List<String>>
+resolve_argv () = match perform Env.get_var ("ASH1_ARGC") {
+    Some(raw) => resolve_forwarded_argc(parse_int(raw))
+    None => perform Env.args ()
+}
 
 /// Parses `argv` (including `argv[0]` program name) into a `Command`.
 pub parse_argv : List<String> -> Command

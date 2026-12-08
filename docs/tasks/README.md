@@ -9,6 +9,10 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Pending deliveries
 
+- [TASK-0098: Stage-1 parser milestone](TASK-0098-stage-1-parser.md)
+  authorizes `stage1/src/parse/`, `parse [--tree]` CLI/JSON support, pure
+  parser tests, and `767/767` `ash-diff compare parse` parity under
+  `--deny-assumed`.
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
   plans a separate source proposal over the accepted ordinary foundation.
 - [TASK-0069: Effects and Resources Foundation Proofs](TASK-0069-effects-foundation-proof-correspondence.md)

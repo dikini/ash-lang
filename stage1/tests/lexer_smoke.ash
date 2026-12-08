@@ -5,13 +5,54 @@ import @builtin.integer as I
 import @builtin.string as S
 import @std.core.result (Result, Ok, Err)
 import @std.data.list (List, Nil, Cons, length)
+import @std.sys.env as EnvMod
+import @std.sys.env (Env, impl IEnv)
 import @std.sys.fs as FsMod
 import @std.sys.fs (Fs, impl IFs)
 import @std.sys.io as IoMod
 import @std.sys.io (Io, impl IIo)
 import @stage1.lex.token (Lexed)
 import @stage1.lex.lexer (lex_string)
-import @stage1.cli (Command, CmdLex, parse_argv, read_source_file, write_stdout_chunks, lex_to_json_chunks)
+import @stage1.cli (Command, CmdLex, resolve_argv, parse_argv, read_source_file, write_stdout_chunks, lex_to_json_chunks)
+
+list_equal : (List<String>, List<String>) -> Bool
+list_equal (Nil, Nil) = true
+list_equal (Cons(a, ra), Cons(b, rb)) = match S.equal((a, b)) {
+    true => list_equal((ra, rb))
+    false => false
+}
+list_equal _ = false
+
+test_argv_forwarding : Unit -> Bool
+test_argv_forwarding () = {
+    let env_empty = EnvMod.mem_env((Cons("ash1", Cons("fallback", Nil)), Nil, "/"))
+    let argv_fallback = handle (Env) using (EnvMod.run_memory env_empty) {
+        resolve_argv ()
+    }
+    let ok_fallback = list_equal((argv_fallback, Cons("ash1", Cons("fallback", Nil))))
+
+    let env_zero = EnvMod.mem_set_var((env_empty, "ASH1_ARGC", "0"))
+    let argv_zero = handle (Env) using (EnvMod.run_memory env_zero) {
+        resolve_argv ()
+    }
+    let ok_zero = list_equal((argv_zero, Cons("ash1", Nil)))
+
+    let env_multi0 = EnvMod.mem_set_var((env_empty, "ASH1_ARGC", "4"))
+    let env_multi1 = EnvMod.mem_set_var((env_multi0, "ASH1_ARG_1", "run"))
+    let env_multi2 = EnvMod.mem_set_var((env_multi1, "ASH1_ARG_2", "entry.ash"))
+    let env_multi3 = EnvMod.mem_set_var((env_multi2, "ASH1_ARG_3", "--root"))
+    let env_multi4 = EnvMod.mem_set_var((env_multi3, "ASH1_ARG_4", "std=libraries/std"))
+    let argv_multi = handle (Env) using (EnvMod.run_memory env_multi4) {
+        resolve_argv ()
+    }
+    let expected_multi = Cons("ash1", Cons("run", Cons("entry.ash", Cons("--root", Cons("std=libraries/std", Nil)))))
+    let ok_multi = list_equal((argv_multi, expected_multi))
+
+    match (ok_fallback, ok_zero, ok_multi) {
+        (true, true, true) => true
+        _ => false
+    }
+}
 
 main : Unit -> Bool
 main () = {
@@ -45,8 +86,10 @@ main () = {
         _ => false
     }
 
+    let ok_argv = test_argv_forwarding ()
+
     match (ok_lex, cmd_ok, ok_json) {
-        (true, true, true) => true
+        (true, true, true) => ok_argv
         _ => false
     }
 }

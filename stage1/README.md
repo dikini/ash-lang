@@ -15,10 +15,10 @@ stage1/
 │   └── stage1_host.c        # Process-exit shim (`ash_stage1_exit`)
 ├── scripts/
 │   ├── build.sh             # Builds `build/libstage1_posix.a` and `build/ash1`
-│   └── ash1                 # CLI launcher forwarding `<stage>` and `<file>` to `build/ash1`
+│   └── ash1                 # CLI launcher forwarding `$@` to `build/ash1`
 ├── src/
 │   ├── main.ash             # POSIX CLI entrypoint (`@cabi.posix_sys` + `Stage1Host`)
-│   ├── cli.ash              # Pure effect-polymorphic CLI dispatcher (`@std.sys.{fs,io}`)
+│   ├── cli.ash              # Pure effect-polymorphic CLI dispatcher (`@std.sys.{env,fs,io}`)
 │   ├── diff_json.ash        # `ash-diff` schema v1 JSON serializer
 │   ├── source.ash           # Shared `ByteSpan` type
 │   └── lex/

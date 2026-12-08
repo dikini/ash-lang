@@ -37,10 +37,10 @@ stage1/
 │   └── stage1_host.c        # Minimal C host shim (`ash_stage1_exit`)
 ├── scripts/
 │   ├── build.sh             # Compiles POSIX + host archive and runs `ash build`
-│   └── ash1                 # CLI launcher forwarding `<stage>` and `<file>` to `build/ash1`
+│   └── ash1                 # CLI launcher forwarding `$@` to `build/ash1`
 ├── src/
 │   ├── main.ash             # Thin POSIX entrypoint (only module touching `@cabi` or FFI)
-│   ├── cli.ash              # Pure effect-polymorphic CLI (`@std.sys.{fs,io}`)
+│   ├── cli.ash              # Pure effect-polymorphic CLI (`@std.sys.{env,fs,io}`)
 │   ├── diff_json.ash        # `ash-diff` schema v1 JSON serializer
 │   ├── source.ash           # Shared `ByteSpan` representation
 │   └── lex/                 # Stage 1: lexical analysis
@@ -90,9 +90,11 @@ Two frozen Stage-0 standalone runtime behaviors sit at the CLI boundary:
 2. **Positional `argv` rejection (`stage1/scripts/ash1`)**: Stage-0's generated
    standalone runtime (`src/build/stage0/runtime.c`) parses `argv` itself and
    rejects positional arguments with `invocation.usage`. `stage1/scripts/ash1`
-   forwards `<stage>` and `<file>` via `ASH1_STAGE` and `ASH1_FILE` while
-   `main.ash` falls back to `Env.args ()` when those variables are unset. This
-   keeps Stage-0 frozen until Stage-1 compiles itself with its own runtime.
+   forwards `$@` via `ASH1_ARGC` and `ASH1_ARG_1`..`ASH1_ARG_N` (supporting
+   arbitrary multi-argument invocations such as `parse <file> --tree` and
+   `run <file> --root name=path ...`), while `cli.ash` (`resolve_argv`) falls
+   back to `Env.args ()` when `ASH1_ARGC` is unset. This keeps Stage-0 frozen
+   until Stage-1 compiles itself with its own runtime.
 
 ## 3. Authoring and verification workflow for agents
 

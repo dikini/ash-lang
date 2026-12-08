@@ -22,10 +22,10 @@ stage1/
 │   └── stage1_host.c        # Process-exit shim (`ash_stage1_exit`)
 ├── scripts/
 │   ├── build.sh             # Builds `build/libstage1_posix.a` and `build/ash1`
-│   └── ash1                 # CLI launcher forwarding `<stage>` and `<file>` to `build/ash1`
+│   └── ash1                 # CLI launcher forwarding `$@` to `build/ash1`
 ├── src/
 │   ├── main.ash             # POSIX entrypoint (only module importing `@cabi` or FFI)
-│   ├── cli.ash              # Pure effect-polymorphic CLI (`@std.sys.{fs,io}`)
+│   ├── cli.ash              # Pure effect-polymorphic CLI (`@std.sys.{env,fs,io}`)
 │   ├── diff_json.ash        # `ash-diff` schema v1 JSON serializer
 │   ├── source.ash           # Shared `ByteSpan` representation
 │   └── lex/                 # Stage 1: lexical analysis (`token.ash`, `lexer.ash`)
@@ -47,12 +47,14 @@ stage1/
    - `stage1/native/stage1_host.c` supplies `ash_stage1_exit(int32_t)` so the
      compiled binary returns real POSIX exit codes and omits the Stage-0
      runtime's trailing `<value> : <Type>` stdout line.
-   - `stage1/scripts/ash1` forwards `<stage>` and `<file>` via `ASH1_STAGE` and
-     `ASH1_FILE` because Stage-0's generated standalone runtime (`runtime.c`)
-     parses `argv` itself and rejects positional arguments with
-     `invocation.usage`. `main.ash` falls back to `Env.args ()` when those
-     variables are unset, so the wrapper can be retired once Stage-1 compiles
-     itself with its own runtime.
+   - `stage1/scripts/ash1` forwards all CLI arguments (`$@`) via `ASH1_ARGC`
+     and `ASH1_ARG_1`..`ASH1_ARG_N` because Stage-0's generated standalone
+     runtime (`runtime.c`) parses `argv` itself and rejects positional
+     arguments with `invocation.usage`. This supports arbitrary multi-argument
+     invocations (`lex <file>`, `parse <file> --tree`, `run <file> --root
+     name=path ...`) without delimiter escaping. `cli.ash` (`resolve_argv`)
+     falls back to `Env.args ()` when `ASH1_ARGC` is unset, so the wrapper can
+     be retired once Stage-1 compiles itself with its own runtime.
 4. **Add pipeline directories on demand**: Create `src/parse/`, `src/resolve/`,
    `src/types/`, `src/core/`, `src/eval/`, and `src/emit/` only when their
    governing tasks begin. Do not add placeholder stub modules.
