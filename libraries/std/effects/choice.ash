@@ -1,3 +1,5 @@
+//! Nondeterministic choice effect (`Choice<C>`, `IChoice`) and `Alternatives<C>`.
+
 pub type Alternatives<C> = NoAlternatives
     | Alternative((C, Alternatives<C>))
 

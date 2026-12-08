@@ -1,5 +1,5 @@
 import fixed_choice (choose, choose_in_catch)
-import @std.exception (IException, Outcome, impl IException, syntax catch)
+import @std.effects.exception (IException, Outcome, impl IException, syntax catch)
 
 int_handler : Int -> Int
 int_handler value = value

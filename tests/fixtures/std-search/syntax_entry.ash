@@ -1,8 +1,8 @@
 import routes as R
-import @std.choice (Choice)
-import @std.effects (syntax with)
-import @std.search as S
-import @std.search (impl IChoice)
+import @std.effects.choice (Choice)
+import @std.effects.handler (syntax with)
+import @std.effects.search as S
+import @std.effects.search (impl IChoice)
 
 main : Unit -> (
     S.SearchResult<R.Route>, S.SearchResult<R.Route>, S.SearchResult<R.Route>,

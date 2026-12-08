@@ -1,3 +1,5 @@
+//! Surface `with ... using ...` syntax macro expanding to checked `handle` expressions.
+
 import @builtin.compiler.syntax as Syntax
 import @builtin.string as Text
 import effect_syntax as Form

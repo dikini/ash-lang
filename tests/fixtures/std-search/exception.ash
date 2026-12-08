@@ -1,4 +1,4 @@
-import @std.exception (Outcome, Ok, Err, raise, run_exception_to, impl IException)
+import @std.effects.exception (Outcome, Ok, Err, raise, run_exception_to, impl IException)
 
 type Problem = Missing
 

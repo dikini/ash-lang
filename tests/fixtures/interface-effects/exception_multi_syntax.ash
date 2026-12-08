@@ -1,4 +1,4 @@
-import @std.exception (IException, Exception, Outcome, impl IException, syntax try)
+import @std.effects.exception (IException, Exception, Outcome, impl IException, syntax try)
 
 type InputError = Missing
 type LimitError = TooLarge

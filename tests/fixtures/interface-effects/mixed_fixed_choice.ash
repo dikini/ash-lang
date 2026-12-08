@@ -1,5 +1,5 @@
 import fixed_choice (choose)
-import @std.exception (Exception, IException, impl IException)
+import @std.effects.exception (Exception, IException, impl IException)
 
 interface IAnswer<H, A> {
     ask : (H, Unit, Int -> A) -> A

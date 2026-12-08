@@ -14,4 +14,4 @@ Each subdirectory contains a `README.md` overview and `.ash` modules documented 
 - [`codec/`](codec/README.md) — little-endian binary framing and JSON parser/emitter.
 - [`crypto/`](crypto/README.md) — pure Ash FIPS 180-4 SHA-256.
 - [`sys/`](sys/README.md) — lexical `Path` and OS effect interfaces (`Fs`, `Io`, `Env`, `Process`) with in-memory handlers.
-- Top-level continuation/effect modules: [`choice.ash`](choice.ash), [`search.ash`](search.ash), [`effects.ash`](effects.ash), [`exception.ash`](exception.ash).
+- [`effects/`](effects/README.md) — continuation-based effects, search policies, exceptions, and `with`/`try`/`catch` syntax (`choice`, `search`, `handler`, `exception`).

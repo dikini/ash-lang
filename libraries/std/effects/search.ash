@@ -1,3 +1,5 @@
+//! Search handlers for `@std.effects.choice.Choice` (`depth_first`, `breadth_first`, `a_star`).
+
 import choice (Alternatives, Alternative, NoAlternatives, find)
 pub import choice (IChoice)
 

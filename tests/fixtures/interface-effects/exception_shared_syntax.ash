@@ -1,4 +1,4 @@
-import @std.exception (IException, Exception, Outcome, impl IException, syntax try)
+import @std.effects.exception (IException, Exception, Outcome, impl IException, syntax try)
 
 effect ConversionFailure handler<H, A> uses IException<H, Int, A>
 

@@ -1,4 +1,4 @@
-import @std.exception (IException, Exception, Outcome, impl IException, syntax try, syntax catch)
+import @std.effects.exception (IException, Exception, Outcome, impl IException, syntax try, syntax catch)
 
 effect InputFailure handler<H, A> uses IException<H, Bool, A>
 

@@ -1,4 +1,4 @@
-import @std.exception (Exception, Outcome, impl IException)
+import @std.effects.exception (Exception, Outcome, impl IException)
 
 pub choose<E, F> : (Bool, E, F) -> Int ! {Exception<E>, Exception<F>}
 using (Exception<E> : E -> Int, Exception<F> : F -> Int) answering Int

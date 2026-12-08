@@ -1,3 +1,5 @@
+//! Shared surface-syntax fragment helpers used by `@std.effects.handler` and `@std.effects.exception`.
+
 import @builtin.compiler.syntax as Syntax
 
 pub type Fragment = Empty

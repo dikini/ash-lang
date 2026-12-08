@@ -1,5 +1,5 @@
-import @std.effects (syntax with)
-import @std.exception (IException, Exception, Outcome, impl IException, run_exception_to, syntax try)
+import @std.effects.handler (syntax with)
+import @std.effects.exception (IException, Exception, Outcome, impl IException, run_exception_to, syntax try)
 
 effect InputFailure handler<H, A> uses IException<H, Bool, A>
 

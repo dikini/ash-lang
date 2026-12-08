@@ -1,3 +1,5 @@
+//! Typed exception effect (`Exception<E>`, `IException`), `Outcome<T, E>`, `run_exception_to`, and `try`/`catch` syntax macros.
+
 import @builtin.compiler.syntax as Syntax
 import effect_syntax as Form
 

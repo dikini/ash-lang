@@ -124,18 +124,18 @@ evaluator and standalone LLVM backends.
 
 ### Continuation and effect modules
 
-[`@std.choice`](std/choice.ash) defines `Choice`, `IChoice`, and its alternatives
-collection. [`@std.search`](std/search.ash) supplies `depth_first`,
+[`@std.effects.choice`](std/effects/choice.ash) defines `Choice`, `IChoice`, and its alternatives
+collection. [`@std.effects.search`](std/effects/search.ash) supplies `depth_first`,
 `breadth_first`, and `a_star`. The [route fixture](../tests/fixtures/std-search/entry.ash)
 runs one imported recursive search under all three policies.
-[`@std.effects`](std/effects.ash) exports the block and short `with` forms.
+[`@std.effects.handler`](std/effects/handler.ash) exports the block and short `with` forms.
 Import `syntax with` explicitly. Both expand to a checked `handle` with its
 selector, runner, and protected body. Both forward `matching` predicates and
 the `using continuation` marker. The
 [Memory fixture](../tests/fixtures/interface-effects/memory_syntax.ash)
 uses both forms.
 
-[`@std.exception`](std/exception.ash) defines `Exception`, `IException`,
+[`@std.effects.exception`](std/effects/exception.ash) defines `Exception`, `IException`,
 `Outcome`, and `run_exception_to`. Import `syntax try` and `syntax catch`
 explicitly. The prefix form selects exact instances or filters known
 instances by payload type. With several catch clauses, annotate each payload.

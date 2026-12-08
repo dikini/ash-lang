@@ -114,7 +114,7 @@ over the success type. Compare that parameter order with the existing
 `Exception.Outcome<T, E>` before settling a public `Result` API.
 [Kinds and schemes](../../spec/static-semantics.md#kinds-monotypes-and-schemes) ·
 [Polymorphic method evidence](../../spec/README.md#polymorphic-method-evidence) ·
-[Existing Outcome](../../libraries/std/exception.ash)
+[Existing Outcome](../../libraries/std/effects/exception.ash)
 
 An ordinary global can choose the applicative independently at each traversal.
 With the proposed `Applicative` methods and the list constructors `Nil` and

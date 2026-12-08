@@ -1,6 +1,6 @@
-import @std.choice as C
-import @std.search as S
-import @std.search (impl IChoice)
+import @std.effects.choice as C
+import @std.effects.search as S
+import @std.effects.search (impl IChoice)
 
 pub type Node = Start
     | Blocked

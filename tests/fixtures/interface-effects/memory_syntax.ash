@@ -1,4 +1,4 @@
-import @std.effects (syntax with)
+import @std.effects.handler (syntax with)
 
 interface IMemory<H, Ref, T, A> {
     allocate : (H, T, Ref -> A) -> A

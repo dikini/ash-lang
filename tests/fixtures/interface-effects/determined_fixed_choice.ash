@@ -1,5 +1,5 @@
 import fixed_choice (choose)
-import @std.exception (Exception, impl IException)
+import @std.effects.exception (Exception, impl IException)
 
 interface Convert<From, To> where From -> To {
     convert : From -> To

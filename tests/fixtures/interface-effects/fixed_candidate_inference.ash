@@ -1,4 +1,4 @@
-import @std.exception (Exception, IException, impl IException)
+import @std.effects.exception (Exception, IException, impl IException)
 
 answer<E> : Unit -> Int ! {Exception<E>}
 using (Exception<E> : E -> Int) answering Int

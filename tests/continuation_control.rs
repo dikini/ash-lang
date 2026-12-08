@@ -165,7 +165,7 @@ fn unknown_effect_operation_reports_its_source_and_imported_with_frames() {
         definition["path"]
             .as_str()
             .unwrap()
-            .ends_with("libraries/std/effects.ash")
+            .ends_with("libraries/std/effects/handler.ash")
     );
 }
 
