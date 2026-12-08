@@ -1,3 +1,5 @@
+//! UTF-8-preserving chunked `StringBuilder` backed by `@std.bytes.builder.BytesBuilder`.
+
 import @builtin.string as S
 import @std.bytes.builder as BB
 import ascii (is_ascii)

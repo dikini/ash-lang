@@ -1,3 +1,5 @@
+//! ASCII byte classification (`is_digit`, `is_hex_digit`, `is_alpha`, `is_whitespace`, `is_ident_start`, `is_ident_continue`) and case/digit helpers.
+
 import @builtin.integer as I
 import @std.core.option (Option, None, Some)
 import @std.core.ord (Ordering, Lt, Gt, compare_int, sub_int)

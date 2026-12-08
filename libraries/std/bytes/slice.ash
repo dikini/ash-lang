@@ -1,3 +1,5 @@
+//! Zero-copy immutable byte slices (`ByteSlice`: backing `Bytes`, offset, length) with `Eq`/`Ord` and search helpers.
+
 import @builtin.bytes as B
 import @builtin.integer as I
 pub import @std.core.eq (Eq)

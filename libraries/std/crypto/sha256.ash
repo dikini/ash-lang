@@ -1,3 +1,5 @@
+//! Pure Ash FIPS 180-4 SHA-256 implementation over `@builtin.machine` `U32` (`sha256_bytes`, `sha256_hex`, `sha256_string_hex`).
+
 import @builtin.bytes as B
 import @builtin.integer as I
 import @builtin.machine as M

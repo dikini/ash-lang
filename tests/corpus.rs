@@ -286,7 +286,7 @@ const INVALID_CASES: &[InvalidCase] = &[
         path: "tests/fixtures/first-stratum/parse/excluded-comment.ash",
         stage: Stage::Lexical,
         reason: ExpectedReason::Lexical {
-            lexical: &[LexReason::Comment],
+            lexical: &[LexReason::UnterminatedComment],
             parser: &[],
         },
     },
@@ -1006,7 +1006,7 @@ fn a_lexically_rejected_line_after_complete_declarations_has_only_its_lexical_re
 #[test]
 fn a_lexically_rejected_tail_does_not_create_a_parser_diagnostic() {
     for (tail, expected) in [
-        ("// unavailable comment\n", LexReason::Comment),
+        ("/* unterminated comment\n", LexReason::UnterminatedComment),
         ("\u{feff}\n", LexReason::ByteOrderMark),
         ("\r", LexReason::BareCarriageReturn),
         ("?\n", LexReason::UnknownCharacter),

@@ -1,12 +1,16 @@
+//! Optional values (`Option<A> = None | Some(A)`) and combinators.
+
 pub import eq (Eq)
 import eq (eq)
 pub import ord (Ord)
 import ord (Ordering, Lt, EqOrd, Gt, compare)
 
+/// Represents an optional value: either `None` (absent) or `Some(value)`.
 pub type Option<A> =
     None
     | Some(A)
 
+/// Returns `true` if the option is `Some(_)`.
 pub is_some<A> : Option<A> -> Bool
 is_some None = false
 is_some (Some(_)) = true

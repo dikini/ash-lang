@@ -1,3 +1,5 @@
+//! Filesystem effect interface (`Fs`, `IFs`: `read_file`, `write_file`, `exists`), `FsStep`/`run_step` for external drivers, and pure in-memory `MemFs`/`run_memory`.
+
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
 import @std.core.result (Result, Ok, Err)

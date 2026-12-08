@@ -1,3 +1,5 @@
+//! Source byte ranges (`ByteRange`), 1-based line/column positions (`LineCol`), and `SourceIndex` offset lookup.
+
 import @builtin.bytes as B
 import @builtin.integer as I
 import @std.core.option (Option, None, Some)

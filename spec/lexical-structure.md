@@ -78,9 +78,11 @@ contents admit `\"`, `\\`, `\n`, `\r`, `\t` and `\0` escapes; other escapes,
 unescaped ASCII control characters and a missing closing quote reject. These
 declaration strings specify profile and native-symbol data. An ordinary string
 literal has type `String` and contains its decoded UTF-8 text, including escaped
-NUL. There is no implicit String-to-native-pointer conversion. Ash has no
-comments, character literals, Unicode identifiers, or negative
-integer expressions.
+NUL. There is no implicit String-to-native-pointer conversion. Ash admits `//`
+line comments (including `//!` and `///` documentation-comment conventions) and
+nested `/* ... */` block comments as skipped lexical trivia that separate
+adjacent tokens without producing `TokenKind` values or `LineEnd` tokens. Ash
+has no character literals, Unicode identifiers, or negative integer expressions.
 
 ### Public token kinds
 
@@ -113,13 +115,13 @@ are represented as balanced groups; semicolon and end-of-file have no public
 `TokenKind` constructor. The interface and token operations are
 specified by [syntax expansion](syntax-expansion.md#canonical-syntax-interface).
 
-This complete entry module is rejected with the lexical reason `lex.comment`.
-The executable test
+This complete entry module is rejected with the lexical reason
+`lex.unterminated-comment`. The executable test
 `lexical_comment_rejection_example_has_its_documented_reason` checks the
 example:
 
 ```ash
-// comments are not in Ash
+/* unterminated block comment
 main : Unit -> Int
 main () = 1
 ```

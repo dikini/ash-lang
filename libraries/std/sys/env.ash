@@ -1,3 +1,5 @@
+//! Process environment effect interface (`Env`, `IEnv`: `args`, `get_var`, `cwd`), `EnvStep`/`run_step` for external drivers, and pure in-memory `MemEnv`/`run_memory`.
+
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
 import @std.data.list (List, Nil, Cons)

@@ -1,3 +1,5 @@
+//! Chunked O(1)-append byte builder (`BytesBuilder`) with linear materialization via `to_bytes`.
+
 import @builtin.bytes as B
 import @builtin.integer as I
 import @std.core.ord (Ordering, Lt, compare_int)

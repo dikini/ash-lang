@@ -9007,7 +9007,7 @@ mod tests {
             | LexReason::UnterminatedString
             | LexReason::UnknownCharacter => 1,
             LexReason::UnicodeIdentifier
-            | LexReason::Comment
+            | LexReason::UnterminatedComment
             | LexReason::NegativeLiteral
             | LexReason::InvalidIntegerLiteral
             | LexReason::InvalidFloatLiteral
@@ -9019,7 +9019,7 @@ mod tests {
             ("\r", LexReason::BareCarriageReturn),
             ("\u{feff}", LexReason::ByteOrderMark),
             ("λ", LexReason::UnicodeIdentifier),
-            ("//", LexReason::Comment),
+            ("/*", LexReason::UnterminatedComment),
             ("01", LexReason::InvalidIntegerLiteral),
             ("\"\\z\"", LexReason::InvalidStringEscape),
             ("\"", LexReason::UnterminatedString),

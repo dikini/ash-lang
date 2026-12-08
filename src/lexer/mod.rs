@@ -22,8 +22,8 @@ pub enum LexReason {
     ByteOrderMark,
     /// An identifier contains a non-ASCII character.
     UnicodeIdentifier,
-    /// The source uses comment syntax excluded from Ash.
-    Comment,
+    /// A block comment has no closing `*/`.
+    UnterminatedComment,
     /// A minus sign prefixes decimal digits.
     NegativeLiteral,
     /// A digit sequence does not match the accepted decimal grammar.
@@ -50,7 +50,7 @@ impl LexReason {
             Self::BareCarriageReturn => Message::lex_bare_carriage_return(),
             Self::ByteOrderMark => Message::lex_byte_order_mark(),
             Self::UnicodeIdentifier => Message::lex_unicode_identifier(),
-            Self::Comment => Message::lex_comment(),
+            Self::UnterminatedComment => Message::lex_unterminated_comment(),
             Self::NegativeLiteral => Message::lex_negative_literal(),
             Self::InvalidIntegerLiteral => Message::lex_invalid_integer_literal(),
             Self::InvalidFloatLiteral => Message::lex_invalid_float_literal(),
@@ -67,7 +67,7 @@ impl LexReason {
             Self::BareCarriageReturn => "bare carriage return is not a line break",
             Self::ByteOrderMark => "byte order marks are not accepted",
             Self::UnicodeIdentifier => "identifiers use ASCII characters",
-            Self::Comment => "comments are not available in Ash",
+            Self::UnterminatedComment => "block comment has no closing */",
             Self::NegativeLiteral => "negative integer literals are not available in Ash",
             Self::InvalidIntegerLiteral => "integer literal does not match the decimal grammar",
             Self::InvalidFloatLiteral => "floating-point literal has a leading zero",
@@ -94,7 +94,8 @@ impl LexReason {
             }
             Self::UnterminatedString => Some("a closing double quote"),
             Self::InvalidStringCharacter => Some("an escaped control character"),
-            Self::ByteOrderMark | Self::Comment | Self::UnknownCharacter => None,
+            Self::UnterminatedComment => Some("a closing */"),
+            Self::ByteOrderMark | Self::UnknownCharacter => None,
         }
     }
 }
@@ -105,7 +106,7 @@ impl fmt::Display for LexReason {
             Self::BareCarriageReturn => "lex.bare-carriage-return",
             Self::ByteOrderMark => "lex.byte-order-mark",
             Self::UnicodeIdentifier => "lex.unicode-identifier",
-            Self::Comment => "lex.comment",
+            Self::UnterminatedComment => "lex.unterminated-comment",
             Self::NegativeLiteral => "lex.negative-literal",
             Self::InvalidIntegerLiteral => "lex.invalid-integer-literal",
             Self::InvalidFloatLiteral => "lex.invalid-float-literal",
@@ -325,26 +326,21 @@ pub(crate) fn lex_with_budget(
         }
         if text[offset..].starts_with("//") {
             offset = scan_line_comment(text, offset);
-            record_diagnostic(
-                source,
-                &mut diagnostics,
-                LexReason::Comment,
-                start,
-                offset,
-                &text[start..offset],
-            )?;
             continue;
         }
         if text[offset..].starts_with("/*") {
-            offset = scan_block_comment(text, offset);
-            record_diagnostic(
-                source,
-                &mut diagnostics,
-                LexReason::Comment,
-                start,
-                offset,
-                &text[start..offset],
-            )?;
+            let (end, terminated) = scan_block_comment(text, offset);
+            offset = end;
+            if !terminated {
+                record_diagnostic(
+                    source,
+                    &mut diagnostics,
+                    LexReason::UnterminatedComment,
+                    start,
+                    offset,
+                    &text[start..offset],
+                )?;
+            }
             continue;
         }
 
@@ -756,10 +752,25 @@ fn scan_line_comment(text: &str, start: usize) -> usize {
         .map_or(text.len(), |relative| start + relative)
 }
 
-fn scan_block_comment(text: &str, start: usize) -> usize {
-    text[start + 2..]
-        .find("*/")
-        .map_or(text.len(), |relative| start + 2 + relative + 2)
+fn scan_block_comment(text: &str, start: usize) -> (usize, bool) {
+    let bytes = text.as_bytes();
+    let mut offset = start + 2;
+    let mut depth: usize = 1;
+    while offset < bytes.len() {
+        if bytes[offset] == b'/' && offset + 1 < bytes.len() && bytes[offset + 1] == b'*' {
+            depth += 1;
+            offset += 2;
+        } else if bytes[offset] == b'*' && offset + 1 < bytes.len() && bytes[offset + 1] == b'/' {
+            depth -= 1;
+            offset += 2;
+            if depth == 0 {
+                return (offset, true);
+            }
+        } else {
+            offset += 1;
+        }
+    }
+    (bytes.len(), false)
 }
 
 fn scan_identifier_like(text: &str, start: usize) -> usize {

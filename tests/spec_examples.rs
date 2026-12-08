@@ -35,7 +35,7 @@ const CONTEXTUAL_BLOCK_MODULE: &str = "main : Unit -> Int\nmain () = {\n    let 
 const HIGHER_ORDER_OPERATIONAL_MODULE: &str = "fn add(left : Int) -> Int -> Int {\n    fn(right) {\n        left + right\n    }\n}\n\nmain : Unit -> Int\nmain () = add 20 22\n";
 const FUNCTION_RESULT_MODULE: &str = "identity : Int -> Int\nidentity value = value\n\nmain : Unit -> (Int -> Int)\nmain () = identity\n";
 const COMMENT_REJECTION_MODULE: &str =
-    "// comments are not in Ash\nmain : Unit -> Int\nmain () = 1\n";
+    "/* unterminated block comment\nmain : Unit -> Int\nmain () = 1\n";
 const UNKNOWN_NAME_REJECTION_MODULE: &str = "main : Unit -> Int\nmain () = missing 1\n";
 const TYPE_REJECTION_MODULE: &str = "main : Unit -> Int\nmain () = true + 1\n";
 const IRREFUTABLE_TUPLE_MODULE: &str =
@@ -1728,7 +1728,7 @@ fn syntax_curried_equational_example_is_executable() {
 #[test]
 fn lexical_comment_rejection_example_has_its_documented_reason() {
     let failure = run("spec-comment-rejection.ash", COMMENT_REJECTION_MODULE)
-        .expect_err("comments are outside this lexical structure");
+        .expect_err("unterminated block comments are rejected");
     let PipelineFailure::Syntax(actual) = failure else {
         panic!("the comment example should fail during syntax processing");
     };
@@ -1738,7 +1738,7 @@ fn lexical_comment_rejection_example_has_its_documented_reason() {
             .iter()
             .map(|item| item.reason)
             .collect::<Vec<_>>(),
-        vec![LexReason::Comment]
+        vec![LexReason::UnterminatedComment]
     );
     assert_documented("spec/lexical-structure.md", COMMENT_REJECTION_MODULE);
 }

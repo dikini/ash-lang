@@ -27,10 +27,10 @@ fn lexical_messages_localize_restrictions_but_preserve_source_facts() {
             "Имената в Ash използват само ASCII букви, цифри и долни черти.",
         ),
         (
-            "// note",
-            LexReason::Comment,
-            "Ash does not support comments.",
-            "Ash не поддържа коментари.",
+            "/* unclosed",
+            LexReason::UnterminatedComment,
+            "This block comment is missing its closing `*/`.",
+            "На този блоков коментар му липсва затварящото `*/`.",
         ),
         (
             "01",

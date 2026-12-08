@@ -1,6 +1,9 @@
+//! Subprocess execution effect interface (`Process`, `IProcess`: `run_command`), `ProcessStep`/`run_step` for external drivers, and pure mock `run_memory`.
+
 import @std.core.result (Result)
 import @std.data.list (List)
 
+/// Subprocess invocation specification: `(program, args, stdin)`.
 pub type ProcessSpec = ProcessSpec((String, List<String>, Bytes))
 
 pub type ProcessOutput = ProcessOutput((Int, Bytes, Bytes))

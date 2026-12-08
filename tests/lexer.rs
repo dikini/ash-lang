@@ -419,8 +419,8 @@ fn reports_each_excluded_lexical_form_with_its_exact_span() {
         ("\r", LexReason::BareCarriageReturn, 1),
         ("\u{feff}", LexReason::ByteOrderMark, 3),
         ("café", LexReason::UnicodeIdentifier, 5),
-        ("// no", LexReason::Comment, 5),
-        ("/* no */", LexReason::Comment, 8),
+        ("/* unclosed", LexReason::UnterminatedComment, 11),
+        ("/* outer /* inner */", LexReason::UnterminatedComment, 20),
         ("01", LexReason::InvalidIntegerLiteral, 2),
         ("😀", LexReason::UnknownCharacter, 4),
     ];
@@ -554,8 +554,56 @@ fn unmatched_closers_remain_available_for_parser_diagnostics() {
 }
 
 #[test]
-fn rejected_block_comments_cover_unicode_newlines_and_bare_carriage_returns() {
-    let cases = [("/* β\n*/", 8), ("/* β\n", 6), ("/*\r*/", 5)];
+fn line_and_nested_block_comments_are_skipped_as_trivia() {
+    let source = SourceFile::new(
+        "comments.ash",
+        "//! module doc\n/// decl doc\nmain : Unit -> Int // trailing\nmain () = 1 /* mid /* nested */ comment */ + /* multi\nline */ 41\n",
+    )
+    .expect("comment source fits");
+    let lexed = lex(&source).expect("lexes cleanly");
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let kinds: Vec<_> = lexed.tokens.iter().map(|t| &t.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            &TokenKind::Identifier("main".into()),
+            &TokenKind::Colon,
+            &TokenKind::UnitType,
+            &TokenKind::Arrow,
+            &TokenKind::IntType,
+            &TokenKind::LineEnd,
+            &TokenKind::Identifier("main".into()),
+            &TokenKind::LeftParen,
+            &TokenKind::RightParen,
+            &TokenKind::Equal,
+            &TokenKind::Integer(Integer::from_i64(1)),
+            &TokenKind::Plus,
+            &TokenKind::Integer(Integer::from_i64(41)),
+            &TokenKind::LineEnd,
+            &TokenKind::EndOfFile,
+        ]
+    );
+
+    // Block comments separate adjacent tokens without emitting LineEnd, and
+    // comment markers inside strings remain literal text.
+    let sep = SourceFile::new("sep.ash", "a/*x*/b \"// not /* a */ comment\"").unwrap();
+    let lexed = lex(&sep).unwrap();
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let kinds: Vec<_> = lexed.tokens.iter().map(|t| &t.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            &TokenKind::Identifier("a".into()),
+            &TokenKind::Identifier("b".into()),
+            &TokenKind::StringLiteral("// not /* a */ comment".into()),
+            &TokenKind::EndOfFile,
+        ]
+    );
+}
+
+#[test]
+fn unterminated_block_comments_cover_unicode_and_newlines() {
+    let cases = [("/* β\n", 6), ("/* outer /* inner */\n", 21)];
 
     for (text, end) in cases {
         let source =
@@ -564,7 +612,11 @@ fn rejected_block_comments_cover_unicode_newlines_and_bare_carriage_returns() {
 
         assert_eq!(lexed.diagnostics.len(), 1, "source: {text:?}");
         let diagnostic = &lexed.diagnostics[0];
-        assert_eq!(diagnostic.reason, LexReason::Comment, "source: {text:?}");
+        assert_eq!(
+            diagnostic.reason,
+            LexReason::UnterminatedComment,
+            "source: {text:?}"
+        );
         assert_eq!(diagnostic.primary.span().range().start(), 0);
         assert_eq!(diagnostic.primary.span().range().end(), end);
         assert_eq!(

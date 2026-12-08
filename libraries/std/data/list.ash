@@ -1,3 +1,5 @@
+//! Persistent singly-linked lists (`List<A> = Nil | Cons(A, List<A>)`), traversals, and standard instances.
+
 import @builtin.integer as I
 pub import @std.core.eq (Eq)
 import @std.core.eq (eq)

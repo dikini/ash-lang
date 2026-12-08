@@ -1,8 +1,12 @@
+//! Persistent amortized O(1) FIFO banker's queue (`Queue<A>`).
+
 import @std.core.option (Option, None, Some)
 import list (List, Nil, Cons, reverse, append)
 
+/// Two-list persistent FIFO queue (`front`, reversed `back`).
 pub type Queue<A> = Queue(List<A>, List<A>)
 
+/// Creates an empty queue.
 pub empty<A> : Unit -> Queue<A>
 empty () = Queue(Nil, Nil)
 

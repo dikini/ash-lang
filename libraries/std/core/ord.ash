@@ -1,7 +1,10 @@
+//! Total ordering (`Ord`), `Ordering`, and exact arbitrary-precision `Int` arithmetic helpers (`negate_int`, `sub_int`, `compare_int`).
+
 import @builtin.integer as I
 import @builtin.machine as M
 import eq (Eq, eq, impl Eq)
 
+/// Result of comparing two values in a total order.
 pub type Ordering =
     Lt
     | EqOrd
@@ -14,10 +17,12 @@ pub impl Eq<Ordering> {
     eq (_, _) = false
 }
 
+/// Types with a total ordering consistent with `Eq`.
 pub interface Ord<A> implies Eq<A> {
     compare : (A, A) -> Ordering
 }
 
+/// Returns `true` if `left < right`.
 pub lt<A> : (A, A) -> Bool where Ord<A>
 lt (left, right) = match compare((left, right)) {
     Lt => true

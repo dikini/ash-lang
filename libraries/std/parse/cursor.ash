@@ -1,3 +1,5 @@
+//! Zero-copy byte scanner (`Cursor`) for lexers and recursive-descent parsers (`peek`, `bump`, `eat_byte`, `eat_bytes`, `skip_while`, `take_while`, `slice_from`).
+
 import @builtin.bytes as B
 import @builtin.integer as I
 import @builtin.string as S

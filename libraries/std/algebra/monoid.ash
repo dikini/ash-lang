@@ -1,7 +1,10 @@
+//! Unital associative combination (`Monoid`), identity laws, and standard wrappers (`Sum`, `Product`, `First`, `Last`).
+
 import @builtin.integer as I
 pub import semigroup (Semigroup)
 import semigroup (combine)
 
+/// Left identity law: `op(id(()), x) = x`.
 pub law LeftIdentity<A>(op : (A, A) -> A, id : Unit -> A) = forall (x : A). op(id(()), x) = x
 
 pub law RightIdentity<A>(op : (A, A) -> A, id : Unit -> A) = forall (x : A). op(x, id(())) = x

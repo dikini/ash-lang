@@ -1420,7 +1420,7 @@ messages! {
     /// Non-ASCII identifier characters.
     lex_unicode_identifier => "lex-unicode-identifier" {},
     /// Comment syntax is excluded.
-    lex_comment => "lex-comment" {},
+    lex_unterminated_comment => "lex-unterminated-comment" {},
     /// Negative literal syntax is excluded.
     lex_negative_literal => "lex-negative-literal" {},
     /// An invalid decimal spelling.

@@ -1,13 +1,18 @@
+//! Error-first fallible results (`Result<E, A> = Err(E) | Ok(A)`) and combinators.
+
 pub import eq (Eq)
 import eq (eq)
 pub import ord (Ord)
 import ord (Ordering, Lt, EqOrd, Gt, compare)
 import option (Option, None, Some)
 
+/// Represents either failure (`Err(error)`) or success (`Ok(value)`).
+/// Error-first parameter order enables left-to-right `Functor<Result<E>>` application.
 pub type Result<E, A> =
     Err(E)
     | Ok(A)
 
+/// Returns `true` if the result is `Ok(_)`.
 pub is_ok<E, A> : Result<E, A> -> Bool
 is_ok (Err(_)) = false
 is_ok (Ok(_)) = true

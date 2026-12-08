@@ -1,3 +1,5 @@
+//! Exact arbitrary-precision `Int` decimal/hex formatting and parsing (`int_to_string`, `int_to_hex`, `parse_int`, `parse_hex_int`, `bool_to_string`).
+
 import @builtin.bytes as B
 import @builtin.integer as I
 import @builtin.string as S

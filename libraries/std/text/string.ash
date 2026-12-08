@@ -1,3 +1,5 @@
+//! UTF-8 `String` utilities (`concat`, `join`, `starts_with`, `ends_with`, `trim_ascii`, `split_byte`, `lines`).
+
 import @builtin.integer as I
 import @builtin.string as S
 import @std.core.option (Option, None, Some)

@@ -1,7 +1,10 @@
+//! Applicative functors (`Applicative`: `pure`, `ap`) with `Option` and `Result<E>` instances.
+
 import @std.core.option (Option, None, Some)
 import @std.core.result (Result, Err, Ok)
 import functor (Functor, impl Functor)
 
+/// Functors supporting lifting pure values (`pure`) and applying lifted functions (`ap`).
 pub interface Applicative<F : Type -> Type> implies Functor<F> {
     pure<A> : A -> F<A>
     lift2<A, B, C> : ((A, B) -> C, F<A>, F<B>) -> F<C>

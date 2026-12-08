@@ -1,3 +1,5 @@
+//! Pure lexical POSIX path manipulation (`Path`: `is_absolute`, `join`, `parent`, `file_name`, `extension`, `normalize`).
+
 import @builtin.integer as I
 import @builtin.string as S
 import @std.core.option (Option, None, Some)

@@ -1,3 +1,5 @@
+//! JSON AST (`JsonValue`), recursive-descent `parse`, compact `stringify` with escaping, and `object_get`.
+
 import @builtin.integer as I
 import @builtin.string as S
 import @std.core.option (Option, None, Some)

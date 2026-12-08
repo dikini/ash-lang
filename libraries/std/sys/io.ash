@@ -1,3 +1,5 @@
+//! Standard I/O effect interface (`Io`, `IIo`: `read_stdin`, `write_stdout`, `write_stderr`), `IoStep`/`run_step` for external drivers, and pure in-memory `MemIo`/`run_memory`.
+
 import @builtin.bytes as B
 import @std.bytes.builder as BB
 import @std.core.result (Result, Ok)

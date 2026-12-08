@@ -1,7 +1,10 @@
+//! Persistent finite set over any `Ord<K>` (`Set<K>`), backed by `@std.data.map.Map<K, Unit>`.
+
 import @std.core.ord (Ord)
 import list (List, Nil, Cons)
 import map as M
 
+/// Ordered finite set of unique elements.
 pub type Set<K> = Set(M.Map<K, Unit>)
 
 pub empty<K> : Unit -> Set<K>

@@ -1,3 +1,5 @@
+//! Little-endian binary scalar encoding/decoding (`u8`, `u16`, `u32`, `u64`) and length-prefixed `Bytes`/`String` framing.
+
 import @builtin.bytes as B
 import @builtin.integer as I
 import @builtin.string as S

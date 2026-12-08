@@ -1,8 +1,11 @@
+//! Persistent AVL-balanced finite map keyed by `Int` (`IntMap<V>`).
+
 import @builtin.integer as I
 import @std.core.option (Option, None, Some)
 import @std.core.ord (Ordering, Lt, EqOrd, Gt, compare_int, sub_int, negate_int)
 import list (List, Nil, Cons)
 
+/// Height-balanced binary search tree mapping `Int` keys to `V` values.
 pub type IntMap<V> =
     Empty
     | Node(Int, Int, V, IntMap<V>, IntMap<V>)

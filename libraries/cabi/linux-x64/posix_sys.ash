@@ -1,3 +1,6 @@
+//! Linux x86-64 POSIX native adapter for `@std.sys.{fs,io,env,process}` (`run_fs`, `run_io`, `run_env`, `run_process`).
+//! Link with `posix_sys.c` via `--native-static` or `--native-shared`.
+
 import @builtin.bytes as B
 import @builtin.foreign as F
 import @builtin.integer as I
