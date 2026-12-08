@@ -11,7 +11,7 @@ import @stage1.types.env as E
 
 type MatchCand = MatchCand(E.ImplInfo, U.Subst, List<T.ConstraintTy>, Int)
 
-compare_rank : (Int, Int, Int, Int, Int, Int) -> Ordering
+pub compare_rank : (Int, Int, Int, Int, Int, Int) -> Ordering
 compare_rank (h1, r1, o1, h2, r2, o2) = match compare_int((h1, h2)) {
     EqOrd => match compare_int((r1, r2)) {
         EqOrd => compare_int((o1, o2))
@@ -19,6 +19,10 @@ compare_rank (h1, r1, o1, h2, r2, o2) = match compare_int((h1, h2)) {
     }
     other => other
 }
+
+pub law CompareRankReflexive(cmp : (Int, Int, Int, Int, Int, Int) -> Ordering) = forall (h : Int, r : Int, o : Int). cmp((h, r, o, h, r, o)) = EqOrd
+
+pub law CompareRankAntisymmetric(cmp : (Int, Int, Int, Int, Int, Int) -> Ordering) = forall (h1 : Int, r1 : Int, o1 : Int, h2 : Int, r2 : Int, o2 : Int). cmp((h1, r1, o1, h2, r2, o2)) = Lt implies cmp((h2, r2, o2, h1, r1, o1)) = Gt
 
 matches_given : (U.Subst, T.ConstraintTy, List<T.ConstraintTy>) -> Bool
 matches_given (sub, wanted, givens) = match givens {

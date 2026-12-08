@@ -52,4 +52,7 @@ entries = [
     "tests/types_scopes.ash",
     "tests/types_assumes.ash",
     "tests/types_multimodule_link.ash",
+    "tests/props_laws.ash",
+    "tests/props_unify.ash",
+    "tests/props_core_transforms.ash",
 ]

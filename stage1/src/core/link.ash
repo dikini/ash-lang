@@ -3,9 +3,24 @@ import @std.data.list (List, Nil, Cons, append)
 import @stage1.core.core as C
 import @stage1.core.validate as V
 
-join_dialect : (C.CoreDialect, C.CoreDialect) -> C.CoreDialect
-join_dialect (C.DialectPure, C.DialectPure) = C.DialectPure
-join_dialect _ = C.DialectEffectful
+pub join_dialect : (C.CoreDialect, C.CoreDialect) -> C.CoreDialect
+join_dialect pair = {
+    let (a, b) = pair
+    match a {
+        C.DialectPure => b
+        C.DialectEffectful => C.DialectEffectful
+    }
+}
+
+pub law JoinDialectCommutative(op : (C.CoreDialect, C.CoreDialect) -> C.CoreDialect) = forall (a : C.CoreDialect, b : C.CoreDialect). op((a, b)) = op((b, a))
+
+pub law JoinDialectAssociative(op : (C.CoreDialect, C.CoreDialect) -> C.CoreDialect) = forall (a : C.CoreDialect, b : C.CoreDialect, c : C.CoreDialect). op((op((a, b)), c)) = op((a, op((b, c))))
+
+pub law JoinDialectIdempotent(op : (C.CoreDialect, C.CoreDialect) -> C.CoreDialect) = forall (a : C.CoreDialect). op((a, a)) = a
+
+pub prove join_dialect_commutative = JoinDialectCommutative(join_dialect)
+pub prove join_dialect_associative = JoinDialectAssociative(join_dialect)
+pub prove join_dialect_idempotent = JoinDialectIdempotent(join_dialect)
 
 or_bool : (Bool, Bool) -> Bool
 or_bool (false, false) = false

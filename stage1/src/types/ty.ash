@@ -79,12 +79,38 @@ pub diag_mismatch : (String, ByteSpan, Ty, Ty, String) -> TypeDiagnostic
 diag_mismatch (code, sp, exp, found, help) = TypeDiagnostic(code, sp, Nil, Some(exp), Some(found), help)
 
 pub prim_equal : (A.PrimitiveType, A.PrimitiveType) -> Bool
-prim_equal (A.PrimInt, A.PrimInt) = true
-prim_equal (A.PrimBool, A.PrimBool) = true
-prim_equal (A.PrimUnit, A.PrimUnit) = true
-prim_equal (A.PrimString, A.PrimString) = true
-prim_equal (A.PrimBytes, A.PrimBytes) = true
-prim_equal _ = false
+prim_equal pair = {
+    let (a, b) = pair
+    match a {
+        A.PrimInt => match b {
+            A.PrimInt => true
+            _ => false
+        }
+        A.PrimBool => match b {
+            A.PrimBool => true
+            _ => false
+        }
+        A.PrimUnit => match b {
+            A.PrimUnit => true
+            _ => false
+        }
+        A.PrimString => match b {
+            A.PrimString => true
+            _ => false
+        }
+        A.PrimBytes => match b {
+            A.PrimBytes => true
+            _ => false
+        }
+    }
+}
+
+pub law PrimEqualReflexive(eq : (A.PrimitiveType, A.PrimitiveType) -> Bool) = forall (p : A.PrimitiveType). eq((p, p)) = true
+
+pub law PrimEqualSymmetric(eq : (A.PrimitiveType, A.PrimitiveType) -> Bool) = forall (a : A.PrimitiveType, b : A.PrimitiveType). eq((a, b)) = eq((b, a))
+
+pub prove prim_equal_reflexive = PrimEqualReflexive(prim_equal)
+pub prove prim_equal_symmetric = PrimEqualSymmetric(prim_equal)
 
 pub kind_equal : (ID.ResolvedKind, ID.ResolvedKind) -> Bool
 kind_equal (ID.RKindType, ID.RKindType) = true
