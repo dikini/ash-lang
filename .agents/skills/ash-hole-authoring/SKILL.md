@@ -1,6 +1,6 @@
 ---
 name: ash-hole-authoring
-description: Use when authoring Ash modules skeleton-first, filling ?holes, diagnosing type, effect-row, Scope, linear-use, or contract errors via ash mcp, or delegating hole fills.
+description: Use when authoring Ash modules that involve effect rows or handlers, Scope/linear-use discipline, indexed types, contracts, or laws/proofs; when delegating ?hole fills; or after two failed compile attempts on a type, effect-row, Scope, linear-use, or contract diagnostic in any .ash file. Do NOT use for routine pure helpers, mechanical refactors, documentation edits, syntax-only fixes, or native-provider (foreign library) execution.
 ---
 
 # Ash hole-driven authoring
@@ -9,6 +9,18 @@ Use [mcp-contract.md](references/mcp-contract.md) for exact tool schemas,
 statuses, limits, and recovery rules. Governing sources:
 [AD-0021](../../../docs/decisions/AD-0021-revision-bound-compiler-services.md)
 and [ash.md](../../../docs/tools/ash.md#revision-bound-compiler-services).
+
+## Choosing a route
+
+Pick the authoring route by observable task signals rather than defaulting to
+`ash-mcp` everywhere:
+
+| Signal | Route |
+| :--- | :--- |
+| Routine pure ADTs/helpers, mechanical refactors, doc edits, syntax-only fixes, or native-provider (`foreign library`) execution | **Direct edit + `ash` CLI** |
+| New `.ash` code using effect rows/handlers, `Scope`/linear resources, indexed types, `requires`/`ensures` contracts, or laws/proofs | **`ash-mcp` skeleton-first** (`check_skeleton` → `inspect_hole` → `check_candidates`) |
+| **Two-strike escalation**: two consecutive `type.*`, `effect.*`, `scope.*`, `usage.*`, or `contract.*` rejections on the same expression | **Switch to `ash-mcp` diagnosis** (`?diag` → `inspect_hole` → `check_candidates`) |
+| Property testing pure modules or auditing `unsafe assume` / `--deny-assumed` | **`ash-mcp`** (`run_spec_test` / `check_skeleton(assumption_policy="deny")`) |
 
 ## Skeleton-first loop
 

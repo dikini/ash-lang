@@ -44,6 +44,12 @@ context-reconstruction workflow. Verify changes using the evidence required by
 the governing artifact and documentation policy, then check links and authority
 boundaries in any documentation you change.
 
+When authoring `.ash` code, use direct edits and the `ash` CLI for routine pure
+code, mechanical refactors, and native-provider entries. Use
+`ash-hole-authoring` (`ash-mcp`) upfront for effect rows/handlers, `Scope`/linear
+resources, indexed types, or contracts/laws, and escalate to `?diag` +
+`inspect_hole` after two failed compile attempts on the same static error.
+
 Use `ash-orchestrator` to initiate and coordinate authorized agent work,
 `ash-developer` for delivery and `ash-reviewer` for independent review. The
 short
