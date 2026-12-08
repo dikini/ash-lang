@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "source_dirs": [
+    "tests/fixtures",
+    "libraries/std"
+  ],
+  "end_to_end": [
+    {
+      "id": "explicit-kinds/ordinary-type-nominal",
+      "entry": "tests/fixtures/explicit-kinds/ordinary-type-nominal.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "polymorphism/indexed-plan-missing-main",
+      "entry": "tests/fixtures/polymorphism/indexed-plan.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "polymorphism/trace-forwarding",
+      "entry": "tests/fixtures/polymorphism/trace-forwarding.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "module-newtypes/nominal-observation",
+      "entry": "tests/fixtures/module-newtypes/nominal-observation.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "machine-numerics/checked-i32",
+      "entry": "tests/fixtures/program-build-llvm/checked-i32.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "machine-numerics/reject-unhandled-checked",
+      "entry": "tests/fixtures/machine-numerics/reject_unhandled_checked.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "interface-effects/memory-syntax",
+      "entry": "tests/fixtures/interface-effects/memory_syntax.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "interface-effects/nested-handler-syntax",
+      "entry": "tests/fixtures/interface-effects/nested_handler_syntax.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "interface-effects/exception-syntax",
+      "entry": "tests/fixtures/interface-effects/exception_syntax.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "continuation-control/modes",
+      "entry": "tests/fixtures/continuation-control/modes_entry.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "generic-capture/pure-coroutine",
+      "entry": "tests/fixtures/generic-capture/pure_coroutine_entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "amb/depth-first",
+      "entry": "tests/fixtures/amb/depth_first_entry.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "amb/breadth-first",
+      "entry": "tests/fixtures/amb/breadth_first_entry.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "backtracking-graph/entry",
+      "entry": "tests/fixtures/backtracking-graph/entry.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "recursion-schemes/entry",
+      "entry": "tests/fixtures/recursion-schemes/entry.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "stm/entry",
+      "entry": "tests/fixtures/stm/entry.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "std-search/entry",
+      "entry": "tests/fixtures/std-search/entry.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "std-tier1/entry",
+      "entry": "tests/fixtures/std-tier1/entry.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "std-tier2/entry",
+      "entry": "tests/fixtures/std-tier2/entry.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "std-tier3/entry",
+      "entry": "tests/fixtures/std-tier3/entry.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "std-tier4/entry",
+      "entry": "tests/fixtures/std-tier4/entry.ash",
+      "roots": [
+        { "name": "std", "path": "libraries/std" }
+      ],
+      "expected_exit": 0
+    },
+    {
+      "id": "surface-macros/entry-invalid-condition",
+      "entry": "tests/fixtures/surface-macros/entry_invalid_condition.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "surface-macros/entry-parse-failure",
+      "entry": "tests/fixtures/surface-macros/entry_parse_failure.ash",
+      "roots": [],
+      "expected_exit": 1
+    }
+  ]
+}
