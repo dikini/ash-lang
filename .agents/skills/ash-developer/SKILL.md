@@ -13,8 +13,12 @@ boundaries. Read only the current assignment's artifacts and evidence.
    condition. Map this delivery and previous retained contributions to original
    criteria; name the remainder. Return semantic gaps to the governing artifact.
 2. Implement connected changes with required behavior, negative/regression and
-   architecture checks. Update affected specification/tool/API docs and durable
-   task findings under their policies. Record frozen inputs, commands and results.
+   architecture checks. For `.ash` modules, identify invariants that can be
+   expressed as `law` declarations, compile-time `prove` obligations (under
+   `--deny-assumed`), callable contracts, or property tests (`run_spec_test` or
+   seeded pure-Ash generators for recursive structures). Update affected
+   specification/tool/API docs and durable task findings under their policies.
+   Record frozen inputs, commands and results.
 3. When authorized, publish and attach a reviewable PR with reciprocal links,
    receipts, proposed criterion notes and limitations. Mark unfinished gates
    pending. Hand off to the reviewer/PM with exact refs and the next action.

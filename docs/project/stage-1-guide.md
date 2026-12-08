@@ -118,11 +118,16 @@ reinstall Stage-0 with `cargo xtask install-stage0`.
    ```bash
    ash check --manifest stage1/Ash.toml --deny-assumed
    ```
-3. Run pure in-memory tests:
+3. Encode invariants as `law` + compile-time `prove` declarations (preferring
+   `match` bodies on finite total helpers so Stage-0's static prover discharges
+   them under `--deny-assumed`), `run_spec_test` property manifests for
+   nonrecursive domains, and seeded pure-Ash property tests in `stage1/tests/`
+   for recursive AST/type/Core invariants and transforms.
+4. Run pure in-memory tests:
    ```bash
    ash test --manifest stage1/Ash.toml --deny-assumed
    ```
-4. Check four-space Ash layout:
+5. Check four-space Ash layout:
    ```bash
    python3 tools/ash_indent.py --check stage1/src/*.ash stage1/src/lex/*.ash stage1/tests/*.ash
    ```
@@ -204,8 +209,9 @@ When adding `parse`, `resolve`, `types`, `core`, `eval`, or `emit`:
 
 1. Create one subdirectory under `stage1/src/<stage>/` with a focused data-type
    module (e.g., `cst.ash`) and pass module (e.g., `parser.ash`).
-2. Add pure unit tests under `stage1/tests/` and register them in
-   `stage1/Ash.toml` under `[test].entries`.
+2. Add pure unit tests, algebraic `law`/`prove` obligations for finite total
+   helpers, and seeded property tests for recursive data or transforms under
+   `stage1/tests/`, registering them in `stage1/Ash.toml` under `[test].entries`.
 3. Extend `stage1/src/diff_json.ash` and `stage1/src/cli.ash` with the new
    `ash-diff` subcommand (`parse`, then `run`) matching the schema in
    [differential-testing.md](../tools/differential-testing.md).

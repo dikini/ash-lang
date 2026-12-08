@@ -50,6 +50,20 @@ code, mechanical refactors, and native-provider entries. Use
 resources, indexed types, or contracts/laws, and escalate to `?diag` +
 `inspect_hole` after two failed compile attempts on the same static error.
 
+Treat laws, compile-time proofs, and property tests as a standard part of every
+Ash implementation cycle, not a post-hoc audit. When implementing `.ash`
+modules, look for invariants to encode directly:
+- Declare `law`s and compile-time `prove` obligations (under `--deny-assumed`,
+  never `unsafe assume`) for finite total algebraic operations (equivalence,
+  ordering, semilattice/join, and round-trip identities; write finite total
+  functions with `match` bodies so Stage-0's static prover can discharge them).
+- Add callable contracts (`requires`/`ensures`) and `ash-spec-testing`
+  (`run_spec_test` / `ash test --spec-input`) property manifests where inputs
+  fit Stage-0's nonrecursive generator profile.
+- Add seeded pure-Ash property tests for recursive data structures, solvers,
+  validators, and compiler transforms (soundness, idempotence, permutation
+  invariance, and validation preservation).
+
 Use `ash-orchestrator` to initiate and coordinate authorized agent work,
 `ash-developer` for delivery and `ash-reviewer` for independent review. The
 short

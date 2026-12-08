@@ -14,9 +14,11 @@ independent. Read changed boundaries on re-review rather than repeating intake.
    Attach a user-requested PR. Confirm publication, notification and any separate
    integration authorization.
 2. Inspect affected behavior, positive/negative evidence, independent validation,
-   ownership/control, budgets and documentation. Reproduce important checks and
-   inspect receipts; avoid double-counting nested test summaries. Check criterion
-   coverage and proposed delivered/remainder notes against actual evidence.
+   ownership/control, budgets, documentation, and whether `.ash` invariants
+   have appropriate `law`/compile-time `prove` obligations or property tests.
+   Reproduce important checks and inspect receipts; avoid double-counting nested
+   test summaries. Check criterion coverage and proposed delivered/remainder
+   notes against actual evidence.
 3. Recheck live pins. If moved, review the delta/refresh checks or scope the verdict
    to the old snapshot. Publish actionable findings or a bounded verdict on the
    PR before authorized notification; honor local-only requests. State tested
