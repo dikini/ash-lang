@@ -129,6 +129,10 @@ where
             let _ = report_selected_failure(stderr, &failure, format, catalogue.as_ref(), None);
             return 2;
         }
+        Err(ConfigurationFailure::Manifest(message)) => {
+            let _ = writeln!(stderr, "ash: {message}");
+            return 2;
+        }
     };
     let runtime_messages = catalogue
         .as_ref()
@@ -183,6 +187,27 @@ where
                 return 2;
             }
             result
+        }
+        Invocation::Check(configuration, options) => {
+            let session = match options.session() {
+                Ok(session) => session,
+                Err(error) => {
+                    return report_synthesis_input_failure(
+                        stderr,
+                        &error.to_string(),
+                        format,
+                        catalogue.as_ref(),
+                    );
+                }
+            };
+            let result = ash::driver::compile_path_with_synthesis(configuration, &session);
+            if write_assumption_notices(stderr, &allowed_notices(&session), format).is_err() {
+                return 2;
+            }
+            match result {
+                Ok(_) => return 0,
+                Err(failure) => Err(failure),
+            }
         }
         Invocation::Build(source, configuration, options) => {
             return execute_build(
@@ -502,10 +527,12 @@ fn write_output(writer: &mut impl Write, output: &[u8]) -> io::Result<()> {
 enum ConfigurationFailure {
     Usage,
     Roots(ash::module::ModuleFailure),
+    Manifest(String),
 }
 
 enum Invocation {
     Run(RunConfiguration, SynthesisOptions),
+    Check(RunConfiguration, SynthesisOptions),
     Build(RunConfiguration, BuildConfiguration, SynthesisOptions),
     ExportCore(RunConfiguration, PathBuf, PathBuf),
     AdmitCore(
@@ -569,14 +596,27 @@ impl CacheSelection {
 }
 
 fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailure> {
-    if let Some(command) = arguments.first().and_then(|argument| argument.to_str())
-        && matches!(command, "export-core" | "admit-core")
-    {
-        let export = command == "export-core";
-        return core_artifact_invocation(arguments.into_iter().skip(1), export);
+    if let Some(command) = arguments.first().and_then(|argument| argument.to_str()) {
+        if matches!(command, "export-core" | "admit-core") {
+            let export = command == "export-core";
+            return core_artifact_invocation(arguments.into_iter().skip(1), export);
+        }
+        if command == "check" {
+            let (mut source, cache, synthesis, _) =
+                source_configuration_with_manifest(arguments.into_iter().skip(1), true)?;
+            source.cache_dir = cache.resolve();
+            return Ok(Invocation::Check(source, synthesis));
+        }
+        if command == "run" {
+            let (mut source, cache, synthesis, _) =
+                source_configuration_with_manifest(arguments.into_iter().skip(1), true)?;
+            source.cache_dir = cache.resolve();
+            return Ok(Invocation::Run(source, synthesis));
+        }
     }
     if arguments.first().is_none_or(|argument| argument != "build") {
-        let (mut source, cache, synthesis) = source_configuration(arguments)?;
+        let (mut source, cache, synthesis, _) =
+            source_configuration_with_manifest(arguments, false)?;
         source.cache_dir = cache.resolve();
         return Ok(Invocation::Run(source, synthesis));
     }
@@ -586,6 +626,7 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
     let mut target = None;
     let mut cache = None;
     let mut backend = None;
+    let mut emit_object = false;
     let mut native_inputs = Vec::new();
     let mut entry_seen = false;
     while let Some(argument) = arguments.next() {
@@ -610,6 +651,7 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
                     return Err(ConfigurationFailure::Usage);
                 }
             }
+            Some("--emit-object") if !emit_object => emit_object = true,
             Some("--target") => {
                 let value = arguments.next().ok_or(ConfigurationFailure::Usage)?;
                 let value = value
@@ -642,7 +684,13 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
                     NativeLinkInput::SharedProvider { library, path }
                 });
             }
-            Some("--root" | "--cache-dir" | "--synthesis-input" | "--assumption-policy") => {
+            Some(
+                "--root"
+                | "--cache-dir"
+                | "--synthesis-input"
+                | "--assumption-policy"
+                | "--manifest",
+            ) => {
                 source_arguments.push(argument);
                 source_arguments.push(arguments.next().ok_or(ConfigurationFailure::Usage)?);
             }
@@ -658,16 +706,33 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
             }
         }
     }
-    let (mut source, module_cache, synthesis) = source_configuration(source_arguments)?;
-    let mut build = BuildConfiguration::new(output.ok_or(ConfigurationFailure::Usage)?);
+    let (mut source, module_cache, synthesis, manifest) =
+        source_configuration_with_manifest(source_arguments, true)?;
+    let selected_output = output
+        .or_else(|| manifest.as_ref().and_then(|m| m.output.clone()))
+        .ok_or(ConfigurationFailure::Usage)?;
+    let selected_backend = backend
+        .or_else(|| manifest.as_ref().and_then(|m| m.backend))
+        .unwrap_or_default();
+    if emit_object && selected_backend != BuildBackend::Standalone {
+        return Err(ConfigurationFailure::Usage);
+    }
+    let mut build = BuildConfiguration::new(selected_output);
     source.cache_dir = module_cache.resolve();
     if let Some(target) = target {
         build.target = target;
     }
     build.cargo_target_directory = cache;
     build.cache_dir = source.cache_dir.clone();
-    build.backend = backend.unwrap_or_default();
-    build.native_inputs = native_inputs;
+    build.backend = selected_backend;
+    build.emit_object = emit_object;
+    if let Some(manifest) = manifest {
+        let mut combined_native = manifest.native_inputs;
+        combined_native.extend(native_inputs);
+        build.native_inputs = combined_native;
+    } else {
+        build.native_inputs = native_inputs;
+    }
     Ok(Invocation::Build(source, build, synthesis))
 }
 
@@ -739,10 +804,27 @@ fn core_artifact_invocation(
 fn source_configuration(
     arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<(RunConfiguration, CacheSelection, SynthesisOptions), ConfigurationFailure> {
+    let (config, cache, synthesis, _) = source_configuration_with_manifest(arguments, false)?;
+    Ok((config, cache, synthesis))
+}
+
+fn source_configuration_with_manifest(
+    arguments: impl IntoIterator<Item = OsString>,
+    auto_discover_manifest: bool,
+) -> Result<
+    (
+        RunConfiguration,
+        CacheSelection,
+        SynthesisOptions,
+        Option<ash::manifest::Manifest>,
+    ),
+    ConfigurationFailure,
+> {
     let mut arguments = arguments.into_iter();
-    let mut roots = Vec::new();
+    let mut cli_roots = Vec::new();
     let mut cache = CacheSelection::Default;
     let mut entry = None;
+    let mut manifest_path = None;
     let mut synthesis = SynthesisOptions::default();
 
     while let Some(argument) = arguments.next() {
@@ -752,7 +834,14 @@ fn source_configuration(
         match argument.to_str() {
             Some("--root") => {
                 let specification = arguments.next().ok_or(ConfigurationFailure::Usage)?;
-                roots.push(parse_named_path(specification)?);
+                cli_roots.push(parse_named_path(specification)?);
+            }
+            Some("--manifest") if manifest_path.is_none() => {
+                let path = arguments
+                    .next()
+                    .filter(|value| !value.is_empty())
+                    .ok_or(ConfigurationFailure::Usage)?;
+                manifest_path = Some(PathBuf::from(path));
             }
             Some("--cache-dir") if matches!(cache, CacheSelection::Default) => {
                 let path = arguments
@@ -785,9 +874,37 @@ fn source_configuration(
         }
     }
 
-    let entry = entry.ok_or(ConfigurationFailure::Usage)?;
+    let manifest = if manifest_path.is_some() || (auto_discover_manifest && entry.is_none()) {
+        let cwd = env::current_dir().map_err(|error| {
+            ConfigurationFailure::Manifest(format!("failed to read current directory: {error}"))
+        })?;
+        ash::manifest::Manifest::discover(manifest_path.as_deref(), &cwd)
+            .map_err(|error| ConfigurationFailure::Manifest(error.to_string()))?
+    } else {
+        None
+    };
+
+    let entry = entry
+        .or_else(|| manifest.as_ref().and_then(|m| m.entry.clone()))
+        .ok_or(ConfigurationFailure::Usage)?;
+
+    let mut roots = Vec::new();
+    if let Some(manifest) = &manifest {
+        for (name, path) in &manifest.roots {
+            if !cli_roots.iter().any(|(cli_name, _)| cli_name == name) {
+                roots.push((name.clone(), path.clone()));
+            }
+        }
+    }
+    roots.extend(cli_roots);
+
     let roots = ModuleRoots::new(roots).map_err(ConfigurationFailure::Roots)?;
-    Ok((RunConfiguration::new(entry, roots), cache, synthesis))
+    Ok((
+        RunConfiguration::new(entry, roots),
+        cache,
+        synthesis,
+        manifest,
+    ))
 }
 
 fn parse_assumption_policy(

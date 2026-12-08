@@ -42,6 +42,7 @@ pub struct DiagnosticOptions {
 enum ProgramMode {
     #[default]
     Run,
+    Check,
     Build,
     ExportCore,
     AdmitCore,
@@ -50,6 +51,8 @@ enum ProgramMode {
 impl ProgramMode {
     fn from_command(command: &OsStr) -> Option<Self> {
         match command.to_str()? {
+            "run" => Some(Self::Run),
+            "check" => Some(Self::Check),
             "build" => Some(Self::Build),
             "export-core" => Some(Self::ExportCore),
             "admit-core" => Some(Self::AdmitCore),
@@ -60,7 +63,10 @@ impl ProgramMode {
     fn option_values(&self, option: &OsStr) -> usize {
         match (self, option.to_str()) {
             (_, Some("--root"))
-            | (Self::Run | Self::Build, Some("--cache-dir" | "--synthesis-input"))
+            | (
+                Self::Run | Self::Check | Self::Build,
+                Some("--cache-dir" | "--synthesis-input" | "--assumption-policy" | "--manifest"),
+            )
             | (
                 Self::Build,
                 Some(
@@ -75,7 +81,7 @@ impl ProgramMode {
                 ),
             )
             | (Self::ExportCore, Some("--module" | "--output"))
-            | (Self::AdmitCore, Some("--receipt-dir")) => 1,
+            | (Self::AdmitCore, Some("--receipt-dir" | "--assumption-policy")) => 1,
             (Self::AdmitCore, Some("--prebuilt")) => 2,
             _ => 0,
         }

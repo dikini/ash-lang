@@ -9,6 +9,9 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Pending deliveries
 
+- [TASK-0096: Stage-1 environment preparation and Stage-0 CLI services](TASK-0096-stage-1-environment-and-cli-services.md)
+  freezes the Stage-0 `0.1.0` toolchain prefix, versioning, `ash doctor`,
+  Cargo-like CLI services, and minimal `Ash.toml` support.
 - [TASK-0093: Repair Stage-0 audit findings](TASK-0093-stage-0-audit-fixes.md)
   tracks the authorized parser, export diagnostic, and contract checker fixes.
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)

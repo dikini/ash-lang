@@ -10,6 +10,34 @@ The invocation requires exactly one entry path. Options must precede that
 path. The executable reads UTF-8 Ash source files and does not read a program
 from standard input.
 
+## Stage-0 toolchain and Cargo-style services
+
+Stage-0 also exposes Cargo-style subcommands and minimal `Ash.toml` project
+manifest discovery (see [AD-0023](../decisions/AD-0023-stage-0-baseline-and-cli-services.md)):
+
+```text
+ash --version | -V | version [--verbose]
+ash doctor [--json]
+ash check [--manifest PATH] [--root name=path]... [--deny-assumed] [<entry-file>]
+ash run   [--manifest PATH] [--root name=path]... [--deny-assumed] [<entry-file>]
+ash build [--manifest PATH] [--output FILE] [--backend evaluator|standalone] [--emit-object] ... [<entry-file>]
+ash link  --output FILE [--target TARGET] [--gc-sections] [--dl] [--map FILE] <input>...
+ash test  [--manifest PATH] [--root name=path]... [--deny-assumed] [<entry-or-dir>...]
+```
+
+- `ash doctor` verifies the active binary identity, `PATH` shadowing, sibling
+  `ash-diff` version agreement, installed `@std` root, and required host tools
+  (`rustc`, `cargo`, `clang-21`, `opt-21`, `llvm-ar-21`, `llvm-nm-21`,
+  `llvm-objcopy-21`, `readelf`, `ar`).
+- `ash build --backend standalone --emit-object --output FILE` emits a
+  localized relocatable ELF object that can be linked separately with `ash link`.
+- `Ash.toml` supports `[package]` (`name`, `version`, `entry`), `[roots]`
+  (including `"@toolchain"` for `<prefix>/lib/ash/std`), `[build]` (`backend`,
+  `output`), `[native]` (`static`, `shared`, `[native.static_for]`,
+  `[native.shared_for]`), and `[test]` (`entries`, `specs`).
+- Install or refresh the pinned Stage-0 release toolchain into
+  `~/.local/share/ash/stage0/` with `cargo xtask install-stage0`.
+
 ## Source-hole synthesis
 
 The source driver fills a checked `?name` during Core lowering. The default

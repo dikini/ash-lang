@@ -203,6 +203,20 @@ fn run_cli(args: Vec<String>) -> Result<(), String> {
     match subcommand {
         "oracle" => run_oracle(&parse_oracle_args(&args[1..])?),
         "compare" => run_compare(&parse_compare_args(&args[1..])?),
+        "-V" | "--version" => {
+            println!("{}", ash::version::format_short("ash-diff"));
+            Ok(())
+        }
+        "version" => {
+            match args.get(1).map(String::as_str) {
+                None => println!("{}", ash::version::format_short("ash-diff")),
+                Some("-v" | "--verbose") if args.len() == 2 => {
+                    println!("{}", ash::version::format_verbose("ash-diff"));
+                }
+                _ => return Err("usage: ash-diff version [--verbose]".to_owned()),
+            }
+            Ok(())
+        }
         "-h" | "--help" => {
             println!("{}", usage());
             Ok(())
@@ -216,6 +230,7 @@ fn usage() -> String {
         "Usage:",
         "  ash-diff oracle <lex|parse|run> <file> [--root name=path]... [--ash-bin PATH] [--workspace-root DIR] [--tree]",
         "  ash-diff compare <lex|parse|run> --manifest PATH --candidate CMD [--candidate-arg ARG]... [--ash-bin PATH] [--workspace-root DIR] [--tree] [--limit N]",
+        "  ash-diff version [--verbose] | --version | -V",
     ]
     .join("\n")
 }
@@ -498,19 +513,22 @@ fn oracle_parse(file: &Path, workspace_root: &Path, include_tree: bool) -> Resul
     .map_err(|error| format!("failed to encode parse oracle JSON: {error}"))
 }
 
-fn resolve_ash_binary(explicit: Option<&Path>) -> PathBuf {
+fn resolve_ash_binary(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(path) = explicit {
-        return path.to_path_buf();
+        return Ok(path.to_path_buf());
     }
     if let Ok(current_exe) = env::current_exe()
         && let Some(dir) = current_exe.parent()
     {
         let sibling = dir.join("ash");
         if sibling.is_file() {
-            return sibling;
+            return Ok(sibling);
         }
     }
-    PathBuf::from("ash")
+    Err(
+        "could not find a sibling `ash` binary next to `ash-diff`; pass `--ash-bin PATH` explicitly"
+            .to_owned(),
+    )
 }
 
 fn oracle_run(
@@ -519,7 +537,7 @@ fn oracle_run(
     ash_bin: Option<&Path>,
     workspace_root: &Path,
 ) -> Result<Value, String> {
-    let binary = resolve_ash_binary(ash_bin);
+    let binary = resolve_ash_binary(ash_bin)?;
     let mut command = Command::new(&binary);
     command
         .arg("--no-cache")
@@ -728,12 +746,16 @@ fn run_compare(args: &CompareArgs) -> Result<(), String> {
         }
     }
 
+    let info = ash::version::build_info();
     println!(
-        "stage={} total={} matched={} mismatched={}",
+        "stage={} total={} matched={} mismatched={} oracle_version={} oracle_commit={} oracle_fingerprint={}",
         args.stage.as_str(),
         total,
         matched,
-        mismatched
+        mismatched,
+        info.version,
+        info.git_commit,
+        &info.runtime_fingerprint[..16],
     );
 
     if total == 0 {

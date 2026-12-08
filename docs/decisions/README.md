@@ -29,3 +29,4 @@ Use [the template](template.md) and allocate the next `AD-NNNN` ID.
 - [AD-0020: Incremental standalone native modules](AD-0020-incremental-standalone-native-modules.md)
 - [AD-0021: Revision-bound compiler services](AD-0021-revision-bound-compiler-services.md)
 - [AD-0022: On-demand property testing](AD-0022-on-demand-property-testing.md)
+- [AD-0023: Stage-0 Baseline, Toolchain Installation, and Native CLI Services](AD-0023-stage-0-baseline-and-cli-services.md)

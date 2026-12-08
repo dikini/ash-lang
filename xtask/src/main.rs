@@ -1,6 +1,7 @@
 //! Workspace verification with explicit, exact-input local stage reuse.
 
 mod receipt;
+mod stage0_install;
 
 use std::{
     env,
@@ -384,11 +385,27 @@ fn verify(options: &Options) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    if env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|arg| arg.to_str())
+        == Some("install-stage0")
+    {
+        let result = stage0_install::parse_options(env::args_os().skip(2))
+            .and_then(|opts| stage0_install::install(&opts));
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let options = match options() {
         Ok(options) => options,
         Err(error) => {
             eprintln!(
-                "{error}\nusage: cargo xtask verify [--step STAGE]... [--reuse] [--receipt-dir DIR] [--input FILE]...\n       cargo xtask inputs [--input FILE]..."
+                "{error}\nusage: cargo xtask verify [--step STAGE]... [--reuse] [--receipt-dir DIR] [--input FILE]...\n       cargo xtask inputs [--input FILE]...\n       cargo xtask install-stage0 [--prefix DIR] [--symlink-dir DIR] [--no-symlinks]"
             );
             return ExitCode::from(2);
         }

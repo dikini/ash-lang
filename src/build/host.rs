@@ -51,6 +51,10 @@ pub struct BuildConfiguration {
     /// Ordered linker inputs and optional standalone provider assignments.
     /// Native files supply implementations of already checked operations.
     pub native_inputs: Vec<NativeLinkInput>,
+    /// When `true` on the standalone backend, stop after localizing the merged
+    /// relocatable ELF object and write that object to `output` instead of
+    /// linking a final executable.
+    pub emit_object: bool,
 }
 
 impl BuildConfiguration {
@@ -64,6 +68,7 @@ impl BuildConfiguration {
             cargo_target_directory: None,
             cache_dir: None,
             native_inputs: Vec::new(),
+            emit_object: false,
         }
     }
 }
@@ -72,7 +77,7 @@ impl BuildConfiguration {
 ///
 /// Whole-program inputs preserve native linker order, including archive dependencies.
 /// File-kind checks do not certify exported symbols, headers or binary behavior.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NativeLinkInput {
     /// A regular non-thin `ar` archive. Its members are checked by the linker.
     StaticArchive(PathBuf),
@@ -947,6 +952,16 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
     if !status.is_ok_and(|status| status.success()) {
         return Err(BuildFailure(Failure::NativeTool(build_log)));
     }
+    if prepared.configuration.emit_object {
+        fs::rename(&link_object, &output).map_err(BuildFailure::from)?;
+        return Ok(BuiltProgram {
+            executable: output,
+            generated_source,
+            build_log,
+            preparation_work: prepared.preparation_work,
+            compilation_work: prepared.compilation_work,
+        });
+    }
     let staging = project.join("linked-program");
     let mut archives = HashMap::<_, Vec<_>>::new();
     for binding in &prepared.archive_bindings {
@@ -1020,6 +1035,66 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
         build_log,
         preparation_work: prepared.preparation_work,
         compilation_work: prepared.compilation_work,
+    })
+}
+
+/// Links relocatable objects, static archives, and shared libraries into an
+/// executable using the pinned Stage-0 `clang-21` toolchain.
+pub fn link_objects(
+    output: &Path,
+    inputs: &[PathBuf],
+    target: &str,
+    gc_sections: bool,
+    link_dl: bool,
+    map_path: Option<&Path>,
+) -> Result<(), String> {
+    if target != NATIVE_TARGET {
+        return Err(format!(
+            "unsupported native target `{target}`; expected `{NATIVE_TARGET}`"
+        ));
+    }
+    if inputs.is_empty() {
+        return Err("at least one object or library input is required".to_owned());
+    }
+    for input in inputs {
+        if !input.is_file() {
+            return Err(format!("link input not found: {}", input.display()));
+        }
+    }
+    if let Some(parent) = output.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("failed to create `{}`: {error}", parent.display()))?;
+    }
+    let staging = output.with_extension(format!("link-{}.tmp", std::process::id()));
+    let mut link = Command::new("clang-21");
+    link.arg(format!("--target={target}")).args(inputs);
+    if gc_sections {
+        link.arg("-Wl,--gc-sections");
+    }
+    if link_dl {
+        link.arg("-ldl");
+    }
+    if let Some(map) = map_path {
+        link.args(["-Xlinker", "-Map", "-Xlinker"]).arg(map);
+    }
+    link.arg("-o").arg(&staging);
+    let result = link
+        .output()
+        .map_err(|error| format!("failed to invoke `clang-21`: {error}"))?;
+    if !result.status.success() {
+        let _ = fs::remove_file(&staging);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        return Err(format!(
+            "`clang-21` link failed (exit {:?}): {}",
+            result.status.code(),
+            stderr.trim()
+        ));
+    }
+    fs::rename(&staging, output).map_err(|error| {
+        let _ = fs::remove_file(&staging);
+        format!("failed to write `{}`: {error}", output.display())
     })
 }
 

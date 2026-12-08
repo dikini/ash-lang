@@ -8,4 +8,4 @@ Bundles the `ash-mcp` stdio server and three Ash authoring skills:
 
 ## Configuration
 
-`mcp_config.json` launches `ash mcp --workspace <DIR>` using the built compiler binary at `/home/dikini/Projects/ash-lang/target/debug/ash`. Update `command` and `--workspace` when using the plugin in another workspace or with a release binary.
+`mcp_config.json` launches `ash mcp --workspace <DIR>` using the pinned Stage-0 release binary at `/home/dikini/.local/share/ash/stage0/bin/ash` (installed via `cargo xtask install-stage0`). Update `command` and `--workspace` when using the plugin in another workspace.

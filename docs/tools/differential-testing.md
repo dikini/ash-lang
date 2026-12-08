@@ -37,6 +37,12 @@ Pass extra prefix arguments to the candidate with repeated `--candidate-arg`
 flags (for example, `--candidate-arg oracle` for Stage-0 self-diff). Use
 `--limit N` for fast smoke runs during development.
 
+Run `ash-diff --version` or `ash-diff version --verbose` to inspect the Stage-0
+oracle version, git commit, and `ASH_RUNTIME_FINGERPRINT`. `ash-diff compare`
+records those oracle fields in its summary line and requires either `--ash-bin`
+or a sibling `ash` binary next to `ash-diff` (it never falls back to an
+unverified `ash` on `PATH`).
+
 ## Candidate Invocation Contract
 
 For each corpus case, `ash-diff compare` runs the candidate with the workspace
