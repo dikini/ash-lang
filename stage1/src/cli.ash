@@ -64,13 +64,13 @@ resolve_argv () = match perform Env.get_var ("ASH1_ARGC") {
 /// Parses `argv` (including `argv[0]` program name) into a `Command`.
 pub parse_argv : List<String> -> Command
 parse_argv argv = match argv {
-    Nil => CmdUsage("usage: ash1 lex <file>\n")
+    Nil => CmdUsage("usage: ash1 <lex|parse> <file> [--tree]\n")
     Cons(_, rest) => parse_subcommand(rest)
 }
 
 parse_subcommand : List<String> -> Command
 parse_subcommand args = match args {
-    Nil => CmdUsage("usage: ash1 lex <file>\n")
+    Nil => CmdUsage("usage: ash1 <lex|parse> <file> [--tree]\n")
     Cons(sub, rest) => match S.equal((sub, "lex")) {
         true => match rest {
             Cons(path, Nil) => CmdLex(path)

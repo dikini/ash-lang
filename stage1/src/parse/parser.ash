@@ -10,7 +10,7 @@ import @stage1.lex.token as T
 import @stage1.parse.cst as C
 import @stage1.parse.limits (check_quotes)
 import @stage1.parse.matcher as M
-import @stage1.parse.state (State, initial, position, mark, depth, mode, set_mode, failed, nth, span, at, nth_at, word, nth_word, name, either, both, not, start, finish, bump, optional, expect, report, report_at, error, lower, upper, expect_word, line_boundary, consume_line, rest_error, enter, leave, wrap, result, recovered_group, set_recovered_group, fail_depth, diagnostic_count, pending, related_current, resolve_pending, reset_matcher, remember_capture, matcher_summary, set_summary, remaining_tokens, clear_recovered_group, has_captures, register_capture)
+import @stage1.parse.state (State, initial, position, mark, depth, mode, set_mode, stop_depth, set_stop_depth, failed, nth, span, at, nth_at, word, nth_word, name, either, both, not, start, finish, bump, optional, expect, report, report_at, error, lower, upper, expect_word, line_boundary, consume_line, rest_error, enter, leave, wrap, result, recovered_group, set_recovered_group, fail_depth, diagnostic_count, pending, related_current, resolve_pending, reset_matcher, remember_capture, matcher_summary, set_summary, remaining_tokens, clear_recovered_group, has_captures, register_capture)
 
 /// Parses the standalone source grammar; dependency selection and expansion are later stages.
 pub parse : T.Lexed -> C.Parsed
@@ -171,7 +171,7 @@ starts_declaration : State -> Bool
 starts_declaration s = {
     let public = at((s, "Pub"))
     let s = optional((s, "Pub"))
-    either((both((public, at((s, "SyntaxKeyword")))), either((starts_global(s), starts_other_declaration(s)))))
+    either((both((public, either((at((s, "SyntaxKeyword")), at((s, "Opaque")))))), either((starts_global(s), starts_other_declaration(s)))))
 }
 starts_global : State -> Bool
 starts_global s = either((both((at((s, "Identifier")), either((nth_at((s, 1, "Colon")), nth_at((s, 1, "Less")))))), both((at((s, "Fn")), nth_at((s, 1, "Identifier"))))))
@@ -179,7 +179,6 @@ starts_other_declaration : State -> Bool
 starts_other_declaration s = match nth((s, 0)) {
     T.Type => true
     T.Newtype => true
-    T.Opaque => true
     T.Interface => true
     T.Impl => true
     T.SyntaxKeyword => false
@@ -206,12 +205,17 @@ consume_usage s = match usage(s) {
     true => bump(s)
     false => s
 }
+optional_pub_opaque : State -> State
+optional_pub_opaque s = match at((s, "Pub")) {
+    true => optional((bump(s), "Opaque"))
+    false => s
+}
 declaration : State -> State
 declaration s = {
-    let look = consume_usage(optional((optional((s, "Pub")), "Opaque")))
+    let look = consume_usage(optional_pub_opaque(s))
     match nth((look, 0)) {
-        T.Type => nominal((s, false))
-        T.Newtype => nominal((s, true))
+        T.Type => nominal((s, false, true))
+        T.Newtype => nominal((s, true, true))
         T.Interface => interface_declaration(s)
         T.Impl => implementation(s)
         T.Fn => operational(s)
@@ -240,12 +244,12 @@ contextual_declaration_3 (s, look) = match both((word((look, "law")), starts_law
     false => contextual_declaration_4((s, look))
 }
 contextual_declaration_4 : (State, State) -> State
-contextual_declaration_4 (s, look) = match word((look, "prove")) {
+contextual_declaration_4 (s, look) = match both((word((look, "prove")), starts_law(look))) {
     true => law_proof(s)
     false => contextual_declaration_5((s, look))
 }
 contextual_declaration_5 : (State, State) -> State
-contextual_declaration_5 (s, look) = match word((look, "unsafe")) {
+contextual_declaration_5 (s, look) = match both((word((look, "unsafe")), starts_law(look))) {
     true => law_proof(s)
     false => equational(s)
 }
@@ -274,13 +278,13 @@ optional_name s = match either((at((s, "Identifier")), at((s, "UpperIdentifier")
     false => s
 }
 
-nominal : (State, Bool) -> State
-nominal (s, is_newtype) = {
+nominal : (State, Bool, Bool) -> State
+nominal (s, is_newtype, allow_deriving) = {
     let k = match is_newtype {
         true => C.NewtypeDeclaration
         false => C.TypeDeclaration
     }
-    let s = consume_usage(optional((optional((start((s, k)), "Pub")), "Opaque")))
+    let s = consume_usage(optional_pub_opaque(start((s, k))))
     let s = upper(bump(s))
     let s = parameters(s)
     let s = expect((s, "Equal", C.ExpectEqual))
@@ -292,7 +296,11 @@ nominal (s, is_newtype) = {
         true => reject_newtype_constructors(s)
         false => constructors((s, false))
     }
-    finish(deriving(s))
+    let s = match allow_deriving {
+        true => deriving(s)
+        false => s
+    }
+    finish(s)
 }
 constructors : (State, Bool) -> State
 constructors (s, is_newtype) = match both((at((s, "LineEnd")), nth_at((s, 1, "Pipe")))) {
@@ -348,7 +356,7 @@ reject_newtype_constructors s = match both((at((s, "LineEnd")), nth_at((s, 1, "P
 }
 
 deriving : State -> State
-deriving s = match both((at((s, "LineEnd")), nth_word((s, 1, "deriving")))) {
+deriving s = match both((at((s, "LineEnd")), both((nth_word((s, 1, "deriving")), nth_at((s, 2, "LeftParen")))))) {
     true => finish(expect((syntax_names(syntax_name(bump(bump(start((bump(s), C.DerivingClause)))))), "RightParen", C.ExpectRightParen)))
     false => s
 }
@@ -724,7 +732,10 @@ primary_token s = match nth((s, 0)) {
     _ => false
 }
 logical_stop : State -> Bool
-logical_stop s = either((both((I.equal((mode(s), 6)), word((s, "step")))), logical_stop_proposition(s)))
+logical_stop s = match I.equal((depth(s), stop_depth(s))) {
+    true => either((both((I.equal((mode(s), 6)), word((s, "step")))), logical_stop_proposition(s)))
+    false => false
+}
 logical_stop_proposition : State -> Bool
 logical_stop_proposition s = both((I.equal((mode(s), 1)), either((word((s, "ensures")), either((word((s, "or")), either((word((s, "implies")), word((s, "by"))))))))))
 expression : State -> State
@@ -892,10 +903,7 @@ contextual_expression s = match starts_request(s) {
     true => effect_request(s)
     false => match starts_handler(s) {
         true => effect_handler(s)
-        false => match both((word((s, "quote")), nth_at((s, 1, "LeftBrace")))) {
-            true => syntax_quote(s)
-            false => bump(s)
-        }
+        false => bump(s)
     }
 }
 parenthesized_expression : State -> State
@@ -965,7 +973,7 @@ locals_active s = match nth((s, 0)) {
         }
         locals(expect((s, "LineEnd", C.ExpectLineEnd)))
     }
-    T.Newtype => locals(expect((nominal((s, true)), "LineEnd", C.ExpectLineEnd)))
+    T.Newtype => locals(expect((nominal((s, true, false)), "LineEnd", C.ExpectLineEnd)))
     T.With => locals(expect((lexical_evidence(s), "LineEnd", C.ExpectLineEnd)))
     T.And => locals(optional((finish(consume_line(error((start((s, C.Error)), "parse.unexpected-and")))), "LineEnd")))
     _ => match both((word((s, "unsafe")), nth_word((s, 1, "assume")))) {
@@ -1250,27 +1258,62 @@ implementation s = {
     let s = parameters(bump(optional((start((s, C.ImplementationDeclaration)), "Pub"))))
     let s = where_clause(interface_application(s))
     let s = expect((expect((s, "LeftBrace", C.ExpectLeftBrace)), "LineEnd", C.ExpectLineEnd))
-    finish(expect((implementation_members(s), "RightBrace", C.ExpectRightBrace)))
+    finish(expect((implementation_members((s, true)), "RightBrace", C.ExpectRightBrace)))
 }
-implementation_members : State -> State
-implementation_members s = match failed(s) {
+implementation_members : (State, Bool) -> State
+implementation_members (s, allow_assumptions) = match failed(s) {
     true => s
-    false => implementation_members_active(s)
+    false => implementation_members_active((s, allow_assumptions))
 }
-implementation_members_active : State -> State
-implementation_members_active s = match either((at((s, "RightBrace")), at((s, "EndOfFile")))) {
+implementation_members_active : (State, Bool) -> State
+implementation_members_active (s, allow_assumptions) = match either((at((s, "RightBrace")), at((s, "EndOfFile")))) {
     true => s
     false => {
         let before = position(s)
-        let s = match word((s, "unsafe")) {
+        let s = match both((allow_assumptions, starts_implementation_assumption(s))) {
             true => implementation_assumption(s)
             false => equation(s)
         }
         match I.equal((before, position(s))) {
             true => consume_line(s)
-            false => implementation_members(optional((s, "LineEnd")))
+            false => implementation_members((optional((s, "LineEnd")), allow_assumptions))
         }
     }
+}
+starts_implementation_assumption : State -> Bool
+starts_implementation_assumption s = match both((word((s, "unsafe")), both((nth_word((s, 1, "assume")), nth_at((s, 2, "UpperIdentifier")))))) {
+    true => assumption_no_equal((skip_tokens((remaining_tokens(s), 3)), 0))
+    false => false
+}
+assumption_no_equal : (List<T.Token>, Int) -> Bool
+assumption_no_equal (tokens, nesting) = match tokens {
+    Nil => true
+    Cons(token, rest) => {
+        let T.Token(kind, _) = token
+        assumption_no_equal_kind((kind, rest, nesting))
+    }
+}
+assumption_no_equal_kind : (T.TokenKind, List<T.Token>, Int) -> Bool
+assumption_no_equal_kind (kind, rest, nesting) = match kind {
+    T.Equal => match I.equal((nesting, 0)) {
+        true => false
+        false => assumption_no_equal((rest, nesting))
+    }
+    T.LineEnd => match I.equal((nesting, 0)) {
+        true => true
+        false => assumption_no_equal((rest, nesting))
+    }
+    T.RightBrace => match I.equal((nesting, 0)) {
+        true => true
+        false => assumption_no_equal((rest, sub_int((nesting, 1))))
+    }
+    T.EndOfFile => true
+    T.LeftParen => assumption_no_equal((rest, I.add((nesting, 1))))
+    T.LeftBracket => assumption_no_equal((rest, I.add((nesting, 1))))
+    T.LeftBrace => assumption_no_equal((rest, I.add((nesting, 1))))
+    T.RightParen => assumption_no_equal((rest, maximum((0, sub_int((nesting, 1))))))
+    T.RightBracket => assumption_no_equal((rest, maximum((0, sub_int((nesting, 1))))))
+    _ => assumption_no_equal((rest, nesting))
 }
 implementation_assumption : State -> State
 implementation_assumption s = finish(law_instance(bump(bump(start((s, C.ImplementationLawAssumption))))))
@@ -1278,7 +1321,7 @@ lexical_evidence : State -> State
 lexical_evidence s = {
     let s = interface_application(bump(start((s, C.LexicalEvidenceDeclaration))))
     let s = expect((expect((s, "LeftBrace", C.ExpectLeftBrace)), "LineEnd", C.ExpectLineEnd))
-    finish(expect((implementation_members(s), "RightBrace", C.ExpectRightBrace)))
+    finish(expect((implementation_members((s, false)), "RightBrace", C.ExpectRightBrace)))
 }
 equational : State -> State
 equational s = {
@@ -1497,7 +1540,8 @@ proposition_atom s = {
 logical_term : State -> State
 logical_term s = {
     let old = mode(s)
-    set_mode((expression(set_mode((s, 1))), old))
+    let old_stop = stop_depth(s)
+    set_stop_depth((set_mode((expression(set_stop_depth((set_mode((s, 1)), depth(s)))), old)), old_stop))
 }
 logical_binder : State -> State
 logical_binder s = finish(type_expr(expect((binder(start((s, C.TypedBinder))), "Colon", C.ExpectColon))))
@@ -1556,7 +1600,7 @@ law_proof s = {
         false => bump(s)
     }
     let s = law_instance(expect((binder(s), "Equal", C.ExpectEqual)))
-    let s = match at((s, "Using")) {
+    let s = match both((not(assumed), at((s, "Using")))) {
         true => premises(bump(s))
         false => s
     }
@@ -1651,9 +1695,9 @@ type SyntaxStyle = PrefixStyle
     | OperandStyle
 
 syntax_style : State -> SyntaxStyle
-syntax_style s = match both((word((s, "declaration")), nth_at((s, 1, "Colon")))) {
+syntax_style s = match both((word((s, "declaration")), both((nth_at((s, 1, "Colon")), nth_at((s, 2, "LeftParen")))))) {
     true => DeclarationStyle
-    false => match both((word((s, "derive")), nth_at((s, 1, "Colon")))) {
+    false => match both((word((s, "derive")), both((nth_at((s, 1, "Colon")), nth_at((s, 2, "LeftParen")))))) {
         true => DeriveStyle
         false => named_syntax_style(s)
     }
@@ -1749,7 +1793,7 @@ is_declaration_style style = match style {
 syntax_matcher : (State, SyntaxStyle) -> State
 syntax_matcher (s, style) = matcher_flat((s, style, mark(s), false, false))
 matcher_flat : (State, SyntaxStyle, Int, Bool, Bool) -> State
-matcher_flat (s, style, before, previous, final_expr) = match either((failed(s), either((at((s, "FatArrow")), line_boundary(s))))) {
+matcher_flat (s, style, before, previous, final_expr) = match either((failed(s), either((at((s, "FatArrow")), either((at((s, "LineEnd")), at((s, "EndOfFile")))))))) {
     true => matcher_end((s, style, previous, final_expr))
     false => match matcher_extended(s) {
         true => {
@@ -1769,7 +1813,13 @@ matcher_flat_item (s, style, before, previous) = match at((s, "Dollar")) {
         let s = syntax_capture((s, is_declaration_style(style), previous))
         matcher_flat((s, style, before, true, final_expr))
     }
-    false => matcher_flat((bump(s), style, before, false, false))
+    false => {
+        let s = match either((at((s, "RightParen")), at((s, "RightBrace")))) {
+            true => report((s, C.ExpectFatArrow))
+            false => s
+        }
+        matcher_flat((bump(s), style, before, false, false))
+    }
 }
 matcher_end : (State, SyntaxStyle, Bool, Bool) -> State
 matcher_end (s, style, previous, final_expr) = match style {
@@ -2025,7 +2075,10 @@ generator_bindings s = match either((at((s, "RightBrace")), at((s, "EndOfFile"))
         let s = expect((start((s, C.TemplateGenerator)), "Dollar", C.ExpectIdentifier))
         let s = expect_word((import_name(s), "from"))
         let old = mode(s)
-        let s = finish(set_mode((expression(set_mode((start((s, C.TemplateGeneratorSeed)), 6))), old)))
+        let old_stop = stop_depth(s)
+        let s = start((s, C.TemplateGeneratorSeed))
+        let s = set_stop_depth((set_mode((s, 6)), depth(s)))
+        let s = finish(set_stop_depth((set_mode((expression(s), old)), old_stop)))
         let s = expect_word((s, "step"))
         let s = match at((s, "UpperIdentifier")) {
             true => qualified((s, false))
@@ -2034,7 +2087,10 @@ generator_bindings s = match either((at((s, "RightBrace")), at((s, "EndOfFile"))
         let s = finish(s)
         match at((s, "LineEnd")) {
             true => generator_bindings(bump(s))
-            false => s
+            false => match at((s, "RightBrace")) {
+                true => s
+                false => report((s, C.ExpectLineEnd))
+            }
         }
     }
 }
@@ -2042,10 +2098,13 @@ generator_bindings s = match either((at((s, "RightBrace")), at((s, "EndOfFile"))
 valid_kind : State -> Bool
 valid_kind s = either((S.equal((name(s), "Type")), either((S.equal((name(s), "Scope")), either((S.equal((name(s), "EffectRow")), either((S.equal((name(s), "Trace")), S.equal((name(s), "Dimension"))))))))))
 
+allows_escape : Int -> Bool
+allows_escape m = either((I.equal((m, 2)), either((I.equal((m, 3)), either((I.equal((m, 4)), I.equal((m, 7))))))))
+
 dollar_expression : State -> State
 dollar_expression s = match I.equal((mode(s), 0)) {
     true => report_at((s, "parse.expected-operand", C.ExpectOperand, span(s)))
-    false => match nth_at((s, 1, "LeftBrace")) {
+    false => match both((nth_at((s, 1, "LeftBrace")), allows_escape(mode(s)))) {
         true => syntax_escape(s)
         false => quote_hole(s)
     }

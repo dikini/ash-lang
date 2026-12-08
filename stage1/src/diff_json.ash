@@ -202,10 +202,14 @@ node_count (pending, count) = match pending {
         _ => node_count((rest, count))
     }
 }
-resource_json : C.ResourceFailure -> String
-resource_json failure = match failure {
-    C.StructuralDepth(_) => "StructuralDepth { limit: 128 }"
-    C.SyntaxWork(_) => "SyntaxWork { limit: 1500000 }"
+resource_chunk : C.ResourceFailure -> Bytes
+resource_chunk failure = {
+    let bb = push_str((BB.empty(()), ",\"resource_failure\":\""))
+    let bb = match failure {
+        C.StructuralDepth(limit) => push_str((push_int((push_str((bb, "StructuralDepth { limit: ")), limit)), " }\""))
+        C.SyntaxWork(limit) => push_str((push_int((push_str((bb, "SyntaxWork { limit: ")), limit)), " }\""))
+    }
+    BB.to_bytes(bb)
 }
 root_header : (BB.BytesBuilder, Option<C.ConcreteNode>) -> BB.BytesBuilder
 root_header (bb, root) = match root {
@@ -234,7 +238,7 @@ encode_parse_json_chunks (C.Parsed(tokens, lex_diags, parse_diags, failure, root
     let chunks = Cons(S.to_utf8("]"), chunks)
     let chunks = match failure {
         None => chunks
-        Some(f) => Cons(BB.to_bytes(push_json_string((push_str((BB.empty(()), ",\"resource_failure\":")), resource_json(f)))), chunks)
+        Some(f) => Cons(resource_chunk(f), chunks)
     }
     let chunks = match tree {
         true => tree_root_chunks((chunks, root))

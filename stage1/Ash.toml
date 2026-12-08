@@ -32,4 +32,8 @@ entries = [
     "tests/parser_propositions.ash",
     "tests/parser_invalid_declarations.ash",
     "tests/parser_invalid_syntax.ash",
+    "tests/parser_conformance_declarations.ash",
+    "tests/parser_conformance_expressions.ash",
+    "tests/parser_conformance_impls.ash",
+    "tests/parser_conformance_syntax.ash",
 ]

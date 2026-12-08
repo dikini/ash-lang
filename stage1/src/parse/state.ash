@@ -13,10 +13,12 @@ type PendingDiagnostic = PendingDiagnostic(C.ParseDiagnostic, Bool)
 
 type MatcherInfo = MatcherInfo(List<String>, Bool, Bool, Bool)
 
-pub type State = State(List<T.Token>, Int, ByteSpan, List<C.Event>, Int, List<PendingDiagnostic>, Int, Option<C.ResourceFailure>, Int, Bool, MatcherInfo, Int)
+type ParseMode = ParseMode(Int, Int)
+
+pub type State = State(List<T.Token>, Int, ByteSpan, List<C.Event>, Int, List<PendingDiagnostic>, Int, Option<C.ResourceFailure>, ParseMode, Bool, MatcherInfo, Int)
 
 pub initial : List<T.Token> -> State
-initial tokens = State(tokens, 0, ByteSpan(0, 0), Nil, 0, Nil, 0, None, 0, false, MatcherInfo(Nil, false, false, false), 1500000)
+initial tokens = State(tokens, 0, ByteSpan(0, 0), Nil, 0, Nil, 0, None, ParseMode(0, 0), false, MatcherInfo(Nil, false, false, false), 1500000)
 
 pub position : State -> Int
 position (State(_, p, _, _, _, _, _, _, _, _, _, work)) = p
@@ -25,9 +27,13 @@ mark (State(_, _, _, _, n, _, _, _, _, _, _, work)) = n
 pub depth : State -> Int
 depth (State(_, _, _, _, _, _, d, _, _, _, _, work)) = d
 pub mode : State -> Int
-mode (State(_, _, _, _, _, _, _, _, m, _, matcher, work)) = m
+mode (State(_, _, _, _, _, _, _, _, ParseMode(m, _), _, matcher, work)) = m
 pub set_mode : (State, Int) -> State
-set_mode (State(ts, p, last, es, n, ds, d, f, _, group, matcher, work), m) = State(ts, p, last, es, n, ds, d, f, m, group, matcher, work)
+set_mode (State(ts, p, last, es, n, ds, d, f, ParseMode(_, sd), group, matcher, work), m) = State(ts, p, last, es, n, ds, d, f, ParseMode(m, sd), group, matcher, work)
+pub stop_depth : State -> Int
+stop_depth (State(_, _, _, _, _, _, _, _, ParseMode(_, sd), _, matcher, work)) = sd
+pub set_stop_depth : (State, Int) -> State
+set_stop_depth (State(ts, p, last, es, n, ds, d, f, ParseMode(m, _), group, matcher, work), sd) = State(ts, p, last, es, n, ds, d, f, ParseMode(m, sd), group, matcher, work)
 pub failed : State -> Bool
 failed (State(_, _, _, _, _, _, _, f, _, group, matcher, work)) = match f {
     Some(_) => true
