@@ -9,11 +9,6 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Pending deliveries
 
-- [TASK-0096: Stage-1 environment preparation and Stage-0 CLI services](TASK-0096-stage-1-environment-and-cli-services.md)
-  freezes the Stage-0 `0.1.0` toolchain prefix, versioning, `ash doctor`,
-  Cargo-like CLI services, and minimal `Ash.toml` support.
-- [TASK-0093: Repair Stage-0 audit findings](TASK-0093-stage-0-audit-fixes.md)
-  tracks the authorized parser, export diagnostic, and contract checker fixes.
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
   plans a separate source proposal over the accepted ordinary foundation.
 - [TASK-0069: Effects and Resources Foundation Proofs](TASK-0069-effects-foundation-proof-correspondence.md)
@@ -40,6 +35,22 @@ uses that boundary in the proposed workspace and installed standard-library
 workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
+
+[TASK-0096: Stage-1 environment preparation and Stage-0 CLI services](TASK-0096-stage-1-environment-and-cli-services.md)
+froze the Stage-0 `0.1.0` baseline (`stage-0-v0.1.0` / `a5b26b18`) with
+`cargo xtask install-stage0`, `ash doctor`, Cargo-like CLI services, minimal
+`Ash.toml` manifests, and oracle identity in `ash-diff` ([AD-0023](../decisions/AD-0023-stage-0-baseline-and-cli-services.md)).
+
+[TASK-0095: Foreign `Bytes` results](TASK-0095-foreign-bytes-results.md)
+implemented CP-0046 foreign `Bytes` results (`5af1e33f`, retired in `e172699d`).
+
+[TASK-0094: MCP authoring ergonomics](TASK-0094-mcp-authoring-ergonomics.md)
+delivered the five MCP hole-authoring and property-failure ergonomics slices
+(`8a209582`, `eb853ee9`).
+
+[TASK-0093: Repair Stage-0 audit findings](TASK-0093-stage-0-audit-fixes.md)
+landed the parser, export diagnostic, and contract checker repairs (`12cf3247`,
+`2d04c08d`).
 
 [TASK-0092: Late Stage-0 delivery](TASK-0092-late-stage-0-delivery.md#main-qualification)
 records the workspace gate, Inspector workflow, and paired Core and

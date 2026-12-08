@@ -742,12 +742,13 @@ An admitted scalar reply returns the value with its declared Ash scalar
 identity. Its integer representation or floating encoding is preserved as
 transported by the C ABI. A scalar reply uses no managed pair storage.
 A `Bytes` reply returns a fixed two-word C slice `{ const uint8_t *ptr; size_t len; }`
-in SysV integer return registers (`rax`/`rdx`). If `len == 0`, the runtime returns
-an empty managed `Bytes` without dereferencing `ptr`. If `ptr == NULL` and
-`len > 0`, the runtime terminates with a foreign-binding failure. Otherwise, the
-runtime checks the bounded copy capacity (1 GiB), charges runtime work proportional
-to `len + 1`, reserves managed packed-byte storage, and copies `len` bytes
-synchronously before returning; Ash does not take ownership of or free `ptr`.
+in SysV integer return registers (`rax`/`rdx`). If `len == 0`, the bridge returns
+an empty managed `Bytes` without dereferencing `ptr` and the evaluator charges 1
+work unit. If `ptr == NULL` and `len > 0`, the runtime terminates with a
+foreign-binding failure. Otherwise, the bridge checks the bounded copy capacity
+(1 GiB), reserves packed-byte storage, and copies `len` bytes synchronously
+before returning; Ash does not take ownership of or free `ptr`, and the
+evaluator charges runtime work proportional to `len + 1`.
 These rules consume only the request frame and return to the same continuation,
 including every crossed and selected boundary. They create no clause owner, captured continuation, resume or discard capability.
 
@@ -795,6 +796,22 @@ family native-request-steps:
     publish_prepared_pair(heap, reply_storage, a_p, a_q) = heap_1, pair_value
     ===>
     CONFIG(heap, environment_value, operand_value, REQUEST(instance, operation, request_instantiation) :: continuation) -> CONFIG(heap_1, environment_value, pair_value, continuation)
+
+  E-Native-Bytes-Return :=
+    requested = instantiate(instance, request_instantiation)
+    continuation = prefix ++ NATIVE(interpretations, boundary_environment) :: outer
+    no boundary in prefix accepts requested
+    entry(interpretations, operation) = symbol, handled
+    instantiate(handled, instantiation(boundary_environment)) = requested
+    linked_binding(symbol) = callback
+    marshal(heap, domain(symbol), operand_value) = arguments, keepalive
+    result_type(symbol) = Bytes
+    callback(arguments) returns slice (ptr, len) while keepalive is retained
+    len <= 1 GiB and (len = 0 or ptr != NULL)
+    copy_managed_bytes(heap, ptr, len) = heap_1, bytes_value
+    charge_work(len + 1) succeeds
+    ===>
+    CONFIG(heap, environment_value, operand_value, REQUEST(instance, operation, request_instantiation) :: continuation) -> CONFIG(heap_1, environment_value, bytes_value, continuation)
 
   E-Native-Void-Return :=
     requested = instantiate(instance, request_instantiation)
@@ -900,9 +917,11 @@ a derived sequence.
 The following matrix connects each derivation to its executable specification
 test. Every case first enters its module's recursive global group and applies
 `main` through `E-Let-Rec-Allocate`, `E-Let-Rec-Body`, and `E-Beta`. The matrix
-lists the principal rules after that common entry prefix. The prose derivations
-omit grouping erased by elaboration and use renamed binders where needed to show
-distinct lexical identities.
+lists the principal rules after that common entry prefix. The prose derivations omit grouping erased by elaboration and use renamed
+binders where needed to show distinct lexical identities. In the traces below,
+`E-Add-Values`, `E-Add-Right`, and `E-Multiply-Values` abbreviate the prelude
+integer addition and multiplication steps described in
+[Primitive operations](#primitive-operations).
 
 | Case | Executable test | Principal rule sequence |
 | --- | --- | --- |

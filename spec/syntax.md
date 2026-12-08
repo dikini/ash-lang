@@ -44,12 +44,14 @@ targeted_import ::=
   "(" import_item { "," import_item } ")" ;
 module_path ::= relative_module_path | absolute_module_path ;
 relative_module_path ::= identifier { "." identifier } ;
-absolute_module_path ::= "@" identifier "." identifier { "." identifier } ;
+absolute_module_path ::=
+    "@" identifier "." identifier { "." identifier }
+  | "@builtin.compiler.syntax" ;
 import_item ::=
     import_name [ "as" import_name ]
   | "impl" upper_identifier
   | "syntax" syntax_name [ "as" syntax_name ] ;
-syntax_name ::= identifier | "with" ;
+syntax_name ::= lowercase_identifier | "with" ;
 import_name ::= identifier | upper_identifier ;
 
 syntax_declaration ::=
@@ -60,16 +62,17 @@ syntax_declaration ::=
       "=>" ( template_block | "using" identifier )
   | "pub" "syntax" "suffix" "(" syntax_name ")" "$" identifier ":" "expr"
       { matcher_item } "=>" ( template_block | "using" identifier )
-  | "pub" "syntax" "infix" "(" identifier ")"
+  | "pub" "syntax" "infix" "(" syntax_name ")"
       "$" identifier ":" "expr" infix_symbol "$" identifier ":" "expr"
       "=>" ( template_block | "using" identifier )
-  | "pub" "syntax" "declaration" ":" "(" identifier ")"
+  | "pub" "syntax" "declaration" ":" "(" syntax_name ")"
       { declaration_matcher_item }
       "=>" ( declaration_template_block [ generator_clause ]
            | "using" identifier )
-  | "pub" "syntax" "derive" ":" "(" identifier ")"
-      [ "$" identifier ":" "ident" ]
-      "=>" ( declaration_template_block | "using" identifier ) ;
+  | "pub" "syntax" "derive" ":" "(" syntax_name ")"
+      [ "$" syntax_name ":" "ident" ]
+      "=>" ( declaration_template_block [ generator_clause ]
+           | "using" identifier ) ;
 infix_symbol ::= "+" | "*" | "/" | "==" | "!!!" | "|>" ;
 matcher_item ::=
     matcher_literal
@@ -268,7 +271,8 @@ expression ::=
   | function_expression
   | match_expression
   | scope_expression
-  | loose_infix_expression ;
+  | suffix_expression ;
+suffix_expression ::= loose_infix_expression { suffix_tail } ;
 loose_infix_expression ::=
     equality_expression [ ( "!!!" | "|>" ) equality_expression ] ;
 equality_expression ::= additive_expression [ "==" additive_expression ] ;
@@ -384,28 +388,28 @@ which names and operators an argument can use.
 
 `syntax_invocation` is selected by a locally imported syntax name; the
 remainder is determined by that declaration's matcher, not by a global parser
-extension. A syntax name begins with a lowercase letter and is not a reserved
-word. Outside braced groups, an expression matcher occupies one logical
-line. It has at least one
-uniquely named capture, ends in an expression capture, and separates adjacent
-captures with literal tokens. It has no repetition, alternatives, or
-optional items. Balanced groups supply nested matcher boundaries. Their
-delimiters, logical line ends, `$`, and `=>` are separate from matcher literals.
-A template retains balanced token groups and named splices;
-its substituted body must parse as one block expression. The definition and
-import restrictions are specified in
+extension. A `syntax_name` is either an identifier beginning with an ASCII
+lowercase letter (`a`–`z`, not `_`) or `with`. Outside braced groups, an
+expression matcher occupies one logical line. It has at least one uniquely named
+capture, separates adjacent captures with literal tokens, and supports balanced
+groups, optional groups (`?`), and `*`/`+` repetitions. Balanced groups supply
+nested matcher boundaries. Their delimiters, logical line ends, `$`, and `=>`
+are separate from matcher literals. A template retains balanced token groups,
+named splices, and escapes; its substituted body must parse as one block
+expression. The definition and import restrictions are specified in
 [syntax expansion](syntax-expansion.md#definitions-and-imports).
 
-A declaration matcher can use the five capture kinds, balanced groups and
-repetitions described in [declaration syntax](syntax-expansion.md#imported-declaration-syntax).
+A declaration matcher can use the six capture kinds (`ident`, `expr`, `type`,
+`block`, `pattern`, `declaration`), balanced groups, and repetitions described
+in [declaration syntax](syntax-expansion.md#imported-declaration-syntax).
 Its expanded output is a sequence of ordinary module declarations. A reserved
 word can be a declaration capture metaname and a read of that capture; this
 does not make it an ordinary identifier, an expression-matcher capture name,
 a generator name, or an ordinary quotation variable.
 
 A generator seed is an Ash expression with available expression-capture
-splices. Generator clauses apply to declaration templates and their
-repetitions; clauses on derive templates remain under development. An escape
+splices. Generator clauses apply to declaration templates, derive templates, and
+their repetitions. An escape
 in a declaration template or quotation contains an ordinary block when a
 logical line end follows its opening brace; otherwise it contains exactly one
 result expression and closes before a logical line end at its own level. Nested
@@ -510,15 +514,14 @@ kinds, or the closing angle bracket are syntax failures; recovery does not
 publish a partial method binder list.
 
 Every declaration-level type binder uses `type_parameter`. Its optional kind
-annotation contains `Type`, `Scope`, `EffectRow`, a function kind, or a
-parenthesized kind. Static semantics admits `EffectRow` in complete global and eligible
-generalized-local binders. It forbids `EffectRow` within a written function-kind
-annotation.
-The spellings
-`Type`, `Scope` and `EffectRow` are contextual: they denote kinds only inside a
-kind annotation and remain ordinary `upper_identifier` spellings elsewhere. For
-example, this complete entry module declares and uses a nominal type named
-`Type`:
+annotation contains `Type`, `Scope`, `EffectRow`, `Trace`, `Dimension`, a
+function kind, or a parenthesized kind. Static semantics admits `EffectRow` in
+complete global and eligible generalized-local binders. It forbids `EffectRow`
+within a written function-kind annotation.
+The spellings `Type`, `Scope`, `EffectRow`, `Trace`, and `Dimension` are
+contextual: they denote kinds only inside a kind annotation and remain ordinary
+`upper_identifier` spellings elsewhere. For example, this complete entry module
+declares and uses a nominal type named `Type`:
 
 ```ash
 type Type = Type

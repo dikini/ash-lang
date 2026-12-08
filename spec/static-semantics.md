@@ -773,10 +773,15 @@ evaluation reordering.
 
 ## Named source holes
 
-A named hole contributes an obligation at a closed expected computation type. It
-may be the complete body of a monomorphic equation or the final expression
-of a source block in a monomorphic global definition. This includes nested
-blocks and the body of an authored `scope` expression. Equations with fixed
+A named hole contributes an obligation at a checked expected computation type
+with a closed effect row. It may be the complete body or final block expression
+of an equational global, an operational global, or an implementation method
+equation, including nested blocks and the body of an authored `scope`
+expression. Polymorphic globals and implementation methods parameterized over
+ordinary `Type` variables are admitted when the hole's expected type has no
+higher-rank `forall`, rigid index atom, open row tail, scope variable, support
+parameter, or unresolved inference variable; open index equations at a hole
+reject with `type.synthesis-open-index`. Equations with fixed
 handler clauses perform continuation lowering before this boundary and are
 outside the admitted hole positions. The ordinary checking context supplies
 the expected value type, effect requirements, scoped evidence and in-scope
@@ -885,7 +890,10 @@ prerequisites, with scalar value arguments to the law. Each rigid type
 argument denotes its ordinary implementation binder. A later selection's
 concrete type preserves that binder's identity in the defining assumption.
 The assumed judgment records its own defining identity and participates
-in transitive strict admission.
+in transitive strict admission. In the current checker, named law-proof type
+arguments and direct law-method interface arguments are restricted to closed
+scalars (`Unit`, `Bool`, `Int`) and bare (zero-parameter, non-lexical)
+unrestricted module `Data` nominals.
 
 ## Callable contracts
 

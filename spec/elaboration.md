@@ -160,10 +160,16 @@ Compilation retains this boundary without executable bindings. Separately
 supplied callback entries are checked against original symbols; a generated host
 sets up the associations established by compilation. Neither is a complete-binding
 preflight. A selected native call requires its exact
-matching entry when invoked. Bridge generation derives typed pointer and scalar
-arguments, Address and scalar results, and actual void results from the
-supported source mapping. Bytes backing is retained through invocation. These
-operations grant no memory-access, ownership or lifetime authority.
+matching entry when invoked. Bridge generation derives typed pointer, readonly `Bytes`, and scalar
+arguments, `Address`, fixed pointer-pair, `Bytes` (`NativeForeignSlice`), and
+scalar results, and actual void results from the supported source mapping.
+`Bytes` argument backing is retained through invocation; `Bytes` results are
+copied into managed `Bytes` before returning. These operations grant no
+memory-access, ownership or lifetime authority.
+
+Checked `law`, `prove`, callable contract (`requires`/`ensures`), and
+module/block `unsafe assume` declarations are verified before Core emission and
+erased from the produced Core program.
 
 Resolution has already replaced source type spellings with stable nominal and
 type-parameter identities. Elaboration may introduce inference variables while
@@ -372,8 +378,12 @@ remap and independent destination validation.
 Ordinary tuples, nominal constructors, functions, evidence and recursive
 wrappers use common Core nodes in either dialect. The evaluator prepares their
 actual managed backing and initializes it before publication, retaining actual
-certified captures and lexical instantiation. String/Bytes and unbounded integer
-operations use their authenticated literal, primitive or intrinsic families.
+certified captures and lexical instantiation. Floating-point literals elaborate
+to `PureValue::Float` nodes carrying their resolved `F32`/`F64` kind and IEEE
+754 encoding. String/Bytes, unbounded integer, and canonical machine-scalar
+operations (including checked `I32` operations carrying the sealed `I32Failure`
+effect row and `i32_handle`) elaborate to authenticated literal, primitive, or
+`PureValue::Intrinsic` nodes rather than `EffectOperation::Request` nodes.
 Ordinary Source lowering, including generated wrappers, retains no RegionApi,
 allocation-service row or protecting construction root.
 
@@ -813,12 +823,12 @@ not an ownership edge to another Core node, so mutual calls do not form cycles
 in the Core arena. The recursive binding owns each function once and exposes
 their binder identities simultaneously. This keeps the representation acyclic
 while making recursive scope explicit to validation, transforms, and
-evaluation. At each Effect group entry, reserve recursive identities and
-uninitialized data slots, then materialize direct ordinary function members once
-in source member order. Run the existing source-order guarded data/alias
-initializers afterward, then enter the group body. Templates are code metadata;
-lookup returns the stored callable. Retained callables preserve completed member
-allocation and initialization progress; refusal introduces no group rollback.
+evaluation. At group entry in both Pure and Effect Core, the evaluator reserves
+recursive identities, installs function-member templates into the recursive
+environment, runs source-order guarded data/alias initializers, and enters the
+group body. Function templates are code metadata materialized into closures on
+lookup. Retained callables preserve completed member allocation and
+initialization progress; refusal introduces no group rollback.
 
 The recursive binding validator requires a nonempty group, distinct binders,
 equal annotations and initializer types, admitted guarded roots, valid scope

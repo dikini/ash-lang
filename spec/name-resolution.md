@@ -62,10 +62,12 @@ An explicit public implementation selector follows ordinary re-export rules.
 
 ### Compiler-owned modules
 
-`builtin` is a reserved root name; configuring it as a filesystem root fails
-with `invocation.reserved-root`. Its admitted modules are the integer, Bytes,
-String, foreign and compiler Syntax modules described below. Legacy cell,
-Region, retained-control and worker module paths are not admitted.
+`ash`, `builtin`, and `foreign` are reserved root names; configuring any of
+them as a filesystem root fails with `invocation.reserved-root`, and importing
+`@foreign.*` fails with `module.unknown-foreign`. The admitted `@builtin.*`
+modules are the integer, Bytes, String, machine, foreign, and compiler Syntax
+modules described below. Legacy cell, Region, retained-control, and worker
+module paths are not admitted.
 
 ### Compiler-owned integer module
 
@@ -647,7 +649,8 @@ Module-level constructors form one module-wide term namespace and must have dist
 spellings across those declarations. Constructor names do not conflict
 with ordinary lowercase term names unless an import rename gives them the same
 spelling. A type occurrence must name a local or imported nominal type, an
-in-scope type parameter, or one of `Int`, `Bool`, and `Unit`. An uppercase term
+in-scope type parameter, or one of `Int`, `Bool`, `Unit`, `String`, and
+`Bytes`. An uppercase term
 or pattern occurrence must name an accessible local or imported constructor.
 
 A parameterized nominal declaration makes its distinct kinded parameters

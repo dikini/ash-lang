@@ -34,7 +34,7 @@ depends heavily on:
   environment variables, stdio, and invoking native build tools).
 
 Existing `@std.{choice, search, effects, exception}` modules
-([libraries/README.md](../../libraries/README.md#standard-continuation-libraries))
+([libraries/README.md](../../libraries/README.md#standard-library-std))
 were kept small so they can fit into the full hierarchy, with thin re-exports
 retained only where existing test fixtures import the legacy top-level paths.
 Prefer error-first `Result<E, A>` over `Outcome<T, E>` so `Functor<Result<E>>`,

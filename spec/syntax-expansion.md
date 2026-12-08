@@ -143,12 +143,13 @@ pub syntax declaration: (ones) $( $name:ident ),+ => {
 }
 ```
 
-Declaration matchers support `ident`, `expr`, `type`, `pattern`, and
+Declaration matchers support `ident`, `expr`, `type`, `block`, `pattern`, and
 `declaration` captures. An identifier consumes one name. The expression,
-type, and pattern captures retain their ordinary grammatical boundaries. A
-declaration capture is enclosed in braces and must contain exactly one complete
-ordinary module declaration, including its signature and equations when those
-form one declaration. Its braces are not part of the captured declaration.
+type, block, and pattern captures retain their ordinary grammatical boundaries.
+A declaration capture is enclosed in braces and must contain exactly one
+complete ordinary module declaration (excluding `effect` declarations),
+including its signature and equations when those form one declaration. Its
+braces are not part of the captured declaration.
 The capture retains the caller's contexts and origins until it is consumed as
 one module declaration. It cannot be used as an expression, type, pattern, or
 local declaration.
@@ -214,13 +215,13 @@ repetition and evaluates neither that instance's seed nor its step.
 
 A public derive is defined with `syntax derive: (name)` and imported through
 an explicit `syntax` selector. It has an optional `$name:ident` binding and
-either a declaration template or a checked transformer. The binding is an
-ordinary lowercase identifier; the reserved-word metaname allowance for
-declaration matchers does not extend to derive bindings. A deriving clause on
-the next logical line after a top-level `type` or `newtype` lists one or more
-imported derive names, with an optional trailing comma. `derive` and
-`deriving` remain contextual identifiers outside these forms. Generator
-clauses on derive templates remain under development.
+either a declaration template (optionally with a `with` generator clause) or a
+checked transformer. The binding uses `syntax_name` (an ASCII lowercase-initial
+identifier or `with`); the reserved-word metaname allowance for declaration
+matchers does not extend to derive bindings. A deriving clause on the next
+logical line after a top-level `type` or `newtype` lists one or more imported
+derive names, with an optional trailing comma. `derive` and `deriving` remain
+contextual identifiers outside these forms.
 
 Each listed derive receives the same complete original subject, including its
 deriving clause. A template's optional binding names the subject. A checked

@@ -164,7 +164,7 @@ traverse_list (visit, Cons(head, tail)) = lift2((Cons, visit(head), traverse_lis
   separate operation from the existing continuation-based `Choice` effect.
   [Evaluation order](../../spec/dynamic-semantics.md#tuples-constructors-and-matches) ·
   [Effect rows](../../spec/static-semantics.md#computation-types-and-effect-rows) ·
-  [Choice and search](../../libraries/README.md#standard-continuation-libraries)
+  [Choice and search](../../libraries/README.md#continuation-and-effect-modules)
 
 ## Evidence and experiments
 

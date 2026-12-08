@@ -894,7 +894,7 @@ fn declarations_only_modules_project_and_lexical_errors_remain_a_hard_boundary()
     assert!(tree.parse_diagnostics().is_empty());
     project(&source, &tree).expect("a declarations-only module should project");
 
-    let (source, lexical_tree) = parse_tree("1 /* excluded */");
+    let (source, lexical_tree) = parse_tree("1 /* unterminated");
     assert!(!lexical_tree.lexical_diagnostics().is_empty());
     assert_eq!(
         project(&source, &lexical_tree),
@@ -1693,5 +1693,48 @@ fn cumulative_syntax_work_stops_before_constructing_an_oversized_tree() {
                 limit: SYNTAX_WORK_LIMIT
             }
         ))
+    );
+}
+
+#[test]
+fn inline_operational_global_accepts_parenthesized_trace_and_dimension_kinds() {
+    let source = SourceFile::new(
+        "op-global-index-kinds.ash",
+        "fn keep_trace<T : (Trace -> Type)>(x : Int) -> Int {\n    x\n}\nfn keep_dim<D : (Dimension -> Type)>(x : Int) -> Int {\n    x\n}\n",
+    )
+    .expect("fixture should fit");
+    let tree = parse(lex(&source).expect("fixture should lex"));
+    assert!(
+        tree.lexical_diagnostics().is_empty() && tree.parse_diagnostics().is_empty(),
+        "expected clean parse for parenthesized Trace/Dimension kinds, got lex={:?} parse={:?}",
+        tree.lexical_diagnostics(),
+        tree.parse_diagnostics(),
+    );
+    assert!(project(&source, &tree).is_ok());
+}
+
+#[test]
+fn tuple_pattern_rejects_juxtaposed_constructor_in_first_element() {
+    let bad = SourceFile::new(
+        "bad-tuple-pat.ash",
+        "f : (Option<Int>, Int) -> Int\nf (Some x, y) = y\n",
+    )
+    .expect("fixture should fit");
+    let bad_tree = parse(lex(&bad).expect("fixture should lex"));
+    assert!(
+        !bad_tree.parse_diagnostics().is_empty(),
+        "expected juxtaposed constructor pattern in first tuple slot to fail parsing"
+    );
+
+    let ok = SourceFile::new(
+        "ok-tuple-pat.ash",
+        "f : Option<Int> -> Int\nf (Some x) = x\ng : (Option<Int>, Int) -> Int\ng (Some(x), y) = y\n",
+    )
+    .expect("fixture should fit");
+    let ok_tree = parse(lex(&ok).expect("fixture should lex"));
+    assert!(
+        ok_tree.parse_diagnostics().is_empty(),
+        "expected parenthesized juxtaposed pattern and parenthesized tuple payload to parse cleanly: {:?}",
+        ok_tree.parse_diagnostics()
     );
 }

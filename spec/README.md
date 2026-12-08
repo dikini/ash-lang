@@ -124,9 +124,9 @@ requirement applies to the exact selected implementation evidence.
 [Callable contracts](static-semantics.md#callable-contracts) give static
 preconditions and normal-return postconditions.
 
-Ash's monomorphic kind language contains `Type`, `Scope`, `EffectRow`, and
-right-associative function kinds such as `Type -> Type`. Declaration parameters
-may state their kinds.
+Ash's monomorphic kind language contains `Type`, `Scope`, `EffectRow`, `Trace`,
+`Dimension`, and right-associative function kinds such as `Type -> Type`.
+Declaration parameters may state their kinds.
 Every omitted declaration kind annotation and every binder introduced by an
 omitted implementation binder list is fixed to `Type`. An omitted global
 binder list discovers ordinary free type variables and effect-row-tail
@@ -155,6 +155,11 @@ function with the library's visibility. The
 [bounded native rules](static-semantics.md#source-foreign-declarations) check
 Scope erasure and phase contracts; native behavior remains an external premise.
 
+The compiler owns six builtin modules: `@builtin.integer`, `@builtin.bytes`,
+`@builtin.string`, `@builtin.machine`, `@builtin.foreign`, and
+`@builtin.compiler.syntax`
+([compiler-owned modules](name-resolution.md#compiler-owned-modules)).
+
 `@builtin.foreign` supplies opaque nominal `Address` and pure `null`, `is_null`
 and `equal` functions. Address transports a C data pointer, including null,
 without an integer conversion. Equality compares pointer values and proves
@@ -166,12 +171,14 @@ Whole `Unit` arguments map to no C arguments. Address and admitted
 foreign-abstract Address erasures map to data pointers. Eligible Bytes arguments
 map to readonly pointers; flat argument tuples map their slots in source order.
 An Address-like result maps to one pointer, a flat pair of Address-like results
-to a fixed C pair of data pointers, and Unit to actual C void. Bytes is
-argument-only and is unsupported with Scope parameters or a nonempty phase
-contract. Unscoped fixed prototypes can take or return canonical machine
-scalars by value, including mixed pointer and scalar argument lists.
-Mathematical `Int` slots, out-pointers, nested tuples, Unit tuple components,
-callbacks, variadics and other structures passed by value are unsupported.
+to a fixed C pair of data pointers, a `Bytes` result to a fixed C slice
+`{ const uint8_t *ptr; size_t len; }` copied into managed `Bytes`, and `Unit` to
+actual C void. `Bytes` arguments and results are unsupported with `Scope`
+parameters or a nonempty phase contract. Unscoped fixed prototypes can take or
+return canonical machine scalars by value, including mixed pointer and scalar
+argument lists. Mathematical `Int` slots, out-pointers, nested tuples, Unit
+tuple components, callbacks, variadics and other structures passed by value are
+unsupported.
 
 A Bytes argument exposes its immutable backing through a readonly pointer held
 through the synchronous call. There is no hidden length, NUL terminator or

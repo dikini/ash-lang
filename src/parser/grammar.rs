@@ -4458,7 +4458,10 @@ fn at_kind_owner(parser: &Parser<'_>, owner: TypeParameterOwnerBoundary) -> bool
             !matches!(
                 parser.nth(1),
                 Some(TokenKind::UpperIdentifier(name))
-                    if name == "Type" || name == "EffectRow" || name == "Scope"
+                    if matches!(
+                        name.as_str(),
+                        "Type" | "EffectRow" | "Scope" | "Trace" | "Dimension"
+                    )
             ) && parser.nth(1) != Some(&TokenKind::LeftParen)
         }
         TypeParameterOwnerBoundary::Implementation => {
@@ -4489,10 +4492,10 @@ fn report_pending_unclosed_kind_group(
 }
 
 pub(super) fn pattern(parser: &mut Parser<'_>) {
-    pattern_inner(parser, false);
+    let _ = pattern_inner(parser, false);
 }
 
-fn pattern_inner(parser: &mut Parser<'_>, allow_juxtaposed_payload: bool) {
+fn pattern_inner(parser: &mut Parser<'_>, allow_juxtaposed_payload: bool) -> bool {
     parser.start(NodeKind::Pattern);
     if parser.declaration_output_nodes.is_some()
         && matches!(
@@ -4510,13 +4513,13 @@ fn pattern_inner(parser: &mut Parser<'_>, allow_juxtaposed_payload: bool) {
         parser.report(ParseReason::ExpectedForm, ExpectedForm::Pattern);
         let _ = parser.bump();
         parser.finish();
-        return;
+        return false;
     }
     if parser.in_template && parser.at(&TokenKind::Dollar) {
         let _ = parser.bump();
         expect_lower_identifier(parser);
         parser.finish();
-        return;
+        return false;
     }
     let form = pattern_form(parser);
     let outer_depth = parser.nesting_depth;
@@ -4527,8 +4530,9 @@ fn pattern_inner(parser: &mut Parser<'_>, allow_juxtaposed_payload: bool) {
     if owns_structure && !parser.enter_structures(super::PATTERN_STRUCTURAL_WEIGHT) {
         parser.consume_rest();
         parser.finish();
-        return;
+        return false;
     }
+    let mut used_juxtaposed = false;
     match form {
         Some(PatternForm::Binder)
             if starts_lowercase_qualification(parser) && !parser.nth_at_syntax_stop(1) =>
@@ -4547,7 +4551,7 @@ fn pattern_inner(parser: &mut Parser<'_>, allow_juxtaposed_payload: bool) {
             parser.finish();
         }
         Some(PatternForm::Constructor) => {
-            constructor_pattern(parser, allow_juxtaposed_payload, outer_depth)
+            used_juxtaposed = constructor_pattern(parser, allow_juxtaposed_payload, outer_depth);
         }
         Some(PatternForm::Parenthesized) => parenthesized_pattern(parser),
         None => parser.report(ParseReason::ExpectedForm, ExpectedForm::Pattern),
@@ -4556,6 +4560,7 @@ fn pattern_inner(parser: &mut Parser<'_>, allow_juxtaposed_payload: bool) {
         parser.leave_structures(super::PATTERN_STRUCTURAL_WEIGHT);
     }
     parser.finish();
+    used_juxtaposed
 }
 
 fn pattern_form(parser: &Parser<'_>) -> Option<PatternForm> {
@@ -4594,7 +4599,7 @@ fn constructor_pattern(
     parser: &mut Parser<'_>,
     allow_juxtaposed_payload: bool,
     outer_depth: usize,
-) {
+) -> bool {
     parser.start(NodeKind::ConstructorPattern);
     if !parser.nth_at_syntax_stop_in_depth(1, outer_depth)
         && parser
@@ -4605,6 +4610,7 @@ fn constructor_pattern(
     } else {
         let _ = parser.bump();
     }
+    let mut used_juxtaposed = false;
     if parser.at(&TokenKind::LeftParen) {
         let _ = parser.bump();
         let tuple_start = parser.event_position();
@@ -4619,9 +4625,11 @@ fn constructor_pattern(
         }
         let _ = parser.expect(&TokenKind::RightParen, ExpectedForm::RightParen);
     } else if allow_juxtaposed_payload && starts_pattern(parser) {
-        pattern_inner(parser, true);
+        used_juxtaposed = true;
+        let _ = pattern_inner(parser, true);
     }
     parser.finish();
+    used_juxtaposed
 }
 
 fn parenthesized_pattern(parser: &mut Parser<'_>) {
@@ -4633,8 +4641,11 @@ fn parenthesized_pattern(parser: &mut Parser<'_>) {
         return;
     }
     let tuple_start = parser.event_position();
-    pattern_inner(parser, true);
+    let used_juxtaposed = pattern_inner(parser, true);
     if parser.at(&TokenKind::Comma) {
+        if used_juxtaposed {
+            parser.report(ParseReason::ExpectedForm, ExpectedForm::RightParen);
+        }
         let _ = parser.insert_start(tuple_start, NodeKind::TuplePattern);
         while parser.at(&TokenKind::Comma) {
             let _ = parser.bump();

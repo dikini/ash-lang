@@ -43,7 +43,7 @@ fn version_flags_report_stage0_identity() {
         assert!(short.status.success());
         let stdout = String::from_utf8_lossy(&short.stdout);
         assert!(
-            stdout.starts_with(&format!("{name} 0.1.0 ")),
+            stdout.starts_with(&format!("{name} {} ", env!("CARGO_PKG_VERSION"))),
             "unexpected short version: {stdout}"
         );
 
@@ -68,7 +68,7 @@ fn doctor_json_reports_host_tools_and_build_identity() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let report: serde_json::Value =
         serde_json::from_str(&stdout).expect("doctor --json should emit valid JSON");
-    assert_eq!(report["build"]["version"], "0.1.0");
+    assert_eq!(report["build"]["version"], env!("CARGO_PKG_VERSION"));
     let checks = report["checks"]
         .as_array()
         .expect("checks should be an array");

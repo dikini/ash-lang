@@ -22,10 +22,11 @@ defines the language and runtime behavior. The
 [feature inventory](docs/project/implemented-features.md) links capabilities
 to their implementation evidence.
 
-The Rust Stage-0 compiler and tools qualified on `main` at `f95540a2`.
-The qualification covered the workspace gate, the MCP Inspector workflow,
-and matching observations in Core and standalone ELF.
-[Stage-0 acceptance evidence](docs/tasks/TASK-0092-late-stage-0-delivery.md#main-qualification)
+The Rust Stage-0 compiler and tools qualified on `main` at `f95540a2`
+([TASK-0092](docs/tasks/TASK-0092-late-stage-0-delivery.md#main-qualification))
+and are frozen at `0.1.0` (`stage-0-v0.1.0` / `a5b26b18`) for Stage-1
+development and differential testing
+([AD-0023](docs/decisions/AD-0023-stage-0-baseline-and-cli-services.md)).
 
 - **Values and functions.** Arbitrary-precision `Int`, `Bool`, `Unit`, immutable
   `Bytes`, UTF-8 `String`, tuples, nominal data, module and local `newtype`,
@@ -54,18 +55,24 @@ and matching observations in Core and standalone ELF.
 - **Native calls.** Effect rows track exact primitive requirements. A program
   supplies a matching native binding for each symbol required by the entry
   function. Synchronous C calls on `x86_64-unknown-linux-gnu`
-  support opaque addresses, eligible readonly `Bytes` arguments, flat pointer
-  tuples as arguments, and pointer, pointer-pair, or C `void` results. Ash
-  binding modules express checks and release policy in ordinary code.
+  support opaque addresses, canonical machine scalars by value, eligible
+  readonly `Bytes` arguments, flat argument tuples, and pointer, pointer-pair,
+  `Bytes` slice, scalar, or C `void` results. Ash binding modules express checks
+  and release policy in ordinary code.
   [Foreign rules](spec/static-semantics.md#source-foreign-declarations)
-- **Tools.** The `ash` interpreter runs a source entry module. `ash build`
-  supports generated evaluator hosts and standalone ELF, with explicit native
-  link inputs. The CLI and stdio MCP service share revision-bound hole
-  inspection, bounded candidate checking, and exact replay. The on-demand
-  runner checks fixtures and properties. Property runs support seeded replay
-  and typed counterexample replay. The CLI supports human, short, and JSON
-  diagnostics in English and Bulgarian.
-  [`ash` tool guide](docs/tools/ash.md)
+- **Standard library (`@std`).** Source-backed Tiers 1–4 under
+  `libraries/std/` provide core types and containers, byte/text/parse helpers,
+  binary/JSON/SHA-256 codecs, `@std.effects.*` continuation handlers, and
+  `@std.sys.*` effect interfaces with in-memory handlers and a Linux x86-64
+  POSIX adapter.
+  [Libraries guide](libraries/README.md)
+- **Tools.** `ash` supports Cargo-style `check`, `run`, `build` (evaluator or
+  standalone ELF, plus `--emit-object`), `link`, `test`, `doctor`, `version`,
+  minimal `Ash.toml` manifests, and stdio `ash mcp` revision-bound hole
+  inspection, candidate checking, and property testing. `ash-diff` runs
+  Stage-0 vs candidate differential checks across `lex`, `parse`, and `run`.
+  `cargo xtask install-stage0` installs the pinned release toolchain.
+  [`ash` tool guide](docs/tools/ash.md) · [Differential testing](docs/tools/differential-testing.md)
 
 ## Historical features and checkpoints
 

@@ -464,7 +464,7 @@ already removes the callback from ordinary native code.
 [llvm-equal-key]: ../../tests/fixtures/interface-effects/coalesced.ash
 [llvm-restricted-key]: ../../tests/fixtures/interface-effects/coalesced_restricted.ash
 [llvm-payload-forwarding]: ../../tests/fixtures/interface-effects/handler_payload_forwarding.ash
-[llvm-std-control]: ../../libraries/README.md#standard-continuation-libraries
+[llvm-std-control]: ../../libraries/README.md#continuation-and-effect-modules
 [llvm-search]: ../../tests/fixtures/std-search/syntax_entry.ash
 [llvm-ticket]: ../../tests/fixtures/generic-capture/pure_coroutine.ash
 [llvm-abstract-capture]: ../../tests/fixtures/std-search/abstract_capture.ash

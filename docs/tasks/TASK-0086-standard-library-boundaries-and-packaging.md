@@ -14,7 +14,7 @@
 ## Dependencies
 
 Start from the shipped `@ash.prelude`, compiler-provided builtins, and the
-[ordinary `@std` modules](../../libraries/README.md#standard-continuation-libraries)
+[ordinary `@std` modules](../../libraries/README.md#standard-library-std)
 currently made available through an explicit root. Use the existing module,
 Core, and native object boundaries. TASK-0085 supplies admission evidence if
 the example distributes Core without source. Package tooling design can

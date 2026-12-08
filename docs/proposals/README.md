@@ -30,6 +30,15 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
 The [specification](../../spec/README.md) records current Ash.
 
+[Source comments](../../spec/lexical-structure.md#tokens) (`//`, `///`, `//!`,
+and nested `/* ... */`) were implemented under CP-0047 in `90863dad` and
+covered across `@std` in `0e6f81d3`.
+
+[Foreign `Bytes` results](../../spec/static-semantics.md#source-foreign-declarations)
+(`{ const uint8_t *ptr; size_t len; }` copied into managed `Bytes`) were
+implemented under CP-0046 in `5af1e33f` ([TASK-0095](../tasks/TASK-0095-foreign-bytes-results.md))
+and retired in `e172699d`.
+
 [CP-0045: First-order laws and contracts (history)](https://github.com/dikini/ash-lang/blob/358faa59803e24b349c398a7e4212dc94df5cf01/docs/proposals/CP-0045-first-order-laws-and-contracts.md)
 records the language transition. [TASK-0092](../tasks/TASK-0092-late-stage-0-delivery.md#main-qualification)
 records the qualification on `main` at `f95540a2`. See the

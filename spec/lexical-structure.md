@@ -16,9 +16,10 @@ characters.
 Resolution determines the meaning of an uppercase occurrence from its
 syntactic position and scope.
 
-A source hole starts with `?` immediately followed by a lowercase
-identifier, as in `?body`. The prefix and identifier together form the
-source occurrence. Matcher quantifiers retain their syntax-template meaning.
+A source hole starts with `?` immediately followed by an identifier starting
+with an ASCII lowercase letter (`a`–`z`), as in `?body` (`?_body` is rejected).
+The prefix and identifier together form the source occurrence. Matcher
+quantifiers retain their syntax-template meaning.
 
 The reserved words `fn`, `let`, `rec`, `and`, `type`, `newtype`, `interface`,
 `impl`, `with`, `using`, `where`,
@@ -27,12 +28,18 @@ The reserved words `fn`, `let`, `rec`, `and`, `type`, `newtype`, `interface`,
 spelling `_` is the wildcard token rather than an ordinary identifier;
 spellings such as `_tail` remain ordinary identifiers.
 
-`foreign`, `library`, `profile`, `symbol`, `name` and `callable` are contextual in
-foreign declarations and remain ordinary identifiers elsewhere. `linear` and
-`affine` are contextual declaration/type modifiers. `state` is contextual after
-a computation type, and `scope` before a lexical Scope opening. `support` is
-contextual in a finite type-support bound such as `@ {support(A)}`. These words
-remain ordinary identifiers elsewhere.
+`foreign`, `library`, `profile`, `symbol`, `name`, and `callable` are contextual
+in foreign declarations. `linear` and `affine` are contextual declaration/type
+modifiers. `state` is contextual after a computation type, `scope` before a
+lexical Scope opening, and `support` in a finite type-support bound such as
+`@ {support(A)}`. Other contextual words (including `no`, `prelude`, `index`,
+`event`, `unit`, `effect`, `handler`, `uses`, `implies`, `law`, `prove`,
+`unsafe`, `assume`, `requires`, `ensures`, `by`, `or`, `not`, `forall`,
+`perform`, `handle`, `matching`, `continuation`, `answering`, `deriving`,
+`derive`, `declaration`, `operand_first`, `suffix`, `infix`, `from`, `step`,
+`Unissued`, `Live`, `Closed`, `Type`, `Scope`, `EffectRow`, `Trace`, and
+`Dimension`) are matched only in their respective syntactic positions and remain
+ordinary identifiers elsewhere.
 A locally imported syntax name is reserved for that syntax in the importing
 module as described by [syntax expansion](syntax-expansion.md#definitions-and-imports).
 `builtin` is reserved as a module-root name, not as an
@@ -50,9 +57,9 @@ one or more ASCII digits with no intervening whitespace. For example,
 exponent, or width suffix. Its floating-point width is selected during
 [type checking](static-semantics.md#machine-scalars).
 
-The remaining punctuation admitted by Ash is `(`, `)`, `{`, `}`, `<`, `>`,
-`@`, `.`, `:`, `=`, `==`, `+`, `*`, `/`, `->`, `=>`, `!`, `!!!`, `|`, `|>`, `$`,
-and comma. Inside a syntax matcher, `?` quantifies an optional group.
+The remaining punctuation admitted by Ash is `(`, `)`, `[`, `]`, `{`, `}`, `<`,
+`>`, `@`, `.`, `:`, `=`, `==`, `+`, `++`, `*`, `/`, `->`, `=>`, `!`, `!!!`, `|`,
+`|>`, `$`, and comma. Inside a syntax matcher, `?` quantifies an optional group.
 `@` introduces a named module root or a finite type-support bound.
 A period separates module-path segments, a module alias from a qualified
 member, or an effect from one of its operations. In a floating-point
@@ -104,15 +111,16 @@ requested kind.
 | `Import`, `As`, `Pub`, `Opaque`, `Interface`, `Impl`, `Where` | `import`, `as`, `pub`, `opaque`, `interface`, `impl`, `where` |
 | `IntType`, `BytesType`, `StringType`, `BoolType`, `UnitType` | `Int`, `Bytes`, `String`, `Bool`, `Unit` |
 | `At`, `Dot`, `Colon`, `Equal`, `EqualEqual` | `@`, `.`, `:`, `=`, `==` |
-| `Plus`, `Star`, `Slash`, `Arrow`, `FatArrow` | `+`, `*`, `/`, `->`, `=>` |
+| `Plus`, `PlusPlus`, `Star`, `Slash`, `Arrow`, `FatArrow` | `+`, `++`, `*`, `/`, `->`, `=>` |
+| `LeftBracket`, `RightBracket` | `[`, `]` |
 | `Pipe`, `Bang`, `Comma`, `Less`, `Greater` | `\|`, `!`, `,`, `<`, `>` |
 | `TripleBang`, `PipeForward` | `!!!`, `\|>` |
 | `LineEnd` | LF or CRLF |
 | `SyntaxKeyword`, `Dollar` | `syntax`, `$` |
 
 Identifiers have a separate syntax representation. Parentheses and braces
-are represented as balanced groups; semicolon and end-of-file have no public
-`TokenKind` constructor. The interface and token operations are
+are represented as balanced groups; `?`, semicolon, and end-of-file have no
+public `TokenKind` constructor. The interface and token operations are
 specified by [syntax expansion](syntax-expansion.md#canonical-syntax-interface).
 
 This complete entry module is rejected with the lexical reason
@@ -134,11 +142,11 @@ source span, CRLF has a two-byte source span, and each counts as one line break.
 A bare carriage return is invalid.
 
 At module level and inside the nearest enclosing braced block, a line break
-produces one logical line boundary. Inside parentheses it is whitespace rather
-than a boundary. A braced block establishes its own block context even when it
-occurs inside parentheses. Line breaks within that block are boundaries. When
-the block ends, the surrounding parenthesized context resumes. Empty logical
-lines are ignored.
+produces one logical line boundary. Inside parentheses and square brackets it is
+whitespace rather than a boundary. A braced block establishes its own block
+context even when it occurs inside parentheses or square brackets. Line breaks
+within that block are boundaries. When the block ends, the surrounding delimiter
+context resumes. Empty logical lines are ignored.
 
 Inside the body of a declaration-template repetition, `$(` inherits the
 surrounding line-boundary rule. This permits a repetition to contain multiple

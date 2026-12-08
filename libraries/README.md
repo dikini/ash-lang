@@ -21,14 +21,18 @@ event order. These are fixture examples, not shipped public library modules or
 certification of native validity or lifetime behavior.
 
 Address is opaque. It carries no ownership or resource escape restriction;
-pure null and pointer equality do not read memory. A Bytes argument supplies one
-readonly pointer with its managed backing held during the synchronous call.
-There is no hidden length, NUL terminator or encoding conversion, and empty Bytes
-promises no readable byte. C must not mutate or free managed backing. If C retains or returns its pointer,
-the module must keep the original Bytes alive for every later native use; the
-returned Address does not extend that lifetime. The fixture releases only its own
-three-byte allocation, never Bytes backing. No Address memory-read/copy API or
-Address-to-String/Bytes conversion is provided.
+pure null and pointer equality do not read memory. A `Bytes` argument supplies
+one readonly pointer with its managed backing held during the synchronous call.
+There is no hidden length, NUL terminator or encoding conversion, and empty
+`Bytes` promises no readable byte. C must not mutate or free managed backing.
+If C retains or returns its pointer, the module must keep the original `Bytes`
+alive for every later native use; the returned `Address` does not extend that
+lifetime. Unscoped symbols may also return `Bytes` via a two-word C slice
+`{ const uint8_t *ptr; size_t len; }` copied synchronously into managed `Bytes`
+(see [foreign rules](../spec/static-semantics.md#source-foreign-declarations)).
+The fixture releases only its own three-byte allocation, never `Bytes` backing.
+No raw `Address` memory-read/copy API or `Address`-to-`String`/`Bytes`
+dereference is provided.
 
 The direct [SQLite declarations](../tests/fixtures/source-native/sqlite.ash) and
 [entry](../tests/fixtures/source-native/cases/sqlite.ash) call
@@ -43,9 +47,10 @@ generated hosts require the matching Rust toolchain and cached dependencies.
 
 [Open](https://www.sqlite.org/c3ref/open.html) and
 [prepare](https://www.sqlite.org/c3ref/prepare.html) also require output-pointer
-slots. Output-pointer storage and foreign text readback remain open.
+slots. Output-pointer storage and raw `Address` / NUL-terminated C string
+dereference remain open.
 
-## Standard continuation libraries
+## Standard library (`@std`)
 
 Set `--root std=libraries/std` to use the ordinary Ash implementations.
 

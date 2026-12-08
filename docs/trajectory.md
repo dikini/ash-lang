@@ -6,10 +6,12 @@ defines its language rules. The [feature inventory](project/implemented-features
 links capabilities to implementation evidence.
 
 The Rust Stage-0 compiler and tools qualified on `main` at
-`f95540a226cebb86c7d02738969c373e75b765fd`. The qualification covered the
-workspace gate, the MCP Inspector workflow, and paired Core and standalone
-ELF cases. Stage-1 workload design follows this checkpoint.
-[TASK-0092 acceptance evidence](tasks/TASK-0092-late-stage-0-delivery.md#main-qualification)
+`f95540a226cebb86c7d02738969c373e75b765fd`
+([TASK-0092](tasks/TASK-0092-late-stage-0-delivery.md#main-qualification)) and
+are frozen at `0.1.0` (`stage-0-v0.1.0` / `a5b26b18`) for Stage-1 development
+and differential testing
+([AD-0023](decisions/AD-0023-stage-0-baseline-and-cli-services.md),
+[TASK-0096](tasks/TASK-0096-stage-1-environment-and-cli-services.md)).
 
 ## Current ffi-ash
 
@@ -23,7 +25,10 @@ ELF cases. Stage-1 workload design follows this checkpoint.
 | On-demand fixture and property testing | Explicit requests run typed cases through a validated entry. The runner records the seed, retains typed counterexamples, supports seeded and concrete replay, and checks current admission and executable inputs before result reuse. | [AD-0022](decisions/AD-0022-on-demand-property-testing.md), [Property manifests](tools/ash.md#property-manifests) |
 | Module/local newtypes, scoped evidence and exact primitive requirements | Implemented | [Specification](../spec/README.md) |
 | Human/localized diagnostics and JSON output | Implemented | [AD-0010](decisions/AD-0010-human-diagnostic-presentation-and-localization.md) and [tool guide](tools/ash.md) |
-| Passive pointer/void foreign declarations, Address and synchronous readonly Bytes | Accepted and implemented | [DN-0037](design/DN-0037-ash-authored-foreign-library-interfaces.md); [M1 Main integration](https://github.com/dikini/ash-lang/pull/143) |
+| Passive pointer/void foreign declarations, Address, synchronous readonly `Bytes` arguments, and `Bytes` slice results (CP-0046) | Accepted and implemented | [Foreign rules](../spec/static-semantics.md#source-foreign-declarations), [TASK-0095](tasks/TASK-0095-foreign-bytes-results.md); [M1 Main integration](https://github.com/dikini/ash-lang/pull/143) |
+| Source comments (`//`, `///`, `//!`, nested `/* ... */`, CP-0047) | Implemented | [Lexical structure](../spec/lexical-structure.md#tokens); `90863dad`, `0e6f81d3` |
+| `@std` Tiers 1–4 (`core`, `algebra`, `control`, `data`, `bytes`, `text`, `parse`, `codec`, `crypto`, `effects`, `sys`) and Linux x86-64 POSIX adapter | Implemented | [Libraries guide](../libraries/README.md#standard-library-std), [DN-0088](design/DN-0088-standard-library-hierarchy-and-stage-1-cut.md) |
+| Stage-0 `0.1.0` baseline, toolchain installer, Cargo-like CLI services, minimal `Ash.toml`, and `ash-diff` differential oracle | Implemented | [AD-0023](decisions/AD-0023-stage-0-baseline-and-cli-services.md), [TASK-0096](tasks/TASK-0096-stage-1-environment-and-cli-services.md), [Differential testing](tools/differential-testing.md) |
 | Canonical machine scalars, by-value C scalar slots on x86-64 GNU, contextual `F32`/`F64` literals and per-operation float status | Implemented | [Machine scalars](../spec/static-semantics.md#machine-scalars), [foreign slots](../spec/static-semantics.md#source-foreign-declarations), [Linux float status](../libraries/README.md#floating-point-status-on-linux-x86-64), [DN-0066](design/DN-0066-c-machine-numerics.md) |
 | Generated Rust bridges and evaluator hosts with explicit static/shared linkage | Accepted and implemented | [AD-0013](decisions/AD-0013-generated-native-bridges-and-program-builds.md); [native tests](../tests/program_build_native.rs) |
 | Standalone LLVM executable builds on x86-64 GNU | Implemented through the opt-in `standalone` backend. Evaluator builds remain the default. | [AD-0018](decisions/AD-0018-standalone-llvm-builds.md), [TASK-0077](tasks/TASK-0077-standalone-llvm-builds.md#retained-integration) |
@@ -49,13 +54,13 @@ retired by the integrated wholesale removal checkpoint.
 | Usage/lifetime-based automatic placement, nonlexical ownership, alternative object reclamation and moving collection | Not implemented | [DN-0054](design/DN-0054-base-lexical-region-memory-contracts.md), [DN-0055](design/DN-0055-algebra-of-regions-lifetimes-and-ownership.md) |
 | General borrowing, region ownership transfer and shared ordinary graphs | Not implemented | [DN-0035](design/DN-0035-region-memory-management-and-verified-providers.md), [DN-0055](design/DN-0055-algebra-of-regions-lifetimes-and-ownership.md) |
 | Worker migration, shared Stores, general cancellation and automatic checkpoint insertion | Not implemented | [DN-0051](design/DN-0051-userspace-concurrency-and-scheduling.md), [DN-0056](design/DN-0056-scoped-continuation-retention-and-library-scheduling.md) |
-| Full SQLite, out-pointers, callbacks, variadics, general structs by value and foreign text readback | Not implemented | [Foreign slot limits](../spec/static-semantics.md#source-foreign-declarations), [DN-0037](design/DN-0037-ash-authored-foreign-library-interfaces.md) |
+| Full SQLite, out-pointers, callbacks, variadics, general structs by value, and raw `Address`/NUL-terminated C string dereference | Not implemented | [Foreign slot limits](../spec/static-semantics.md#source-foreign-declarations), [DN-0037](design/DN-0037-ash-authored-foreign-library-interfaces.md) |
 | Protected or isolated FFI execution and checked-host deployment | Not implemented; earlier programme superseded | [DN-0057](design/DN-0057-checked-ffi-module-boundaries.md) |
 | Source proof terms, proof-plan integration, and automatic derivation of test generators from laws | Not implemented | [Proof direction](design/DN-0001-reboot-foundations.md#14-propositions-laws-and-proofs) |
-| Broader numerical contracts and ambient floating-point environment controls, filesystem and serialization APIs | Not implemented | [DN-0040](design/DN-0040-floating-point-semantics-and-representation.md), [DN-0039](design/DN-0039-files-and-filesystem-resources.md), [DN-0041](design/DN-0041-typed-serialization-and-data-pipelines.md) |
+| Broader numerical contracts, ambient floating-point environment controls, and richer filesystem/serialization pipelines beyond `@std.sys` and `@std.codec` | Not implemented | [DN-0040](design/DN-0040-floating-point-semantics-and-representation.md), [DN-0039](design/DN-0039-files-and-filesystem-resources.md), [DN-0041](design/DN-0041-typed-serialization-and-data-pipelines.md) |
 | Selectable runtime services and interactive native execution | Not implemented | [DN-0044](design/DN-0044-no-default-runtime.md), [DN-0045](design/DN-0045-native-compilation-and-interactive-execution.md) |
 | Language Server Protocol support and broader agent orchestration | Not implemented | [DN-0046](design/DN-0046-agent-semantic-exploration-and-feedback.md) |
-| Standard-library packaging and tooling for packages and third-party libraries | A source-backed standard-library installation and a workspace package workflow have been worked through. Product delivery awaits decisions on identity, discovery, and the compiler handoff. | [TASK-0086](tasks/TASK-0086-standard-library-boundaries-and-packaging.md), [TASK-0089](tasks/TASK-0089-design-package-and-library-tooling.md), [DN-0025](design/DN-0025-library-and-package-milestones.md) |
+| Lockfiles, workspace UUID identity, and third-party package registries | Minimal `Ash.toml` and `cargo xtask install-stage0` (`@std` installation) are implemented ([AD-0023](decisions/AD-0023-stage-0-baseline-and-cli-services.md)). Lockfiles, relocation identity, and third-party package delivery await decisions. | [TASK-0086](tasks/TASK-0086-standard-library-boundaries-and-packaging.md), [TASK-0089](tasks/TASK-0089-design-package-and-library-tooling.md), [DN-0025](design/DN-0025-library-and-package-milestones.md) |
 | Wider source-free Core profiles and package distribution | Initial admission covers explicit runtime artifacts. Source-dependent syntax and interface evidence require additional admission work. | [TASK-0085](tasks/TASK-0085-independent-source-free-core-admission.md), [TASK-0089](tasks/TASK-0089-design-package-and-library-tooling.md) |
 | Native module ABI for polymorphic evidence and caller-provided control | Design evidence is recorded. Ordinary pure continuations already cross objects. Polymorphic evidence and effect-bearing control await separate profile decisions. | [TASK-0083](tasks/TASK-0083-native-polymorphic-evidence-profile.md), [TASK-0084](tasks/TASK-0084-native-handler-and-continuation-profile.md) |
 | Invocation-owned native module globals | Deferred pending a concrete use case for implicit initialization. | [TASK-0082](tasks/TASK-0082-invocation-owned-native-module-globals.md) |
