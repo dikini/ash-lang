@@ -1,7 +1,7 @@
 # TASK-0093: Repair Stage-0 audit findings
 
 - ID: `TASK-0093`
-- Status: active
+- Status: complete
 - Related: [TASK-0092](TASK-0092-late-stage-0-delivery.md),
   [AD-0019](../decisions/AD-0019-verified-core-modules-and-incremental-cache.md),
   [AD-0021](../decisions/AD-0021-revision-bound-compiler-services.md),
@@ -14,8 +14,9 @@
 `codex/stage0-audit-fixes` starts at `56ff25ce923e7182489b09ade077942b718ca353`.
 The [Main qualification](TASK-0092-late-stage-0-delivery.md#main-qualification)
 remains evidence for `f95540a226cebb86c7d02738969c373e75b765fd`.
-The 256 KiB worker-limit bug remains open. Main integration and publication
-require separate authorization.
+The 256 KiB worker-limit bug was resolved by isolating phase frames in
+`src/driver.rs`, `src/elaborate.rs`, and `src/parser/project.rs` and restoring
+`ADDITION_TEST_WORKER_LIMIT` to `256 * 1024`.
 
 ## Work and acceptance
 

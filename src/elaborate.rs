@@ -27266,6 +27266,11 @@ fn record_selected_holes(
     checked.synthesis = records;
 }
 
+#[inline(never)]
+fn isolated_frame<T>(f: impl FnOnce() -> T) -> T {
+    f()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_module_attempt<
     F: CoreLoweringFamily + RetainCheckedFragment + CheckedFragmentSource,
@@ -27284,72 +27289,90 @@ fn check_module_attempt<
     publish: bool,
     finish: fn(Option<CheckedModule>) -> Result<T, TypeError>,
 ) -> Result<T, TypeError> {
-    resolved
-        .authenticate_owner_definitions(type_work)
-        .map_err(resolved_build_error)?;
-    for nominal in resolved.registry().nominals() {
-        type_work.charge(1).map_err(|()| type_resource())?;
-        if nominal.declaration_kind
-            != crate::resolved::ResolvedNominalDeclarationKind::ForeignAbstract
-        {
-            continue;
-        }
-        let span = nominal.origin.primary_span();
-        type_work
-            .charge(resolved.retained_defining_sources().len().saturating_mul(2))
-            .map_err(|()| type_resource())?;
-        let source = resolved
-            .retained_defining_sources()
-            .iter()
-            .find(|(module, _)| *module == resolved.module())
-            .map(|(_, source)| &**source)
-            .ok_or_else(|| {
-                inference_failure(
-                    TypeReason::ValueUsage,
-                    span,
-                    "a foreign abstract declaration needs its authenticated source",
+    let (checked_interfaces, registry, checked_implementations, interface_facts) = isolated_frame(
+        || -> Result<_, TypeError> {
+            resolved
+                .authenticate_owner_definitions(type_work)
+                .map_err(resolved_build_error)?;
+            for nominal in resolved.registry().nominals() {
+                type_work.charge(1).map_err(|()| type_resource())?;
+                if nominal.declaration_kind
+                    != crate::resolved::ResolvedNominalDeclarationKind::ForeignAbstract
+                {
+                    continue;
+                }
+                let span = nominal.origin.primary_span();
+                type_work
+                    .charge(resolved.retained_defining_sources().len().saturating_mul(2))
+                    .map_err(|()| type_resource())?;
+                let source = resolved
+                    .retained_defining_sources()
+                    .iter()
+                    .find(|(module, _)| *module == resolved.module())
+                    .map(|(_, source)| &**source)
+                    .ok_or_else(|| {
+                        inference_failure(
+                            TypeReason::ValueUsage,
+                            span,
+                            "a foreign abstract declaration needs its authenticated source",
+                        )
+                    })?;
+                let foreign = resolved
+                    .retained_defining_sources()
+                    .iter()
+                    .find(|(module, _)| module.is_builtin_foreign())
+                    .map(|(module, source)| (*module, &**source));
+                crate::core::validate::authenticate_foreign_abstract_source(
+                    resolved.registry(),
+                    resolved.module(),
+                    source,
+                    foreign,
+                    type_work,
                 )
-            })?;
-        let foreign = resolved
-            .retained_defining_sources()
-            .iter()
-            .find(|(module, _)| module.is_builtin_foreign())
-            .map(|(module, source)| (*module, &**source));
-        crate::core::validate::authenticate_foreign_abstract_source(
-            resolved.registry(), resolved.module(), source, foreign, type_work,
-        ).map_err(|error| {
-            if error.reason() == crate::core::validate::ValidationReason::Resource {
-                type_resource()
-            } else {
-                inference_failure(TypeReason::ValueUsage, span,
-                    "the foreign abstract representation is outside the authenticated source subset")
+                .map_err(|error| {
+                    if error.reason() == crate::core::validate::ValidationReason::Resource {
+                        type_resource()
+                    } else {
+                        inference_failure(
+                            TypeReason::ValueUsage,
+                            span,
+                            "the foreign abstract representation is outside the authenticated source subset",
+                        )
+                    }
+                })?;
+                break;
             }
-        })?;
-        break;
-    }
-    let checked_interfaces = check_interface_declarations(resolved, constraint_work)?;
-    check_global_requirements(resolved, &checked_interfaces, constraint_work)?;
-    let registry = Arc::new(
-        resolved
-            .registry()
-            .checker_view(resolved.imported_facts(), type_work)
-            .map_err(resolved_build_error)?,
-    );
-    let checked_implementations = check_implementation_headers_and_membership(
-        resolved,
-        &checked_interfaces,
-        &registry,
-        constraint_work,
-        type_work,
-    )?;
-    let interface_facts =
-        checked_interface_facts(resolved, &checked_interfaces, type_work, constraint_work)?;
-    expand_implementation_implications(
-        resolved,
-        &checked_interfaces,
-        &interface_facts,
-        constraint_work,
-        type_work,
+            let checked_interfaces = check_interface_declarations(resolved, constraint_work)?;
+            check_global_requirements(resolved, &checked_interfaces, constraint_work)?;
+            let registry = Arc::new(
+                resolved
+                    .registry()
+                    .checker_view(resolved.imported_facts(), type_work)
+                    .map_err(resolved_build_error)?,
+            );
+            let checked_implementations = check_implementation_headers_and_membership(
+                resolved,
+                &checked_interfaces,
+                &registry,
+                constraint_work,
+                type_work,
+            )?;
+            let interface_facts =
+                checked_interface_facts(resolved, &checked_interfaces, type_work, constraint_work)?;
+            expand_implementation_implications(
+                resolved,
+                &checked_interfaces,
+                &interface_facts,
+                constraint_work,
+                type_work,
+            )?;
+            Ok((
+                checked_interfaces,
+                registry,
+                checked_implementations,
+                interface_facts,
+            ))
+        },
     )?;
     let mut elaborator = CoreElaborator::<F>::for_module_boxed(
         resolved,
@@ -27414,42 +27437,44 @@ fn check_module_attempt<
         } else {
             None
         };
-        let selector = elaborator.selection.as_ref().ok_or_else(invalid_state)?;
-        audit_checked_body_evidence(
-            resolved.definitions(),
-            resolved.implementations(),
-            |binder| selector.scheme(binder),
-            |method| selector.method(method).is_some(),
-            |slot, checked_method| publication.contains_expected(slot, checked_method),
-            constraint_work,
-        )
-        .map_err(|failure| match failure {
-            EvidenceAuditFailure::InvalidState => invalid_state(),
-            EvidenceAuditFailure::ConstraintResource => constraint_resource(),
-        })?;
-        std::mem::swap(&mut elaborator.constraint_work, constraint_work);
-        let lowering = elaborator.build_module_evidence_lowering(
-            resolved,
-            &schemes,
-            &interface_facts,
-            &implementation_facts,
-        );
-        std::mem::swap(&mut elaborator.constraint_work, constraint_work);
-        let (environment, mut local_lowering) = lowering?;
-        let mut catalog = crate::evidence_validation::build_module_method_evidence_catalog(
-            resolved,
-            &elaborator.registry,
-            &schemes,
-            &interface_facts,
-            &implementation_facts,
-            &elaborator.method_capture_uses,
-            &elaborator.global_capture_uses,
-            &elaborator.checked_lexical_sources,
-            &publication,
-            constraint_work,
-            &mut elaborator.type_work,
-        )
-        .map_err(|failure| match failure.reason() {
+        isolated_frame(|| -> Result<_, TypeError> {
+            let selector = elaborator.selection.as_ref().ok_or_else(invalid_state)?;
+            audit_checked_body_evidence(
+                resolved.definitions(),
+                resolved.implementations(),
+                |binder| selector.scheme(binder),
+                |method| selector.method(method).is_some(),
+                |slot, checked_method| publication.contains_expected(slot, checked_method),
+                constraint_work,
+            )
+            .map_err(|failure| match failure {
+                EvidenceAuditFailure::InvalidState => invalid_state(),
+                EvidenceAuditFailure::ConstraintResource => constraint_resource(),
+            })?;
+            std::mem::swap(&mut elaborator.constraint_work, constraint_work);
+            let lowering = elaborator.build_module_evidence_lowering(
+                resolved,
+                &schemes,
+                &interface_facts,
+                &implementation_facts,
+            );
+            std::mem::swap(&mut elaborator.constraint_work, constraint_work);
+            let (environment, mut local_lowering) = lowering?;
+            let mut catalog = crate::evidence_validation::build_module_method_evidence_catalog(
+                resolved,
+                &elaborator.registry,
+                &schemes,
+                &interface_facts,
+                &implementation_facts,
+                &elaborator.method_capture_uses,
+                &elaborator.global_capture_uses,
+                &elaborator.checked_lexical_sources,
+                &publication,
+                constraint_work,
+                &mut elaborator.type_work,
+            )
+            .map_err(|failure| {
+                match failure.reason() {
             crate::evidence_validation::EvidenceValidationReason::TypeResourceExhausted => {
                 type_resource()
             }
@@ -27457,220 +27482,232 @@ fn check_module_attempt<
                 constraint_resource()
             }
             _ => invalid_state(),
-        })?;
-        catalog
-            .retain_source_occurrences(
-                elaborator
-                    .method_capture_uses
-                    .iter()
-                    .map(|occurrence| &occurrence.slot)
-                    .chain(
-                        elaborator
-                            .global_capture_uses
-                            .iter()
-                            .map(|occurrence| &occurrence.slot),
-                    ),
-                elaborator
-                    .method_capture_uses
-                    .len()
-                    .checked_add(elaborator.global_capture_uses.len())
-                    .ok_or_else(type_resource)?,
-                &mut elaborator.type_work,
-            )
-            .map_err(|()| type_resource())?;
-        elaborator
-            .type_work
-            .charge(1)
-            .map_err(|()| type_resource())?;
-        let catalog = Arc::new(catalog);
-        Arc::get_mut(&mut local_lowering.0)
-            .ok_or_else(invalid_state)?
-            .catalog = Some(Arc::clone(&catalog));
-        std::mem::swap(&mut elaborator.constraint_work, constraint_work);
-        let finalization: Result<_, TypeError> = (|| {
-            let physical = elaborator.finalize_checked_module_graph(
-                resolved,
-                &schemes,
-                &implementation_facts,
-                globals,
-                environment,
-                catalog,
-                &publication,
-            )?;
-            let roots =
-                elaborator.completed_module_roots(&schemes, &implementation_facts, &physical)?;
-            elaborator.complete_module_captures(
-                resolved,
-                &mut schemes,
-                &mut implementation_facts,
-                &roots,
-                &publication,
-                true,
-            )?;
+        }
+            })?;
+            catalog
+                .retain_source_occurrences(
+                    elaborator
+                        .method_capture_uses
+                        .iter()
+                        .map(|occurrence| &occurrence.slot)
+                        .chain(
+                            elaborator
+                                .global_capture_uses
+                                .iter()
+                                .map(|occurrence| &occurrence.slot),
+                        ),
+                    elaborator
+                        .method_capture_uses
+                        .len()
+                        .checked_add(elaborator.global_capture_uses.len())
+                        .ok_or_else(type_resource)?,
+                    &mut elaborator.type_work,
+                )
+                .map_err(|()| type_resource())?;
+            elaborator
+                .type_work
+                .charge(1)
+                .map_err(|()| type_resource())?;
+            let catalog = Arc::new(catalog);
+            Arc::get_mut(&mut local_lowering.0)
+                .ok_or_else(invalid_state)?
+                .catalog = Some(Arc::clone(&catalog));
+            std::mem::swap(&mut elaborator.constraint_work, constraint_work);
+            let finalization: Result<_, TypeError> = (|| {
+                let physical = elaborator.finalize_checked_module_graph(
+                    resolved,
+                    &schemes,
+                    &implementation_facts,
+                    globals,
+                    environment,
+                    catalog,
+                    &publication,
+                )?;
+                let roots = elaborator.completed_module_roots(
+                    &schemes,
+                    &implementation_facts,
+                    &physical,
+                )?;
+                elaborator.complete_module_captures(
+                    resolved,
+                    &mut schemes,
+                    &mut implementation_facts,
+                    &roots,
+                    &publication,
+                    true,
+                )?;
 
-            if crate::core::usage::requires_check(&elaborator.registry, &mut elaborator.type_work)
+                if crate::core::usage::requires_check(
+                    &elaborator.registry,
+                    &mut elaborator.type_work,
+                )
                 .map_err(|_| type_resource())?
-            {
-                for fact in &implementation_facts {
-                    let checked = crate::core::usage::check_generic_arguments(
-                        &elaborator.registry,
-                        fact.arguments(),
-                        &mut elaborator.type_work,
-                    )
-                    .and_then(|()| {
-                        for requirement in &fact.prerequisites {
-                            crate::core::usage::check_generic_arguments(
-                                &elaborator.registry,
-                                requirement.arguments(),
-                                &mut elaborator.type_work,
-                            )?;
-                        }
-                        Ok(())
-                    });
-                    checked.map_err(|error| {
-                        if error.resource {
-                            type_resource()
-                        } else {
-                            TypeError::source(Diagnostic::new(
-                                TypeReason::ValueUsage,
-                                SourceLabel::new(fact.span, error.message),
-                            ))
-                        }
-                    })?;
-                }
-                for scheme in &schemes {
-                    for requirement in &scheme.scheme.requirements {
-                        crate::core::usage::check_generic_arguments(
+                {
+                    for fact in &implementation_facts {
+                        let checked = crate::core::usage::check_generic_arguments(
                             &elaborator.registry,
-                            requirement.arguments(),
+                            fact.arguments(),
                             &mut elaborator.type_work,
                         )
-                        .map_err(|error| {
+                        .and_then(|()| {
+                            for requirement in &fact.prerequisites {
+                                crate::core::usage::check_generic_arguments(
+                                    &elaborator.registry,
+                                    requirement.arguments(),
+                                    &mut elaborator.type_work,
+                                )?;
+                            }
+                            Ok(())
+                        });
+                        checked.map_err(|error| {
                             if error.resource {
                                 type_resource()
                             } else {
                                 TypeError::source(Diagnostic::new(
                                     TypeReason::ValueUsage,
-                                    SourceLabel::new(scheme.origin.primary_span(), error.message),
+                                    SourceLabel::new(fact.span, error.message),
                                 ))
                             }
                         })?;
                     }
-                }
-            }
-            for scheme in &schemes {
-                let usage = crate::core::usage::permissions(
-                    &elaborator.registry,
-                    &scheme.scheme.value_type,
-                    &mut elaborator.type_work,
-                )
-                .map_err(|_| type_resource())?;
-                if usage != crate::types::ValueUsage::Unrestricted {
-                    return Err(TypeError::source(Diagnostic::new(
-                        TypeReason::ValueUsage,
-                        SourceLabel::new(
-                            scheme.origin.primary_span(),
-                            "restricted global values are not supported; use an explicit function parameter and successor",
-                        ),
-                    )));
-                }
-            }
-            elaborator
-                .builder
-                .check_value_usage(&roots, &mut elaborator.type_work)
-                .map_err(|error| {
-                    if error.resource {
-                        return type_resource();
+                    for scheme in &schemes {
+                        for requirement in &scheme.scheme.requirements {
+                            crate::core::usage::check_generic_arguments(
+                                &elaborator.registry,
+                                requirement.arguments(),
+                                &mut elaborator.type_work,
+                            )
+                            .map_err(|error| {
+                                if error.resource {
+                                    type_resource()
+                                } else {
+                                    TypeError::source(Diagnostic::new(
+                                        TypeReason::ValueUsage,
+                                        SourceLabel::new(
+                                            scheme.origin.primary_span(),
+                                            error.message,
+                                        ),
+                                    ))
+                                }
+                            })?;
+                        }
                     }
-                    let Some(span) = error
-                        .span
-                        .or_else(|| schemes.first().map(|scheme| scheme.origin.primary_span()))
-                        .or_else(|| implementation_facts.first().map(|fact| fact.span))
-                        .or(Some(resolved.span()))
-                    else {
-                        return invalid_state();
-                    };
-                    TypeError::source(Diagnostic::new(
-                        TypeReason::ValueUsage,
-                        SourceLabel::new(span, error.message),
-                    ))
-                })?;
-            elaborator.builder.finish_module_metadata()?;
-            Ok((ElaboratedBindingBuffer(Vec::new()), Some(physical)))
-        })();
-        std::mem::swap(&mut elaborator.constraint_work, constraint_work);
-        let (globals, physical_bindings) = finalization?;
-        if !elaborator.advance_sites.is_empty() {
-            elaborator
-                .type_work
-                .charge(
-                    elaborator
-                        .advance_seen
-                        .len()
-                        .checked_add(1)
-                        .ok_or_else(type_resource)?,
-                )
-                .map_err(|()| type_resource())?;
-            if elaborator.advance_seen.iter().any(|seen| !seen)
-                || elaborator.checked_advance_sites.len() != elaborator.advance_sites.len()
-            {
-                return Err(invalid_state());
+                }
+                for scheme in &schemes {
+                    let usage = crate::core::usage::permissions(
+                        &elaborator.registry,
+                        &scheme.scheme.value_type,
+                        &mut elaborator.type_work,
+                    )
+                    .map_err(|_| type_resource())?;
+                    if usage != crate::types::ValueUsage::Unrestricted {
+                        return Err(TypeError::source(Diagnostic::new(
+                            TypeReason::ValueUsage,
+                            SourceLabel::new(
+                                scheme.origin.primary_span(),
+                                "restricted global values are not supported; use an explicit function parameter and successor",
+                            ),
+                        )));
+                    }
+                }
+                elaborator
+                    .builder
+                    .check_value_usage(&roots, &mut elaborator.type_work)
+                    .map_err(|error| {
+                        if error.resource {
+                            return type_resource();
+                        }
+                        let Some(span) = error
+                            .span
+                            .or_else(|| schemes.first().map(|scheme| scheme.origin.primary_span()))
+                            .or_else(|| implementation_facts.first().map(|fact| fact.span))
+                            .or(Some(resolved.span()))
+                        else {
+                            return invalid_state();
+                        };
+                        TypeError::source(Diagnostic::new(
+                            TypeReason::ValueUsage,
+                            SourceLabel::new(span, error.message),
+                        ))
+                    })?;
+                elaborator.builder.finish_module_metadata()?;
+                Ok((ElaboratedBindingBuffer(Vec::new()), Some(physical)))
+            })();
+            std::mem::swap(&mut elaborator.constraint_work, constraint_work);
+            let (globals, physical_bindings) = finalization?;
+            if !elaborator.advance_sites.is_empty() {
+                elaborator
+                    .type_work
+                    .charge(
+                        elaborator
+                            .advance_seen
+                            .len()
+                            .checked_add(1)
+                            .ok_or_else(type_resource)?,
+                    )
+                    .map_err(|()| type_resource())?;
+                if elaborator.advance_seen.iter().any(|seen| !seen)
+                    || elaborator.checked_advance_sites.len() != elaborator.advance_sites.len()
+                {
+                    return Err(invalid_state());
+                }
             }
-        }
-        let (contracts, contract_proofs, law_methods, named_laws) = crate::contract::check_module(
-            resolved,
-            &elaborator.registry,
-            &schemes,
-            &publication,
-            &mut elaborator.type_work,
-            &implementation_facts,
-            &elaborator.block_assumption_contexts,
-            elaborator
-                .hole_probe
-                .as_deref_mut()
-                .and_then(|probe| probe.scoped_assumption_probe.as_deref_mut()),
-        )
-        .map_err(crate::contract::Error::into_type)?;
-        let mut exports = ExportSummary::freeze(
-            resolved,
-            &schemes,
-            &interface_facts,
-            &checked_implementations,
-            &implementation_facts,
-            &mut elaborator.type_work,
-            constraint_work,
-        )
-        .map_err(resolved_build_error)?;
-        exports.retain_contracts(&contracts, &resolved.imported_facts().contracts);
-        exports.retain_interface_laws(
-            &contract_proofs.interface_laws,
-            law_methods,
-            contract_proofs
-                .interface_law_witnesses
-                .iter()
-                .chain(&resolved.laws.imported_interface_law_witnesses),
-        );
-        exports.named_laws = named_laws.map(Arc::from);
-        exports
-            .retain_local_lowering(local_lowering, &mut elaborator.type_work)
+            let (contracts, contract_proofs, law_methods, named_laws) =
+                crate::contract::check_module(
+                    resolved,
+                    &elaborator.registry,
+                    &schemes,
+                    &publication,
+                    &mut elaborator.type_work,
+                    &implementation_facts,
+                    &elaborator.block_assumption_contexts,
+                    elaborator
+                        .hole_probe
+                        .as_deref_mut()
+                        .and_then(|probe| probe.scoped_assumption_probe.as_deref_mut()),
+                )
+                .map_err(crate::contract::Error::into_type)?;
+            let mut exports = ExportSummary::freeze(
+                resolved,
+                &schemes,
+                &interface_facts,
+                &checked_implementations,
+                &implementation_facts,
+                &mut elaborator.type_work,
+                constraint_work,
+            )
             .map_err(resolved_build_error)?;
-        if escape.is_some() {
-            elaborator.finalize_escape_results()?;
-        }
+            exports.retain_contracts(&contracts, &resolved.imported_facts().contracts);
+            exports.retain_interface_laws(
+                &contract_proofs.interface_laws,
+                law_methods,
+                contract_proofs
+                    .interface_law_witnesses
+                    .iter()
+                    .chain(&resolved.laws.imported_interface_law_witnesses),
+            );
+            exports.named_laws = named_laws.map(Arc::from);
+            exports
+                .retain_local_lowering(local_lowering, &mut elaborator.type_work)
+                .map_err(resolved_build_error)?;
+            if escape.is_some() {
+                elaborator.finalize_escape_results()?;
+            }
 
-        Ok((
-            schemes,
-            checked_implementations,
-            interface_facts,
-            implementation_facts,
-            exports,
-            publication,
-            globals,
-            physical_bindings,
-            index_restriction_replay,
-            contracts,
-            contract_proofs,
-        ))
+            Ok((
+                schemes,
+                checked_implementations,
+                interface_facts,
+                implementation_facts,
+                exports,
+                publication,
+                globals,
+                physical_bindings,
+                index_restriction_replay,
+                contracts,
+                contract_proofs,
+            ))
+        })
     })();
     if let (Some(destination), Some(work)) = (syntax_work, elaborator.quote_syntax_work.take()) {
         *destination = work;

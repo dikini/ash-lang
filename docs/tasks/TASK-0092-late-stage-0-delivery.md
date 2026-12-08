@@ -190,23 +190,22 @@ generated oracle. A shallower generated entry reached ordinary contract
 checking, which exposed the need to check the guard against the exact
 selected subject and resolved argument at the generated call.
 
-### Known compiler bug at the 256 KiB worker limit
+### Known compiler bug at the 256 KiB worker limit (resolved)
 
-The compiler aborts during source checking when a 256 KiB worker expands
-this ordinary Prelude expression.
+The compiler previously aborted during source checking when a 256 KiB debug
+worker expanded this ordinary Prelude expression:
 
 ```ash
 main : Unit -> Int
 main () = 1 + 41
 ```
 
-The focused reproduction exited 101 in Cargo after the worker aborted.
-The local run log is
-`target/stage0-qualification/minimal-prelude-addition.log`.
-Use 512 KiB temporarily for the affected compiler test workers. Retain the
-two-line case and the deep recursive check. Both passed focused
-all-features runs at 512 KiB. Restoring the 256 KiB limit requires a
-compiler fix and verification at that limit.
+Isolated the phase frames in `compile_graph_with_report`, `check_module_attempt`,
+and `project_expression_with_escape_reads` (`#[inline(never)]` `isolated_frame`
+boundaries + boxed `ResolvedModule`), restoring `ADDITION_TEST_WORKER_LIMIT` to
+`256 * 1024` for `minimal_prelude_addition_fits_256_kib_worker`,
+`small_recursive_group_compiles_with_direct_and_prelude_addition`, and
+`deep_recursive_group_and_call_chain_use_explicit_work_stacks`.
 
 ## Verification
 

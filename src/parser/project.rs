@@ -11041,6 +11041,11 @@ fn project_captured_expression_with_fragments(
     Ok((expression, sites))
 }
 
+#[inline(never)]
+fn isolated_frame<T>(f: impl FnOnce() -> T) -> T {
+    f()
+}
+
 fn project_expression_with_escape_reads(
     source: &SourceFile,
     node: &ConcreteNode,
@@ -11125,1109 +11130,1141 @@ fn project_expression_with_escape_reads(
             });
         }
         match task {
-            ExpressionTask::Visit(node) => match node.kind {
-                NodeKind::SyntaxInvocation
-                | NodeKind::SyntaxSuffixInvocation { .. }
-                | NodeKind::UnresolvedInfixExpression => {
-                    let index = node
-                        .children
-                        .iter()
-                        .find_map(|child| match child {
-                            ConcreteElement::Token(index) => Some(*index),
-                            _ => None,
-                        })
-                        .ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                    let name = match original_nodes.get(&index) {
-                        Some(crate::syntax::MacroOutputNode::Identifier(name, _))
-                            if tokens.staging_frames.is_none() =>
-                        {
-                            name.clone()
-                        }
-                        original
-                            if tokens
-                                .get(index)
-                                .and_then(|token| {
-                                    crate::lexer::InfixOperator::from_token(&token.kind)
-                                })
-                                .is_some() =>
-                        {
-                            let token = tokens.get(index).ok_or(ProjectionError::MalformedTree(
-                                InternalReason::TokenOutOfRange,
+            ExpressionTask::Visit(node) => isolated_frame(|| -> Result<(), ProjectionError> {
+                match node.kind {
+                    NodeKind::SyntaxInvocation
+                    | NodeKind::SyntaxSuffixInvocation { .. }
+                    | NodeKind::UnresolvedInfixExpression => {
+                        let index = node
+                            .children
+                            .iter()
+                            .find_map(|child| match child {
+                                ConcreteElement::Token(index) => Some(*index),
+                                _ => None,
+                            })
+                            .ok_or(ProjectionError::MalformedTree(
+                                InternalReason::UnexpectedShape,
                             ))?;
-                            let operator = crate::lexer::InfixOperator::from_token(&token.kind)
-                                .expect("matched operator");
-                            let (introduction, span) = match original {
-                                Some(crate::syntax::MacroOutputNode::Token(
-                                    TokenKind::ContextualInfix(_, introduction),
-                                    _,
-                                    origin,
-                                )) => (*introduction, origin.primary()),
-                                _ => (0, token.span),
+                        let name = match original_nodes.get(&index) {
+                            Some(crate::syntax::MacroOutputNode::Identifier(name, _))
+                                if tokens.staging_frames.is_none() =>
+                            {
+                                name.clone()
+                            }
+                            original
+                                if tokens
+                                    .get(index)
+                                    .and_then(|token| {
+                                        crate::lexer::InfixOperator::from_token(&token.kind)
+                                    })
+                                    .is_some() =>
+                            {
+                                let token = tokens.get(index).ok_or(
+                                    ProjectionError::MalformedTree(InternalReason::TokenOutOfRange),
+                                )?;
+                                let operator = crate::lexer::InfixOperator::from_token(&token.kind)
+                                    .expect("matched operator");
+                                let (introduction, span) = match original {
+                                    Some(crate::syntax::MacroOutputNode::Token(
+                                        TokenKind::ContextualInfix(_, introduction),
+                                        _,
+                                        origin,
+                                    )) => (*introduction, origin.primary()),
+                                    _ => (0, token.span),
+                                };
+                                charge_expression_allocation(
+                                    operator.spelling().len(),
+                                    tokens.expression_budget,
+                                )?;
+                                SurfaceName {
+                                    text: operator.spelling().to_owned(),
+                                    span,
+                                    introduction,
+                                    introduced_at: tokens
+                                        .frame
+                                        .filter(|_| introduction != 0)
+                                        .map(|frame| frame.invocation),
+                                    written: false,
+                                    diagnostic: None,
+                                }
+                            }
+                            _ => surface_name(tokens.projection_token(index).ok_or(
+                                ProjectionError::MalformedTree(InternalReason::TokenOutOfRange),
+                            )?)?,
+                        };
+                        let mut captures = Vec::new();
+                        let mut expressions = Vec::new();
+                        let mut contents = Vec::new();
+                        let mut arguments = child_nodes(node);
+                        let operand = matches!(
+                            node.kind,
+                            NodeKind::SyntaxSuffixInvocation { operand_last: true }
+                        )
+                        .then(|| arguments.next())
+                        .flatten();
+                        let layout =
+                            capture_layout(arguments.chain(operand), tokens.expression_budget)?;
+                        let mut repetitions = Vec::new();
+                        let mut column = 0usize;
+                        let mut pending = layout;
+                        pending.reverse();
+                        while let Some(capture) = pending.pop() {
+                            let argument = match capture {
+                                CaptureLayout::Argument(argument) => argument,
+                                CaptureLayout::Repeated(values) => {
+                                    let count = values.len();
+                                    push_scratch!(&mut pending, CaptureLayout::RepeatEnd(count));
+                                    for capture in values.into_iter().rev() {
+                                        push_scratch!(&mut pending, capture);
+                                    }
+                                    continue;
+                                }
+                                CaptureLayout::RepeatEnd(count) => {
+                                    push_scratch!(&mut repetitions, (column, count));
+                                    continue;
+                                }
                             };
-                            charge_expression_allocation(
-                                operator.spelling().len(),
-                                tokens.expression_budget,
-                            )?;
-                            SurfaceName {
-                                text: operator.spelling().to_owned(),
-                                span,
-                                introduction,
-                                introduced_at: tokens
-                                    .frame
-                                    .filter(|_| introduction != 0)
-                                    .map(|frame| frame.invocation),
-                                written: false,
-                                diagnostic: None,
+                            column += 1;
+                            if let Some(expression) =
+                                child_nodes(argument).find(|child| is_expression_kind(child.kind))
+                            {
+                                push_scratch!(&mut captures, None);
+                                push_scratch!(&mut expressions, expression);
+                                let (content, contains_type) = capture_contents_and_type(
+                                    source,
+                                    expression,
+                                    tokens,
+                                    original_nodes,
+                                )?;
+                                if let Some(budget) = tokens.expression_budget {
+                                    budget
+                                        .borrow_mut()
+                                        .charge()
+                                        .map_err(ProjectionError::ResourceLimit)?;
+                                    reserve_expression_scratch(&mut type_facts, 1, Some(budget))?;
+                                    type_facts.push(contains_type);
+                                }
+                                push_scratch!(&mut contents, content);
+                            } else if let Some(ty) =
+                                optional_child_of_kind(argument, NodeKind::Type)?
+                            {
+                                let contents =
+                                    capture_contents(source, ty, tokens, original_nodes)?;
+                                let contents = match contents.as_slice() {
+                                    [crate::syntax::MacroOutputNode::ForwardedType(capture, _)] => {
+                                        std::sync::Arc::clone(&capture.contents)
+                                    }
+                                    _ => contents.into(),
+                                };
+                                let capture = SurfaceSyntaxCapture::Type(SurfaceTypeCapture {
+                                    ty: project_type(source, ty, tokens)?,
+                                    contents,
+                                });
+                                push_scratch!(&mut captures, Some(capture));
+                            } else {
+                                let mut capture = project_syntax_identifier_capture(
+                                    argument,
+                                    tokens,
+                                    original_nodes,
+                                )?;
+                                if let Some(frames) = tokens.staging_frames {
+                                    let location =
+                                        capture.name.diagnostic.get_or_insert_with(|| {
+                                            Box::new(crate::syntax::DiagnosticLocation::new(
+                                                capture.origin.clone(),
+                                            ))
+                                        });
+                                    add_projection_frames(location, None, Some(frames));
+                                }
+                                push_scratch!(
+                                    &mut captures,
+                                    Some(SurfaceSyntaxCapture::Identifier(capture))
+                                );
                             }
                         }
-                        _ => surface_name(tokens.projection_token(index).ok_or(
-                            ProjectionError::MalformedTree(InternalReason::TokenOutOfRange),
-                        )?)?,
-                    };
-                    let mut captures = Vec::new();
-                    let mut expressions = Vec::new();
-                    let mut contents = Vec::new();
-                    let mut arguments = child_nodes(node);
-                    let operand = matches!(
-                        node.kind,
-                        NodeKind::SyntaxSuffixInvocation { operand_last: true }
-                    )
-                    .then(|| arguments.next())
-                    .flatten();
-                    let layout =
-                        capture_layout(arguments.chain(operand), tokens.expression_budget)?;
-                    let mut repetitions = Vec::new();
-                    let mut column = 0usize;
-                    let mut pending = layout;
-                    pending.reverse();
-                    while let Some(capture) = pending.pop() {
-                        let argument = match capture {
-                            CaptureLayout::Argument(argument) => argument,
-                            CaptureLayout::Repeated(values) => {
-                                let count = values.len();
-                                push_scratch!(&mut pending, CaptureLayout::RepeatEnd(count));
-                                for capture in values.into_iter().rev() {
-                                    push_scratch!(&mut pending, capture);
-                                }
-                                continue;
+                        push_task!(ExpressionTask::FinishSyntaxInvocation {
+                            name,
+                            captures,
+                            repetitions,
+                            contents,
+                            span: node_span(source, node, tokens)?,
+                        });
+                        if tokens.quote_sites.is_some() {
+                            for expression in expressions.into_iter().rev() {
+                                push_task!(ExpressionTask::EndCapture);
+                                push_task!(ExpressionTask::Visit(expression));
+                                push_task!(ExpressionTask::StartCapture);
                             }
-                            CaptureLayout::RepeatEnd(count) => {
-                                push_scratch!(&mut repetitions, (column, count));
-                                continue;
-                            }
-                        };
-                        column += 1;
-                        if let Some(expression) =
-                            child_nodes(argument).find(|child| is_expression_kind(child.kind))
-                        {
-                            push_scratch!(&mut captures, None);
-                            push_scratch!(&mut expressions, expression);
-                            let (content, contains_type) = capture_contents_and_type(
-                                source,
-                                expression,
-                                tokens,
-                                original_nodes,
-                            )?;
-                            if let Some(budget) = tokens.expression_budget {
-                                budget
-                                    .borrow_mut()
-                                    .charge()
-                                    .map_err(ProjectionError::ResourceLimit)?;
-                                reserve_expression_scratch(&mut type_facts, 1, Some(budget))?;
-                                type_facts.push(contains_type);
-                            }
-                            push_scratch!(&mut contents, content);
-                        } else if let Some(ty) = optional_child_of_kind(argument, NodeKind::Type)? {
-                            let contents = capture_contents(source, ty, tokens, original_nodes)?;
-                            let contents = match contents.as_slice() {
-                                [crate::syntax::MacroOutputNode::ForwardedType(capture, _)] => {
-                                    std::sync::Arc::clone(&capture.contents)
-                                }
-                                _ => contents.into(),
-                            };
-                            let capture = SurfaceSyntaxCapture::Type(SurfaceTypeCapture {
-                                ty: project_type(source, ty, tokens)?,
-                                contents,
-                            });
-                            push_scratch!(&mut captures, Some(capture));
                         } else {
-                            let mut capture = project_syntax_identifier_capture(
-                                argument,
-                                tokens,
-                                original_nodes,
-                            )?;
-                            if let Some(frames) = tokens.staging_frames {
-                                let location = capture.name.diagnostic.get_or_insert_with(|| {
-                                    Box::new(crate::syntax::DiagnosticLocation::new(
-                                        capture.origin.clone(),
-                                    ))
-                                });
-                                add_projection_frames(location, None, Some(frames));
-                            }
-                            push_scratch!(
-                                &mut captures,
-                                Some(SurfaceSyntaxCapture::Identifier(capture))
-                            );
+                            extend_tasks!(expressions.into_iter().rev().map(ExpressionTask::Visit));
                         }
                     }
-                    push_task!(ExpressionTask::FinishSyntaxInvocation {
+                    NodeKind::Block => {
+                        schedule_block(source, node, tokens, &mut tasks)?;
+                    }
+                    NodeKind::FunctionExpression => {
+                        let mut parameters = collect_expression_scratch(
+                            child_nodes(node)
+                                .filter(|child| child.kind == NodeKind::Pattern)
+                                .map(|pattern| project_pattern(source, pattern, tokens)),
+                            tokens.expression_budget,
+                        )?;
+                        let parameter = if parameters.len() == 1 {
+                            parameters.pop().ok_or(ProjectionError::MalformedTree(
+                                InternalReason::UnexpectedShape,
+                            ))?
+                        } else {
+                            let first = parameters.first().ok_or(
+                                ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                            )?;
+                            let last = parameters.last().ok_or(ProjectionError::MalformedTree(
+                                InternalReason::UnexpectedShape,
+                            ))?;
+                            SurfacePattern {
+                                diagnostic: None,
+                                span: join_spans(source, first.span, last.span)?,
+                                kind: SurfacePatternKind::Tuple(parameters),
+                            }
+                        };
+                        let body = only_child_of_kind(node, NodeKind::Block)?;
+                        push_task!(ExpressionTask::FinishFunction {
+                            parameter,
+                            span: node_span(source, node, tokens)?,
+                        });
+                        push_task!(ExpressionTask::Visit(body));
+                    }
+                    NodeKind::EqualityExpression => schedule_binary(
+                        source,
+                        node,
+                        tokens,
+                        &TokenKind::EqualEqual,
+                        SurfaceExprKind::Equal,
+                        &mut tasks,
+                    )?,
+                    NodeKind::AdditiveExpression => schedule_binary(
+                        source,
+                        node,
+                        tokens,
+                        &TokenKind::Plus,
+                        SurfaceExprKind::Add,
+                        &mut tasks,
+                    )?,
+                    NodeKind::MultiplicativeExpression => schedule_binary(
+                        source,
+                        node,
+                        tokens,
+                        &TokenKind::Star,
+                        SurfaceExprKind::Multiply,
+                        &mut tasks,
+                    )?,
+                    NodeKind::ApplicationExpression => {
+                        let (function, argument) = expression_pair(node)?;
+                        push_task!(ExpressionTask::FinishApplication(node_span(
+                            source, node, tokens,
+                        )?));
+                        push_task!(ExpressionTask::Visit(argument));
+                        push_task!(ExpressionTask::Visit(function));
+                    }
+                    NodeKind::TupleExpression => {
+                        let elements = if tokens.expression_budget.is_some() {
+                            collect_expression_scratch(
+                                child_nodes(node)
+                                    .filter(|child| is_expression_kind(child.kind))
+                                    .map(Ok),
+                                tokens.expression_budget,
+                            )?
+                        } else {
+                            child_nodes(node)
+                                .filter(|child| is_expression_kind(child.kind))
+                                .collect::<Vec<_>>()
+                        };
+                        if elements.len() < 2 {
+                            return malformed(InternalReason::UnexpectedShape);
+                        }
+                        push_task!(ExpressionTask::FinishTuple {
+                            count: elements.len(),
+                            span: node_span(source, node, tokens)?,
+                        });
+                        extend_tasks!(elements.into_iter().rev().map(ExpressionTask::Visit));
+                    }
+                    NodeKind::MatchExpression => {
+                        let scrutinee = expression_child(node)?;
+                        let arms = collect_expression_scratch(
+                            child_nodes(node)
+                                .filter(|child| child.kind == NodeKind::MatchArm)
+                                .map(|arm| {
+                                    Ok((
+                                        project_pattern(
+                                            source,
+                                            only_child_of_kind(arm, NodeKind::Pattern)?,
+                                            tokens,
+                                        )?,
+                                        expression_child(arm)?,
+                                        node_span(source, arm, tokens)?,
+                                    ))
+                                }),
+                            tokens.expression_budget,
+                        )?;
+                        if arms.is_empty() {
+                            return malformed(InternalReason::UnexpectedShape);
+                        }
+                        let finish_arms = if tokens.expression_budget.is_some() {
+                            collect_expression_scratch(
+                                arms.iter()
+                                    .map(|(pattern, _, span)| Ok((pattern.clone(), *span))),
+                                tokens.expression_budget,
+                            )?
+                        } else {
+                            arms.iter()
+                                .map(|(pattern, _, span)| (pattern.clone(), *span))
+                                .collect()
+                        };
+                        push_task!(ExpressionTask::FinishMatch {
+                            arms: finish_arms,
+                            span: node_span(source, node, tokens)?,
+                        });
+                        extend_tasks!(
+                            arms.into_iter()
+                                .rev()
+                                .map(|(_, body, _)| ExpressionTask::Visit(body)),
+                        );
+                        push_task!(ExpressionTask::Visit(scrutinee));
+                    }
+                    NodeKind::EffectRequest => {
+                        let effect = project_effect_instance(
+                            source,
+                            only_child_of_kind(node, NodeKind::EffectInstance)?,
+                            tokens,
+                        )?;
+                        let operation = direct_tokens(node, tokens).last().ok_or(
+                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                        )?;
+                        push_task!(ExpressionTask::FinishPerform {
+                            effect,
+                            operation: surface_name(operation)?,
+                            span: node_span(source, node, tokens)?,
+                        });
+                        push_task!(ExpressionTask::Visit(only_child_of_kind(
+                            node,
+                            NodeKind::ParenthesizedExpression
+                        )?));
+                    }
+                    NodeKind::EffectHandler => {
+                        let mut effects = Vec::new();
+                        for child in
+                            child_nodes(node).filter(|child| child.kind == NodeKind::EffectInstance)
+                        {
+                            if let Some(capture) = forwarded_effect_selector(child, tokens)
+                                && let SurfaceTypeKind::Tuple(entries) = &capture.ty.kind
+                            {
+                                for entry in entries {
+                                    push_scratch!(&mut effects, effect_from_type(entry, false)?);
+                                }
+                            } else {
+                                push_scratch!(
+                                    &mut effects,
+                                    project_effect_instance(source, child, tokens)?
+                                );
+                            }
+                        }
+                        let matching = child_nodes(node)
+                            .filter(|child| child.kind == NodeKind::EffectMatch)
+                            .map(|child| {
+                                let missing =
+                                    ProjectionError::MalformedTree(InternalReason::UnexpectedShape);
+                                let interface = if let Some(name) =
+                                    optional_child_of_kind(child, NodeKind::QualifiedName)?
+                                {
+                                    SurfaceReference::Qualified(project_qualified_name(
+                                        source, name, tokens,
+                                    )?)
+                                } else {
+                                    let name = direct_tokens(child, tokens)
+                                        .find(ProjectionToken::is_upper_identifier)
+                                        .ok_or(missing)?;
+                                    SurfaceReference::Unqualified(surface_name(name)?)
+                                };
+                                let operation = direct_tokens(child, tokens)
+                                    .find(|token| matches!(token.kind, TokenKind::Identifier(_)))
+                                    .ok_or(missing)?;
+                                Ok(crate::surface::SurfaceEffectMatch {
+                                    interface,
+                                    operation: surface_name(operation)?,
+                                    payload: optional_child_of_kind(child, NodeKind::Type)?
+                                        .map(|ty| project_type(source, ty, tokens))
+                                        .transpose()?,
+                                    span: node_span(source, child, tokens)?,
+                                })
+                            })
+                            .collect::<Result<Vec<_>, ProjectionError>>()?;
+                        let continuation = direct_tokens(node, tokens).any(|token| {
+                        matches!(&token.kind, TokenKind::Identifier(word) if word == "continuation")
+                    });
+                        push_task!(ExpressionTask::FinishHandle {
+                            effects,
+                            matching,
+                            continuation,
+                            span: node_span(source, node, tokens)?,
+                        });
+                        push_task!(ExpressionTask::Visit(only_child_of_kind(
+                            node,
+                            NodeKind::Block
+                        )?));
+                        push_task!(ExpressionTask::Visit(only_child_of_kind(
+                            node,
+                            NodeKind::ParenthesizedExpression
+                        )?));
+                    }
+                    NodeKind::ScopeExpression => {
+                        let identity = direct_tokens(node, tokens)
+                            .find(ProjectionToken::is_upper_identifier)
+                            .ok_or(ProjectionError::MalformedTree(
+                                InternalReason::UnexpectedShape,
+                            ))?;
+                        tasks.push(ExpressionTask::FinishScope {
+                            identity: surface_name(identity)?,
+                            span: node_span(source, node, tokens)?,
+                        });
+                        tasks.push(ExpressionTask::Visit(only_child_of_kind(
+                            node,
+                            NodeKind::Block,
+                        )?));
+                    }
+
+                    NodeKind::PrimaryExpression => {
+                        if let Some(form) = child_nodes(node).find(|child| {
+                            matches!(
+                                child.kind,
+                                NodeKind::EffectRequest | NodeKind::EffectHandler
+                            )
+                        }) {
+                            push_task!(ExpressionTask::Visit(form));
+                        } else if let [ConcreteElement::Token(index)] = node.children.as_slice()
+                            && let Some(
+                                crate::syntax::MacroOutputNode::Expression(capture, _)
+                                | crate::syntax::MacroOutputNode::ForwardedExpression(capture, _),
+                            ) = original_nodes.get(index)
+                        {
+                            if !matches!(
+                                &capture.quote_sites,
+                                crate::surface::CapturedQuoteSites::Empty
+                            ) {
+                                return malformed(InternalReason::UnexpectedShape);
+                            }
+                            push_result!(capture.expression.clone());
+                        } else if let Some(read) =
+                            optional_child_of_kind(node, NodeKind::EscapeCaptureRead)?
+                        {
+                            let reads = escape_reads.as_deref_mut().ok_or(
+                                ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                            )?;
+                            let token = direct_tokens(read, tokens).nth(1).ok_or(
+                                ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                            )?;
+                            if let Some(budget) = tokens.expression_budget {
+                                let mut budget = budget.borrow_mut();
+                                match token.original {
+                                    Some(crate::syntax::MacroOutputNode::Identifier(
+                                        name,
+                                        origin,
+                                    )) => {
+                                        crate::syntax::charge_type_name_copy(name, 0, &mut budget)
+                                            .map_err(ProjectionError::ResourceLimit)?;
+                                        crate::syntax::charge_type_origin_copy(
+                                            origin,
+                                            0,
+                                            &mut budget,
+                                        )
+                                        .map_err(ProjectionError::ResourceLimit)?;
+                                        charge_staged_name_frames(token, &mut budget)
+                                            .map_err(ProjectionError::ResourceLimit)?;
+                                        budget.charge().map_err(ProjectionError::ResourceLimit)?;
+                                    }
+                                    _ => {
+                                        let bytes = match &token.kind {
+                                            TokenKind::Identifier(text)
+                                            | TokenKind::UpperIdentifier(text) => text.len(),
+                                            _ => return malformed(InternalReason::UnexpectedShape),
+                                        };
+                                        budget
+                                            .charge_units(bytes.saturating_add(1))
+                                            .map_err(ProjectionError::ResourceLimit)?;
+                                    }
+                                }
+                            }
+                            let name = surface_name(token)?;
+                            let mut selected = None;
+                            for (index, candidate) in reads.iter().enumerate() {
+                                charge_expression_allocation(
+                                    name.text.len().min(candidate.text.len()).saturating_add(1),
+                                    tokens.expression_budget,
+                                )?;
+                                if candidate.text == name.text {
+                                    selected = Some(index);
+                                    break;
+                                }
+                            }
+                            let span = name.span;
+                            let index = if let Some(index) = selected {
+                                index
+                            } else {
+                                reserve_expression_scratch(reads, 1, tokens.expression_budget)?;
+                                let index = reads.len();
+                                reads.push(name);
+                                index
+                            };
+                            let digits = index.checked_ilog10().map_or(1, |n| n as usize + 1);
+                            charge_expression_allocation(
+                                "\0ash_escape_operand_"
+                                    .len()
+                                    .saturating_add(digits)
+                                    .saturating_add(1),
+                                tokens.expression_budget,
+                            )?;
+                            let local = SurfaceName {
+                                text: format!("\0ash_escape_operand_{index}"),
+                                span,
+                                introduction: 0,
+                                introduced_at: None,
+                                written: false,
+                                diagnostic: None,
+                            };
+                            push_result!(SurfaceExpr {
+                                span,
+                                diagnostic: None,
+                                kind: SurfaceExprKind::Name(SurfaceReference::Unqualified(local)),
+                            });
+                        } else if let Some(splice) =
+                            optional_child_of_kind(node, NodeKind::TemplateSplice)?
+                        {
+                            let name = direct_tokens(splice, tokens).nth(1).ok_or(
+                                ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                            )?;
+                            if let TokenKind::Identifier(text) | TokenKind::UpperIdentifier(text) =
+                                &name.kind
+                            {
+                                charge_expression_allocation(
+                                    text.len().saturating_add(1),
+                                    tokens.expression_budget,
+                                )?;
+                            }
+                            let name = surface_name(name)?;
+                            push_result!(SurfaceExpr {
+                                span: name.span,
+                                diagnostic: None,
+                                kind: SurfaceExprKind::TemplateSplice(name),
+                            });
+                        } else if let Some(quote) =
+                            optional_child_of_kind(node, NodeKind::SyntaxQuote)?
+                        {
+                            if tokens.quote_sites.is_none() {
+                                return malformed(InternalReason::UnexpectedShape);
+                            }
+                            let (contents, operands) =
+                                project_quote_contents(source, quote, tokens)?;
+                            push_task!(ExpressionTask::FinishQuote {
+                                contents,
+                                count: operands.len(),
+                                span: node_span(source, quote, tokens)?,
+                            });
+                            for operand in operands.into_iter().rev() {
+                                push_task!(match operand {
+                                    QuoteOperand::Name(name) => ExpressionTask::QuoteName(name),
+                                    QuoteOperand::Escape(body) => ExpressionTask::Visit(body),
+                                });
+                            }
+                        } else if let Some(group) =
+                            optional_child_of_kind(node, NodeKind::ParenthesizedExpression)?
+                        {
+                            schedule_group(source, group, tokens, &mut tasks, &mut projected)?;
+                        } else if let Some(name) =
+                            optional_child_of_kind(node, NodeKind::QualifiedName)?
+                        {
+                            let name = project_qualified_name(source, name, tokens)?;
+                            let reference = SurfaceReference::Qualified(name);
+                            push_result!({
+                                if let Some(budget) = tokens.expression_budget
+                                    && let SurfaceReference::Qualified(name) = &reference
+                                {
+                                    charge_qualified_expression_diagnostic(
+                                        name,
+                                        &mut budget.borrow_mut(),
+                                    )
+                                    .map_err(ProjectionError::ResourceLimit)?;
+                                }
+                                SurfaceExpr {
+                                    diagnostic: reference.diagnostic_location(),
+                                    span: reference.span(),
+                                    kind: SurfaceExprKind::Name(reference),
+                                }
+                            });
+                        } else {
+                            push_result!(project_primitive(source, node, tokens)?);
+                        }
+                    }
+                    NodeKind::ParenthesizedExpression => {
+                        schedule_group(source, node, tokens, &mut tasks, &mut projected)?;
+                    }
+                    _ => return malformed(InternalReason::UnexpectedShape),
+                }
+                Ok(())
+            })?,
+            finish_task => isolated_frame(|| -> Result<(), ProjectionError> {
+                match finish_task {
+                    ExpressionTask::Visit(_) => unreachable!(),
+                    ExpressionTask::StartCapture => {
+                        capture_depth =
+                            capture_depth
+                                .checked_add(1)
+                                .ok_or(ProjectionError::MalformedTree(
+                                    InternalReason::UnexpectedShape,
+                                ))?;
+                        reserve_expression_scratch(
+                            &mut capture_quotes,
+                            1,
+                            tokens.expression_budget,
+                        )?;
+                        capture_quotes.push(CaptureQuotes {
+                            sites: Vec::new(),
+                            descendants: false,
+                        });
+                    }
+                    ExpressionTask::EndCapture => {
+                        capture_depth =
+                            capture_depth
+                                .checked_sub(1)
+                                .ok_or(ProjectionError::MalformedTree(
+                                    InternalReason::UnexpectedShape,
+                                ))?;
+                        let frame = capture_quotes.pop().ok_or(ProjectionError::MalformedTree(
+                            InternalReason::UnexpectedShape,
+                        ))?;
+                        let marked = frame.descendants || !frame.sites.is_empty();
+                        if marked && let Some(parent) = capture_quotes.last_mut() {
+                            parent.descendants = true;
+                        }
+                        reserve_expression_scratch(
+                            &mut completed_quotes,
+                            1,
+                            tokens.expression_budget,
+                        )?;
+                        completed_quotes.push(if marked {
+                            crate::surface::CapturedQuoteSites::Owned(frame.sites)
+                        } else {
+                            crate::surface::CapturedQuoteSites::Empty
+                        });
+                    }
+                    ExpressionTask::QuoteName(name) => {
+                        let span = name.span;
+                        push_result!(SurfaceExpr {
+                            diagnostic: None,
+                            kind: SurfaceExprKind::Name(SurfaceReference::Unqualified(name)),
+                            span,
+                        });
+                    }
+                    ExpressionTask::FinishQuote {
+                        contents,
+                        count,
+                        span,
+                    } => {
+                        let split = projected.len().checked_sub(count).ok_or(
+                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                        )?;
+                        charge_expression_move(count, tokens.expression_budget)?;
+                        let operands = projected.split_off(split);
+                        let (sites, _) = tokens.quote_sites.ok_or(
+                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                        )?;
+                        let (ordinal, introduction) =
+                            {
+                                let mut sites = sites.borrow_mut();
+                                let ordinal = sites.next_ordinal;
+                                sites.next_ordinal = ordinal.checked_add(1).ok_or(
+                                    ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                                )?;
+                                (ordinal, sites.introduction)
+                            };
+                        let expression =
+                            make_quote_call(ordinal, introduction, span, operands, tokens)?;
+                        let SurfaceExprKind::Apply(application) = &expression.kind else {
+                            return malformed(InternalReason::UnexpectedShape);
+                        };
+                        let callee = std::ptr::from_ref(application.function.as_ref()) as usize;
+                        charge_expression_move(contents.len(), tokens.expression_budget)?;
+                        charge_expression_allocation(1, tokens.expression_budget)?;
+                        let site = crate::syntax::SurfaceQuoteSite {
+                            callee,
+                            template: std::sync::Arc::new(crate::syntax::QuoteTemplate {
+                                ordinal,
+                                origin: span,
+                                contents: contents.into_boxed_slice(),
+                                holes: count,
+                            }),
+                        };
+                        if let Some(frame) = capture_quotes.last_mut() {
+                            reserve_expression_scratch(
+                                &mut frame.sites,
+                                1,
+                                tokens.expression_budget,
+                            )?;
+                            frame.sites.push(site);
+                        } else {
+                            let mut sites = sites.borrow_mut();
+                            reserve_expression_scratch(
+                                &mut sites.sites,
+                                1,
+                                tokens.expression_budget,
+                            )?;
+                            sites.sites.push(site);
+                        }
+                        push_result!(expression);
+                    }
+                    ExpressionTask::FinishSyntaxInvocation {
                         name,
                         captures,
                         repetitions,
                         contents,
-                        span: node_span(source, node, tokens)?,
-                    });
-                    if tokens.quote_sites.is_some() {
-                        for expression in expressions.into_iter().rev() {
-                            push_task!(ExpressionTask::EndCapture);
-                            push_task!(ExpressionTask::Visit(expression));
-                            push_task!(ExpressionTask::StartCapture);
-                        }
-                    } else {
-                        extend_tasks!(expressions.into_iter().rev().map(ExpressionTask::Visit));
-                    }
-                }
-                NodeKind::Block => {
-                    schedule_block(source, node, tokens, &mut tasks)?;
-                }
-                NodeKind::FunctionExpression => {
-                    let mut parameters = collect_expression_scratch(
-                        child_nodes(node)
-                            .filter(|child| child.kind == NodeKind::Pattern)
-                            .map(|pattern| project_pattern(source, pattern, tokens)),
-                        tokens.expression_budget,
-                    )?;
-                    let parameter = if parameters.len() == 1 {
-                        parameters.pop().ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?
-                    } else {
-                        let first = parameters.first().ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                        let last = parameters.last().ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                        SurfacePattern {
-                            diagnostic: None,
-                            span: join_spans(source, first.span, last.span)?,
-                            kind: SurfacePatternKind::Tuple(parameters),
-                        }
-                    };
-                    let body = only_child_of_kind(node, NodeKind::Block)?;
-                    push_task!(ExpressionTask::FinishFunction {
-                        parameter,
-                        span: node_span(source, node, tokens)?,
-                    });
-                    push_task!(ExpressionTask::Visit(body));
-                }
-                NodeKind::EqualityExpression => schedule_binary(
-                    source,
-                    node,
-                    tokens,
-                    &TokenKind::EqualEqual,
-                    SurfaceExprKind::Equal,
-                    &mut tasks,
-                )?,
-                NodeKind::AdditiveExpression => schedule_binary(
-                    source,
-                    node,
-                    tokens,
-                    &TokenKind::Plus,
-                    SurfaceExprKind::Add,
-                    &mut tasks,
-                )?,
-                NodeKind::MultiplicativeExpression => schedule_binary(
-                    source,
-                    node,
-                    tokens,
-                    &TokenKind::Star,
-                    SurfaceExprKind::Multiply,
-                    &mut tasks,
-                )?,
-                NodeKind::ApplicationExpression => {
-                    let (function, argument) = expression_pair(node)?;
-                    push_task!(ExpressionTask::FinishApplication(node_span(
-                        source, node, tokens,
-                    )?));
-                    push_task!(ExpressionTask::Visit(argument));
-                    push_task!(ExpressionTask::Visit(function));
-                }
-                NodeKind::TupleExpression => {
-                    let elements = if tokens.expression_budget.is_some() {
-                        collect_expression_scratch(
-                            child_nodes(node)
-                                .filter(|child| is_expression_kind(child.kind))
-                                .map(Ok),
-                            tokens.expression_budget,
-                        )?
-                    } else {
-                        child_nodes(node)
-                            .filter(|child| is_expression_kind(child.kind))
-                            .collect::<Vec<_>>()
-                    };
-                    if elements.len() < 2 {
-                        return malformed(InternalReason::UnexpectedShape);
-                    }
-                    push_task!(ExpressionTask::FinishTuple {
-                        count: elements.len(),
-                        span: node_span(source, node, tokens)?,
-                    });
-                    extend_tasks!(elements.into_iter().rev().map(ExpressionTask::Visit));
-                }
-                NodeKind::MatchExpression => {
-                    let scrutinee = expression_child(node)?;
-                    let arms = collect_expression_scratch(
-                        child_nodes(node)
-                            .filter(|child| child.kind == NodeKind::MatchArm)
-                            .map(|arm| {
-                                Ok((
-                                    project_pattern(
-                                        source,
-                                        only_child_of_kind(arm, NodeKind::Pattern)?,
-                                        tokens,
-                                    )?,
-                                    expression_child(arm)?,
-                                    node_span(source, arm, tokens)?,
-                                ))
-                            }),
-                        tokens.expression_budget,
-                    )?;
-                    if arms.is_empty() {
-                        return malformed(InternalReason::UnexpectedShape);
-                    }
-                    let finish_arms = if tokens.expression_budget.is_some() {
-                        collect_expression_scratch(
-                            arms.iter()
-                                .map(|(pattern, _, span)| Ok((pattern.clone(), *span))),
-                            tokens.expression_budget,
-                        )?
-                    } else {
-                        arms.iter()
-                            .map(|(pattern, _, span)| (pattern.clone(), *span))
-                            .collect()
-                    };
-                    push_task!(ExpressionTask::FinishMatch {
-                        arms: finish_arms,
-                        span: node_span(source, node, tokens)?,
-                    });
-                    extend_tasks!(
-                        arms.into_iter()
-                            .rev()
-                            .map(|(_, body, _)| ExpressionTask::Visit(body)),
-                    );
-                    push_task!(ExpressionTask::Visit(scrutinee));
-                }
-                NodeKind::EffectRequest => {
-                    let effect = project_effect_instance(
-                        source,
-                        only_child_of_kind(node, NodeKind::EffectInstance)?,
-                        tokens,
-                    )?;
-                    let operation = direct_tokens(node, tokens).last().ok_or(
-                        ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-                    )?;
-                    push_task!(ExpressionTask::FinishPerform {
-                        effect,
-                        operation: surface_name(operation)?,
-                        span: node_span(source, node, tokens)?,
-                    });
-                    push_task!(ExpressionTask::Visit(only_child_of_kind(
-                        node,
-                        NodeKind::ParenthesizedExpression
-                    )?));
-                }
-                NodeKind::EffectHandler => {
-                    let mut effects = Vec::new();
-                    for child in
-                        child_nodes(node).filter(|child| child.kind == NodeKind::EffectInstance)
-                    {
-                        if let Some(capture) = forwarded_effect_selector(child, tokens)
-                            && let SurfaceTypeKind::Tuple(entries) = &capture.ty.kind
-                        {
-                            for entry in entries {
-                                push_scratch!(&mut effects, effect_from_type(entry, false)?);
-                            }
+                        span,
+                    } => {
+                        let count = captures.iter().filter(|capture| capture.is_none()).count();
+                        let split = projected.len().checked_sub(count).ok_or(
+                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                        )?;
+                        charge_expression_move(projected.len() - split, tokens.expression_budget)?;
+                        let mut expressions = projected.split_off(split).into_iter();
+                        let mut contents = contents.into_iter();
+                        let mut quote_packets = if tokens.quote_sites.is_some() {
+                            let start = completed_quotes.len().checked_sub(count).ok_or(
+                                ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                            )?;
+                            charge_expression_move(count, tokens.expression_budget)?;
+                            completed_quotes.split_off(start).into_iter()
                         } else {
-                            push_scratch!(
-                                &mut effects,
-                                project_effect_instance(source, child, tokens)?
-                            );
-                        }
-                    }
-                    let matching = child_nodes(node)
-                        .filter(|child| child.kind == NodeKind::EffectMatch)
-                        .map(|child| {
-                            let missing =
-                                ProjectionError::MalformedTree(InternalReason::UnexpectedShape);
-                            let interface = if let Some(name) =
-                                optional_child_of_kind(child, NodeKind::QualifiedName)?
-                            {
-                                SurfaceReference::Qualified(project_qualified_name(
-                                    source, name, tokens,
-                                )?)
-                            } else {
-                                let name = direct_tokens(child, tokens)
-                                    .find(ProjectionToken::is_upper_identifier)
-                                    .ok_or(missing)?;
-                                SurfaceReference::Unqualified(surface_name(name)?)
-                            };
-                            let operation = direct_tokens(child, tokens)
-                                .find(|token| matches!(token.kind, TokenKind::Identifier(_)))
-                                .ok_or(missing)?;
-                            Ok(crate::surface::SurfaceEffectMatch {
-                                interface,
-                                operation: surface_name(operation)?,
-                                payload: optional_child_of_kind(child, NodeKind::Type)?
-                                    .map(|ty| project_type(source, ty, tokens))
-                                    .transpose()?,
-                                span: node_span(source, child, tokens)?,
-                            })
-                        })
-                        .collect::<Result<Vec<_>, ProjectionError>>()?;
-                    let continuation = direct_tokens(node, tokens).any(|token| {
-                        matches!(&token.kind, TokenKind::Identifier(word) if word == "continuation")
-                    });
-                    push_task!(ExpressionTask::FinishHandle {
-                        effects,
-                        matching,
-                        continuation,
-                        span: node_span(source, node, tokens)?,
-                    });
-                    push_task!(ExpressionTask::Visit(only_child_of_kind(
-                        node,
-                        NodeKind::Block
-                    )?));
-                    push_task!(ExpressionTask::Visit(only_child_of_kind(
-                        node,
-                        NodeKind::ParenthesizedExpression
-                    )?));
-                }
-                NodeKind::ScopeExpression => {
-                    let identity = direct_tokens(node, tokens)
-                        .find(ProjectionToken::is_upper_identifier)
-                        .ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                    tasks.push(ExpressionTask::FinishScope {
-                        identity: surface_name(identity)?,
-                        span: node_span(source, node, tokens)?,
-                    });
-                    tasks.push(ExpressionTask::Visit(only_child_of_kind(
-                        node,
-                        NodeKind::Block,
-                    )?));
-                }
-
-                NodeKind::PrimaryExpression => {
-                    if let Some(form) = child_nodes(node).find(|child| {
-                        matches!(
-                            child.kind,
-                            NodeKind::EffectRequest | NodeKind::EffectHandler
-                        )
-                    }) {
-                        push_task!(ExpressionTask::Visit(form));
-                    } else if let [ConcreteElement::Token(index)] = node.children.as_slice()
-                        && let Some(
-                            crate::syntax::MacroOutputNode::Expression(capture, _)
-                            | crate::syntax::MacroOutputNode::ForwardedExpression(capture, _),
-                        ) = original_nodes.get(index)
-                    {
-                        if !matches!(
-                            &capture.quote_sites,
-                            crate::surface::CapturedQuoteSites::Empty
-                        ) {
-                            return malformed(InternalReason::UnexpectedShape);
-                        }
-                        push_result!(capture.expression.clone());
-                    } else if let Some(read) =
-                        optional_child_of_kind(node, NodeKind::EscapeCaptureRead)?
-                    {
-                        let reads =
-                            escape_reads
-                                .as_deref_mut()
-                                .ok_or(ProjectionError::MalformedTree(
-                                    InternalReason::UnexpectedShape,
-                                ))?;
-                        let token = direct_tokens(read, tokens).nth(1).ok_or(
-                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-                        )?;
-                        if let Some(budget) = tokens.expression_budget {
-                            let mut budget = budget.borrow_mut();
-                            match token.original {
-                                Some(crate::syntax::MacroOutputNode::Identifier(name, origin)) => {
-                                    crate::syntax::charge_type_name_copy(name, 0, &mut budget)
-                                        .map_err(ProjectionError::ResourceLimit)?;
-                                    crate::syntax::charge_type_origin_copy(origin, 0, &mut budget)
-                                        .map_err(ProjectionError::ResourceLimit)?;
-                                    charge_staged_name_frames(token, &mut budget)
-                                        .map_err(ProjectionError::ResourceLimit)?;
-                                    budget.charge().map_err(ProjectionError::ResourceLimit)?;
-                                }
-                                _ => {
-                                    let bytes = match &token.kind {
-                                        TokenKind::Identifier(text)
-                                        | TokenKind::UpperIdentifier(text) => text.len(),
-                                        _ => return malformed(InternalReason::UnexpectedShape),
-                                    };
-                                    budget
-                                        .charge_units(bytes.saturating_add(1))
-                                        .map_err(ProjectionError::ResourceLimit)?;
-                                }
-                            }
-                        }
-                        let name = surface_name(token)?;
-                        let mut selected = None;
-                        for (index, candidate) in reads.iter().enumerate() {
-                            charge_expression_allocation(
-                                name.text.len().min(candidate.text.len()).saturating_add(1),
-                                tokens.expression_budget,
-                            )?;
-                            if candidate.text == name.text {
-                                selected = Some(index);
-                                break;
-                            }
-                        }
-                        let span = name.span;
-                        let index = if let Some(index) = selected {
-                            index
+                            Vec::new().into_iter()
+                        };
+                        let facts_start = if tokens.expression_budget.is_some() {
+                            type_facts.len().checked_sub(count).ok_or(
+                                ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                            )?
                         } else {
-                            reserve_expression_scratch(reads, 1, tokens.expression_budget)?;
-                            let index = reads.len();
-                            reads.push(name);
-                            index
+                            type_facts.len()
                         };
-                        let digits = index.checked_ilog10().map_or(1, |n| n as usize + 1);
-                        charge_expression_allocation(
-                            "\0ash_escape_operand_"
-                                .len()
-                                .saturating_add(digits)
-                                .saturating_add(1),
-                            tokens.expression_budget,
-                        )?;
-                        let local = SurfaceName {
-                            text: format!("\0ash_escape_operand_{index}"),
-                            span,
-                            introduction: 0,
-                            introduced_at: None,
-                            written: false,
-                            diagnostic: None,
-                        };
-                        push_result!(SurfaceExpr {
-                            span,
-                            diagnostic: None,
-                            kind: SurfaceExprKind::Name(SurfaceReference::Unqualified(local)),
-                        });
-                    } else if let Some(splice) =
-                        optional_child_of_kind(node, NodeKind::TemplateSplice)?
-                    {
-                        let name = direct_tokens(splice, tokens).nth(1).ok_or(
-                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-                        )?;
-                        if let TokenKind::Identifier(text) | TokenKind::UpperIdentifier(text) =
-                            &name.kind
-                        {
-                            charge_expression_allocation(
-                                text.len().saturating_add(1),
-                                tokens.expression_budget,
-                            )?;
-                        }
-                        let name = surface_name(name)?;
-                        push_result!(SurfaceExpr {
-                            span: name.span,
-                            diagnostic: None,
-                            kind: SurfaceExprKind::TemplateSplice(name),
-                        });
-                    } else if let Some(quote) = optional_child_of_kind(node, NodeKind::SyntaxQuote)?
-                    {
-                        if tokens.quote_sites.is_none() {
-                            return malformed(InternalReason::UnexpectedShape);
-                        }
-                        let (contents, operands) = project_quote_contents(source, quote, tokens)?;
-                        push_task!(ExpressionTask::FinishQuote {
-                            contents,
-                            count: operands.len(),
-                            span: node_span(source, quote, tokens)?,
-                        });
-                        for operand in operands.into_iter().rev() {
-                            push_task!(match operand {
-                                QuoteOperand::Name(name) => ExpressionTask::QuoteName(name),
-                                QuoteOperand::Escape(body) => ExpressionTask::Visit(body),
-                            });
-                        }
-                    } else if let Some(group) =
-                        optional_child_of_kind(node, NodeKind::ParenthesizedExpression)?
-                    {
-                        schedule_group(source, group, tokens, &mut tasks, &mut projected)?;
-                    } else if let Some(name) =
-                        optional_child_of_kind(node, NodeKind::QualifiedName)?
-                    {
-                        let name = project_qualified_name(source, name, tokens)?;
-                        let reference = SurfaceReference::Qualified(name);
-                        push_result!({
-                            if let Some(budget) = tokens.expression_budget
-                                && let SurfaceReference::Qualified(name) = &reference
-                            {
-                                charge_qualified_expression_diagnostic(
-                                    name,
-                                    &mut budget.borrow_mut(),
-                                )
-                                .map_err(ProjectionError::ResourceLimit)?;
-                            }
-                            SurfaceExpr {
-                                diagnostic: reference.diagnostic_location(),
-                                span: reference.span(),
-                                kind: SurfaceExprKind::Name(reference),
-                            }
-                        });
-                    } else {
-                        push_result!(project_primitive(source, node, tokens)?);
-                    }
-                }
-                NodeKind::ParenthesizedExpression => {
-                    schedule_group(source, node, tokens, &mut tasks, &mut projected)?;
-                }
-                _ => return malformed(InternalReason::UnexpectedShape),
-            },
-            ExpressionTask::StartCapture => {
-                capture_depth =
-                    capture_depth
-                        .checked_add(1)
-                        .ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                reserve_expression_scratch(&mut capture_quotes, 1, tokens.expression_budget)?;
-                capture_quotes.push(CaptureQuotes {
-                    sites: Vec::new(),
-                    descendants: false,
-                });
-            }
-            ExpressionTask::EndCapture => {
-                capture_depth =
-                    capture_depth
-                        .checked_sub(1)
-                        .ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                let frame = capture_quotes.pop().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                let marked = frame.descendants || !frame.sites.is_empty();
-                if marked && let Some(parent) = capture_quotes.last_mut() {
-                    parent.descendants = true;
-                }
-                reserve_expression_scratch(&mut completed_quotes, 1, tokens.expression_budget)?;
-                completed_quotes.push(if marked {
-                    crate::surface::CapturedQuoteSites::Owned(frame.sites)
-                } else {
-                    crate::surface::CapturedQuoteSites::Empty
-                });
-            }
-            ExpressionTask::QuoteName(name) => {
-                let span = name.span;
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Name(SurfaceReference::Unqualified(name)),
-                    span,
-                });
-            }
-            ExpressionTask::FinishQuote {
-                contents,
-                count,
-                span,
-            } => {
-                let split =
-                    projected
-                        .len()
-                        .checked_sub(count)
-                        .ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                charge_expression_move(count, tokens.expression_budget)?;
-                let operands = projected.split_off(split);
-                let (sites, _) = tokens.quote_sites.ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                let (ordinal, introduction) = {
-                    let mut sites = sites.borrow_mut();
-                    let ordinal = sites.next_ordinal;
-                    sites.next_ordinal =
-                        ordinal
-                            .checked_add(1)
-                            .ok_or(ProjectionError::MalformedTree(
-                                InternalReason::UnexpectedShape,
-                            ))?;
-                    (ordinal, sites.introduction)
-                };
-                let expression = make_quote_call(ordinal, introduction, span, operands, tokens)?;
-                let SurfaceExprKind::Apply(application) = &expression.kind else {
-                    return malformed(InternalReason::UnexpectedShape);
-                };
-                let callee = std::ptr::from_ref(application.function.as_ref()) as usize;
-                charge_expression_move(contents.len(), tokens.expression_budget)?;
-                charge_expression_allocation(1, tokens.expression_budget)?;
-                let site = crate::syntax::SurfaceQuoteSite {
-                    callee,
-                    template: std::sync::Arc::new(crate::syntax::QuoteTemplate {
-                        ordinal,
-                        origin: span,
-                        contents: contents.into_boxed_slice(),
-                        holes: count,
-                    }),
-                };
-                if let Some(frame) = capture_quotes.last_mut() {
-                    reserve_expression_scratch(&mut frame.sites, 1, tokens.expression_budget)?;
-                    frame.sites.push(site);
-                } else {
-                    let mut sites = sites.borrow_mut();
-                    reserve_expression_scratch(&mut sites.sites, 1, tokens.expression_budget)?;
-                    sites.sites.push(site);
-                }
-                push_result!(expression);
-            }
-            ExpressionTask::FinishSyntaxInvocation {
-                name,
-                captures,
-                repetitions,
-                contents,
-                span,
-            } => {
-                let count = captures.iter().filter(|capture| capture.is_none()).count();
-                let split =
-                    projected
-                        .len()
-                        .checked_sub(count)
-                        .ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                charge_expression_move(projected.len() - split, tokens.expression_budget)?;
-                let mut expressions = projected.split_off(split).into_iter();
-                let mut contents = contents.into_iter();
-                let mut quote_packets = if tokens.quote_sites.is_some() {
-                    let start = completed_quotes.len().checked_sub(count).ok_or(
-                        ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-                    )?;
-                    charge_expression_move(count, tokens.expression_budget)?;
-                    completed_quotes.split_off(start).into_iter()
-                } else {
-                    Vec::new().into_iter()
-                };
-                let facts_start =
-                    if tokens.expression_budget.is_some() {
-                        type_facts.len().checked_sub(count).ok_or(
-                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-                        )?
-                    } else {
-                        type_facts.len()
-                    };
-                let mut fact_index = facts_start;
-                let infix = crate::lexer::InfixOperator::from_spelling(&name.text).is_some();
-                let captures = collect_expression_scratch(
-                    captures.into_iter().map(|capture| match capture {
-                        Some(capture) => Ok(capture),
-                        None => {
-                            let mut expression = expressions.next().ok_or(
-                                ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-                            )?;
-                            let contents = contents.next().ok_or(
-                                ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-                            )?;
-                            let contains_type = if tokens.expression_budget.is_some() {
-                                let value = type_facts[fact_index];
-                                fact_index += 1;
-                                value
-                            } else {
-                                false
-                            };
-                            let diagnostic = if infix {
-                                expression.diagnostic.take()
-                            } else {
-                                None
-                            };
-                            let mut capture = project_syntax_expression_capture(
-                                expression,
-                                contents,
-                                contains_type,
-                                if tokens.quote_sites.is_some() {
-                                    quote_packets.next().ok_or(ProjectionError::MalformedTree(
-                                        InternalReason::UnexpectedShape,
-                                    ))?
-                                } else {
-                                    crate::surface::CapturedQuoteSites::Empty
-                                },
-                            )?;
-                            if let Some(diagnostic) = diagnostic {
-                                capture.expression.diagnostic = Some(diagnostic);
-                            }
-                            Ok(SurfaceSyntaxCapture::Expression(capture))
-                        }
-                    }),
-                    tokens.expression_budget,
-                )?;
-                let captures = if repetitions.is_empty() {
-                    captures
-                } else {
-                    let mut assembled = Vec::new();
-                    let mut leaves = captures.into_iter();
-                    let mut cursor = 0;
-                    for (end, count) in repetitions {
-                        reserve_expression_scratch(
-                            &mut assembled,
-                            end - cursor + 1,
-                            tokens.expression_budget,
-                        )?;
-                        assembled.extend(leaves.by_ref().take(end - cursor));
-                        cursor = end;
-                        let start = assembled.len().checked_sub(count).ok_or(
-                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-                        )?;
-                        charge_expression_move(count, tokens.expression_budget)?;
-                        let values = assembled.split_off(start);
-                        assembled.push(SurfaceSyntaxCapture::Repeated(std::sync::Arc::new(
-                            SurfaceRepeatedCapture { values },
-                        )));
-                    }
-                    reserve_expression_scratch(
-                        &mut assembled,
-                        leaves.len(),
-                        tokens.expression_budget,
-                    )?;
-                    assembled.extend(leaves);
-                    assembled
-                };
-                type_facts.truncate(facts_start);
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::SyntaxInvocation { name, captures },
-                    span,
-                });
-            }
-            ExpressionTask::FinishBinary {
-                make_kind,
-                operator_span,
-                span,
-            } => {
-                let (left, right) = take_expression_pair(&mut projected)?;
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: make_kind(BinaryExpr {
-                        left: Box::new(left),
-                        right: Box::new(right),
-                        operator_span,
-                    }),
-                    span,
-                });
-            }
-            ExpressionTask::FinishApplication(span) => {
-                let (function, argument) = take_expression_pair(&mut projected)?;
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Apply(ApplicationExpr {
-                        function: Box::new(function),
-                        argument: Box::new(argument),
-                    }),
-                    span,
-                });
-            }
-            ExpressionTask::FinishTuple { count, span } => {
-                let split =
-                    projected
-                        .len()
-                        .checked_sub(count)
-                        .ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                charge_expression_move(projected.len() - split, tokens.expression_budget)?;
-                let elements = projected.split_off(split);
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Tuple(elements),
-                    span,
-                });
-            }
-            ExpressionTask::FinishPerform {
-                effect,
-                operation,
-                span,
-            } => {
-                let payload = projected.pop().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                push_result!(SurfaceExpr {
-                    kind: SurfaceExprKind::Perform(Box::new(crate::surface::SurfacePerform {
-                        effect,
-                        operation,
-                        payload
-                    })),
-                    span,
-                    diagnostic: None
-                });
-            }
-            ExpressionTask::FinishHandle {
-                effects,
-                matching,
-                continuation,
-                span,
-            } => {
-                let Some(SurfaceExpr {
-                    kind: SurfaceExprKind::Block(body),
-                    ..
-                }) = projected.pop()
-                else {
-                    return malformed(InternalReason::UnexpectedShape);
-                };
-                let runner = projected.pop().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                push_result!(SurfaceExpr {
-                    kind: SurfaceExprKind::Handle(Box::new(crate::surface::SurfaceHandle {
-                        effects,
-                        matching,
-                        continuation,
-                        runner,
-                        body
-                    })),
-                    span,
-                    diagnostic: None
-                });
-            }
-            ExpressionTask::FinishMatch { arms, span } => {
-                let required = arms.len().saturating_add(1);
-                let split =
-                    projected
-                        .len()
-                        .checked_sub(required)
-                        .ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                charge_expression_move(projected.len() - split, tokens.expression_budget)?;
-                let mut expressions = projected.split_off(split).into_iter();
-                let scrutinee = expressions.next().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                let projected_arms = collect_expression_scratch(
-                    arms.into_iter().map(|(pattern, arm_span)| {
-                        let body = expressions.next().ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                        Ok(SurfaceMatchArm {
-                            pattern,
-                            body,
-                            span: arm_span,
-                        })
-                    }),
-                    tokens.expression_budget,
-                )?;
-                if expressions.next().is_some() {
-                    return malformed(InternalReason::UnexpectedShape);
-                }
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Match(SurfaceMatchExpr {
-                        scrutinee: Box::new(scrutinee),
-                        arms: projected_arms,
-                    }),
-                    span,
-                });
-            }
-
-            ExpressionTask::FinishBlock { declarations, span } => {
-                let required = declarations
-                    .iter()
-                    .map(PendingLocalDeclaration::initializer_count)
-                    .sum::<usize>()
-                    .saturating_add(1);
-                let split =
-                    projected
-                        .len()
-                        .checked_sub(required)
-                        .ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                charge_expression_move(projected.len() - split, tokens.expression_budget)?;
-                let mut expressions = projected.split_off(split).into_iter();
-                charge_expression_allocation(declarations.len(), tokens.expression_budget)?;
-                let mut projected_declarations = Vec::with_capacity(declarations.len());
-                let mut assumptions = Vec::new();
-                for declaration in declarations {
-                    match declaration {
-                        PendingLocalDeclaration::Assumption(proposition) => {
-                            push_expression_scratch(
-                                &mut assumptions,
-                                tokens.expression_budget,
-                                || {
-                                    Ok(crate::contract::SurfaceBlockAssumption {
-                                        before: projected_declarations.len(),
-                                        proposition,
-                                    })
-                                },
-                            )?;
-                        }
-                        PendingLocalDeclaration::Binding(binding) => {
-                            let initializer = expressions.next().ok_or(
-                                ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-                            )?;
-                            projected_declarations.push(SurfaceLocalDeclaration::Binding(
-                                Box::new(SurfaceBinding {
-                                    pattern: binding.pattern,
-                                    annotation: binding.annotation,
-                                    initializer,
-                                    span: binding.span,
-                                }),
-                            ));
-                        }
-                        PendingLocalDeclaration::Recursive(group) => {
-                            charge_expression_allocation(
-                                group.members.len(),
-                                tokens.expression_budget,
-                            )?;
-                            let mut members = Vec::with_capacity(group.members.len());
-                            for member in group.members {
-                                let initializer = expressions.next().ok_or(
-                                    ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-                                )?;
-                                members.push(SurfaceRecursiveMember {
-                                    introducer_span: member.introducer_span,
-                                    binder: member.binder,
-                                    binder_splice: member.binder_splice,
-                                    annotation: member.annotation,
-                                    initializer,
-                                    span: member.span,
-                                });
-                            }
-                            projected_declarations.push(SurfaceLocalDeclaration::Recursive(
-                                SurfaceRecursiveGroup {
-                                    members,
-                                    span: group.span,
-                                },
-                            ));
-                        }
-                        PendingLocalDeclaration::Newtype(newtype) => {
-                            projected_declarations.push(SurfaceLocalDeclaration::Newtype(newtype));
-                        }
-                        PendingLocalDeclaration::Evidence(evidence) => {
-                            charge_expression_allocation(
-                                evidence.equations.len(),
-                                tokens.expression_budget,
-                            )?;
-                            let mut equations = Vec::with_capacity(evidence.equations.len());
-                            for equation in evidence.equations {
-                                equations.push(SurfaceEquation {
-                                    name: equation.name,
-                                    patterns: equation.patterns,
-                                    body: expressions.next().ok_or(
+                        let mut fact_index = facts_start;
+                        let infix =
+                            crate::lexer::InfixOperator::from_spelling(&name.text).is_some();
+                        let captures = collect_expression_scratch(
+                            captures.into_iter().map(|capture| match capture {
+                                Some(capture) => Ok(capture),
+                                None => {
+                                    let mut expression = expressions.next().ok_or(
                                         ProjectionError::MalformedTree(
                                             InternalReason::UnexpectedShape,
                                         ),
-                                    )?,
-                                    span: equation.span,
-                                });
+                                    )?;
+                                    let contents =
+                                        contents.next().ok_or(ProjectionError::MalformedTree(
+                                            InternalReason::UnexpectedShape,
+                                        ))?;
+                                    let contains_type = if tokens.expression_budget.is_some() {
+                                        let value = type_facts[fact_index];
+                                        fact_index += 1;
+                                        value
+                                    } else {
+                                        false
+                                    };
+                                    let diagnostic = if infix {
+                                        expression.diagnostic.take()
+                                    } else {
+                                        None
+                                    };
+                                    let mut capture = project_syntax_expression_capture(
+                                        expression,
+                                        contents,
+                                        contains_type,
+                                        if tokens.quote_sites.is_some() {
+                                            quote_packets.next().ok_or(
+                                                ProjectionError::MalformedTree(
+                                                    InternalReason::UnexpectedShape,
+                                                ),
+                                            )?
+                                        } else {
+                                            crate::surface::CapturedQuoteSites::Empty
+                                        },
+                                    )?;
+                                    if let Some(diagnostic) = diagnostic {
+                                        capture.expression.diagnostic = Some(diagnostic);
+                                    }
+                                    Ok(SurfaceSyntaxCapture::Expression(capture))
+                                }
+                            }),
+                            tokens.expression_budget,
+                        )?;
+                        let captures = if repetitions.is_empty() {
+                            captures
+                        } else {
+                            let mut assembled = Vec::new();
+                            let mut leaves = captures.into_iter();
+                            let mut cursor = 0;
+                            for (end, count) in repetitions {
+                                reserve_expression_scratch(
+                                    &mut assembled,
+                                    end - cursor + 1,
+                                    tokens.expression_budget,
+                                )?;
+                                assembled.extend(leaves.by_ref().take(end - cursor));
+                                cursor = end;
+                                let start = assembled.len().checked_sub(count).ok_or(
+                                    ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                                )?;
+                                charge_expression_move(count, tokens.expression_budget)?;
+                                let values = assembled.split_off(start);
+                                assembled.push(SurfaceSyntaxCapture::Repeated(
+                                    std::sync::Arc::new(SurfaceRepeatedCapture { values }),
+                                ));
                             }
-                            projected_declarations.push(SurfaceLocalDeclaration::Evidence(
-                                Box::new(crate::surface::SurfaceLexicalEvidence {
-                                    application: evidence.application,
-                                    equations,
-                                    span: evidence.span,
-                                }),
-                            ));
+                            reserve_expression_scratch(
+                                &mut assembled,
+                                leaves.len(),
+                                tokens.expression_budget,
+                            )?;
+                            assembled.extend(leaves);
+                            assembled
+                        };
+                        type_facts.truncate(facts_start);
+                        push_result!(SurfaceExpr {
+                            diagnostic: None,
+                            kind: SurfaceExprKind::SyntaxInvocation { name, captures },
+                            span,
+                        });
+                    }
+                    ExpressionTask::FinishBinary {
+                        make_kind,
+                        operator_span,
+                        span,
+                    } => {
+                        let (left, right) = take_expression_pair(&mut projected)?;
+                        push_result!(SurfaceExpr {
+                            diagnostic: None,
+                            kind: make_kind(BinaryExpr {
+                                left: Box::new(left),
+                                right: Box::new(right),
+                                operator_span,
+                            }),
+                            span,
+                        });
+                    }
+                    ExpressionTask::FinishApplication(span) => {
+                        let (function, argument) = take_expression_pair(&mut projected)?;
+                        push_result!(SurfaceExpr {
+                            diagnostic: None,
+                            kind: SurfaceExprKind::Apply(ApplicationExpr {
+                                function: Box::new(function),
+                                argument: Box::new(argument),
+                            }),
+                            span,
+                        });
+                    }
+                    ExpressionTask::FinishTuple { count, span } => {
+                        let split = projected.len().checked_sub(count).ok_or(
+                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                        )?;
+                        charge_expression_move(projected.len() - split, tokens.expression_budget)?;
+                        let elements = projected.split_off(split);
+                        push_result!(SurfaceExpr {
+                            diagnostic: None,
+                            kind: SurfaceExprKind::Tuple(elements),
+                            span,
+                        });
+                    }
+                    ExpressionTask::FinishPerform {
+                        effect,
+                        operation,
+                        span,
+                    } => {
+                        let payload = projected.pop().ok_or(ProjectionError::MalformedTree(
+                            InternalReason::UnexpectedShape,
+                        ))?;
+                        push_result!(SurfaceExpr {
+                            kind: SurfaceExprKind::Perform(Box::new(
+                                crate::surface::SurfacePerform {
+                                    effect,
+                                    operation,
+                                    payload
+                                }
+                            )),
+                            span,
+                            diagnostic: None
+                        });
+                    }
+                    ExpressionTask::FinishHandle {
+                        effects,
+                        matching,
+                        continuation,
+                        span,
+                    } => {
+                        let Some(SurfaceExpr {
+                            kind: SurfaceExprKind::Block(body),
+                            ..
+                        }) = projected.pop()
+                        else {
+                            return malformed(InternalReason::UnexpectedShape);
+                        };
+                        let runner = projected.pop().ok_or(ProjectionError::MalformedTree(
+                            InternalReason::UnexpectedShape,
+                        ))?;
+                        push_result!(SurfaceExpr {
+                            kind: SurfaceExprKind::Handle(Box::new(
+                                crate::surface::SurfaceHandle {
+                                    effects,
+                                    matching,
+                                    continuation,
+                                    runner,
+                                    body
+                                }
+                            )),
+                            span,
+                            diagnostic: None
+                        });
+                    }
+                    ExpressionTask::FinishMatch { arms, span } => {
+                        let required = arms.len().saturating_add(1);
+                        let split = projected.len().checked_sub(required).ok_or(
+                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                        )?;
+                        charge_expression_move(projected.len() - split, tokens.expression_budget)?;
+                        let mut expressions = projected.split_off(split).into_iter();
+                        let scrutinee = expressions.next().ok_or(
+                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                        )?;
+                        let projected_arms = collect_expression_scratch(
+                            arms.into_iter().map(|(pattern, arm_span)| {
+                                let body = expressions.next().ok_or(
+                                    ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                                )?;
+                                Ok(SurfaceMatchArm {
+                                    pattern,
+                                    body,
+                                    span: arm_span,
+                                })
+                            }),
+                            tokens.expression_budget,
+                        )?;
+                        if expressions.next().is_some() {
+                            return malformed(InternalReason::UnexpectedShape);
+                        }
+                        push_result!(SurfaceExpr {
+                            diagnostic: None,
+                            kind: SurfaceExprKind::Match(SurfaceMatchExpr {
+                                scrutinee: Box::new(scrutinee),
+                                arms: projected_arms,
+                            }),
+                            span,
+                        });
+                    }
+
+                    ExpressionTask::FinishBlock { declarations, span } => {
+                        let required = declarations
+                            .iter()
+                            .map(PendingLocalDeclaration::initializer_count)
+                            .sum::<usize>()
+                            .saturating_add(1);
+                        let split = projected.len().checked_sub(required).ok_or(
+                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                        )?;
+                        charge_expression_move(projected.len() - split, tokens.expression_budget)?;
+                        let mut expressions = projected.split_off(split).into_iter();
+                        charge_expression_allocation(declarations.len(), tokens.expression_budget)?;
+                        let mut projected_declarations = Vec::with_capacity(declarations.len());
+                        let mut assumptions = Vec::new();
+                        for declaration in declarations {
+                            match declaration {
+                                PendingLocalDeclaration::Assumption(proposition) => {
+                                    push_expression_scratch(
+                                        &mut assumptions,
+                                        tokens.expression_budget,
+                                        || {
+                                            Ok(crate::contract::SurfaceBlockAssumption {
+                                                before: projected_declarations.len(),
+                                                proposition,
+                                            })
+                                        },
+                                    )?;
+                                }
+                                PendingLocalDeclaration::Binding(binding) => {
+                                    let initializer = expressions.next().ok_or(
+                                        ProjectionError::MalformedTree(
+                                            InternalReason::UnexpectedShape,
+                                        ),
+                                    )?;
+                                    projected_declarations.push(SurfaceLocalDeclaration::Binding(
+                                        Box::new(SurfaceBinding {
+                                            pattern: binding.pattern,
+                                            annotation: binding.annotation,
+                                            initializer,
+                                            span: binding.span,
+                                        }),
+                                    ));
+                                }
+                                PendingLocalDeclaration::Recursive(group) => {
+                                    charge_expression_allocation(
+                                        group.members.len(),
+                                        tokens.expression_budget,
+                                    )?;
+                                    let mut members = Vec::with_capacity(group.members.len());
+                                    for member in group.members {
+                                        let initializer = expressions.next().ok_or(
+                                            ProjectionError::MalformedTree(
+                                                InternalReason::UnexpectedShape,
+                                            ),
+                                        )?;
+                                        members.push(SurfaceRecursiveMember {
+                                            introducer_span: member.introducer_span,
+                                            binder: member.binder,
+                                            binder_splice: member.binder_splice,
+                                            annotation: member.annotation,
+                                            initializer,
+                                            span: member.span,
+                                        });
+                                    }
+                                    projected_declarations.push(
+                                        SurfaceLocalDeclaration::Recursive(SurfaceRecursiveGroup {
+                                            members,
+                                            span: group.span,
+                                        }),
+                                    );
+                                }
+                                PendingLocalDeclaration::Newtype(newtype) => {
+                                    projected_declarations
+                                        .push(SurfaceLocalDeclaration::Newtype(newtype));
+                                }
+                                PendingLocalDeclaration::Evidence(evidence) => {
+                                    charge_expression_allocation(
+                                        evidence.equations.len(),
+                                        tokens.expression_budget,
+                                    )?;
+                                    let mut equations =
+                                        Vec::with_capacity(evidence.equations.len());
+                                    for equation in evidence.equations {
+                                        equations.push(SurfaceEquation {
+                                            name: equation.name,
+                                            patterns: equation.patterns,
+                                            body: expressions.next().ok_or(
+                                                ProjectionError::MalformedTree(
+                                                    InternalReason::UnexpectedShape,
+                                                ),
+                                            )?,
+                                            span: equation.span,
+                                        });
+                                    }
+                                    projected_declarations.push(SurfaceLocalDeclaration::Evidence(
+                                        Box::new(crate::surface::SurfaceLexicalEvidence {
+                                            application: evidence.application,
+                                            equations,
+                                            span: evidence.span,
+                                        }),
+                                    ));
+                                }
+                            }
+                        }
+                        let result = expressions.next().ok_or(ProjectionError::MalformedTree(
+                            InternalReason::UnexpectedShape,
+                        ))?;
+                        if expressions.next().is_some() {
+                            return malformed(InternalReason::UnexpectedShape);
+                        }
+                        let assumptions = if assumptions.is_empty() {
+                            None
+                        } else {
+                            charge_expression_allocation(1, tokens.expression_budget)?;
+                            Some(Box::new(crate::contract::SurfaceBlockAssumptions(
+                                assumptions,
+                            )))
+                        };
+                        push_result!(SurfaceExpr {
+                            diagnostic: None,
+                            kind: SurfaceExprKind::Block(SurfaceBlock {
+                                assumptions,
+                                declarations: projected_declarations,
+                                result: Box::new(result),
+                                span,
+                            }),
+                            span,
+                        });
+                    }
+                    ExpressionTask::FinishScope { identity, span } => {
+                        let body = projected.pop().ok_or(ProjectionError::MalformedTree(
+                            InternalReason::UnexpectedShape,
+                        ))?;
+                        let SurfaceExprKind::Block(body) = body.kind else {
+                            return malformed(InternalReason::UnexpectedShape);
+                        };
+                        projected.push(SurfaceExpr {
+                            diagnostic: None,
+                            kind: SurfaceExprKind::Scope(Box::new(
+                                crate::surface::SurfaceScopeExpr { identity, body },
+                            )),
+                            span,
+                        });
+                    }
+                    ExpressionTask::FinishFunction { parameter, span } => {
+                        let body = projected.pop().ok_or(ProjectionError::MalformedTree(
+                            InternalReason::UnexpectedShape,
+                        ))?;
+                        let SurfaceExprKind::Block(body) = body.kind else {
+                            return malformed(InternalReason::UnexpectedShape);
+                        };
+                        push_result!(SurfaceExpr {
+                            diagnostic: None,
+                            kind: SurfaceExprKind::Function(FunctionExpr { parameter, body }),
+                            span,
+                        });
+                    }
+                    ExpressionTask::ApplyGroupingSpan(span) => {
+                        let Some(expression) = projected.last_mut() else {
+                            return malformed(InternalReason::UnexpectedShape);
+                        };
+                        if !matches!(expression.kind, SurfaceExprKind::Hole(_)) {
+                            expression.span = span;
                         }
                     }
+                    ExpressionTask::FinishDiagnostic {
+                        cause,
+                        capture,
+                        token_cause,
+                        frame,
+                    } => {
+                        let expression = projected.last_mut().ok_or(
+                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                        )?;
+                        let span = expression.span;
+                        let location = expression.diagnostic.get_or_insert_with(|| {
+                            let mut location = crate::syntax::DiagnosticLocation::new(if capture {
+                                span.into()
+                            } else {
+                                cause.clone().unwrap_or_else(|| span.into())
+                            });
+                            location.token_cause = token_cause;
+                            Box::new(location)
+                        });
+                        if capture && let Some(cause) = cause {
+                            reserve_expression_scratch(
+                                &mut location.related,
+                                1,
+                                tokens.expression_budget,
+                            )?;
+                            location.related.push(cause);
+                        }
+                        location.captured_expression |= capture;
+                        add_projection_frames_with_expression_budget(
+                            location,
+                            Some(&frame),
+                            tokens.staging_frames,
+                            tokens.expression_budget,
+                        )?;
+                    }
                 }
-                let result = expressions.next().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                if expressions.next().is_some() {
-                    return malformed(InternalReason::UnexpectedShape);
-                }
-                let assumptions = if assumptions.is_empty() {
-                    None
-                } else {
-                    charge_expression_allocation(1, tokens.expression_budget)?;
-                    Some(Box::new(crate::contract::SurfaceBlockAssumptions(
-                        assumptions,
-                    )))
-                };
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Block(SurfaceBlock {
-                        assumptions,
-                        declarations: projected_declarations,
-                        result: Box::new(result),
-                        span,
-                    }),
-                    span,
-                });
-            }
-            ExpressionTask::FinishScope { identity, span } => {
-                let body = projected.pop().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                let SurfaceExprKind::Block(body) = body.kind else {
-                    return malformed(InternalReason::UnexpectedShape);
-                };
-                projected.push(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Scope(Box::new(crate::surface::SurfaceScopeExpr {
-                        identity,
-                        body,
-                    })),
-                    span,
-                });
-            }
-            ExpressionTask::FinishFunction { parameter, span } => {
-                let body = projected.pop().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                let SurfaceExprKind::Block(body) = body.kind else {
-                    return malformed(InternalReason::UnexpectedShape);
-                };
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Function(FunctionExpr { parameter, body }),
-                    span,
-                });
-            }
-            ExpressionTask::ApplyGroupingSpan(span) => {
-                let Some(expression) = projected.last_mut() else {
-                    return malformed(InternalReason::UnexpectedShape);
-                };
-                if !matches!(expression.kind, SurfaceExprKind::Hole(_)) {
-                    expression.span = span;
-                }
-            }
-            ExpressionTask::FinishDiagnostic {
-                cause,
-                capture,
-                token_cause,
-                frame,
-            } => {
-                let expression = projected.last_mut().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                let span = expression.span;
-                let location = expression.diagnostic.get_or_insert_with(|| {
-                    let mut location = crate::syntax::DiagnosticLocation::new(if capture {
-                        span.into()
-                    } else {
-                        cause.clone().unwrap_or_else(|| span.into())
-                    });
-                    location.token_cause = token_cause;
-                    Box::new(location)
-                });
-                if capture && let Some(cause) = cause {
-                    reserve_expression_scratch(&mut location.related, 1, tokens.expression_budget)?;
-                    location.related.push(cause);
-                }
-                location.captured_expression |= capture;
-                add_projection_frames_with_expression_budget(
-                    location,
-                    Some(&frame),
-                    tokens.staging_frames,
-                    tokens.expression_budget,
-                )?;
-            }
+                Ok(())
+            })?,
         }
     }
     if projected.len() != 1
