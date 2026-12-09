@@ -23,9 +23,13 @@ pub type NodeKind =
     | TemplateGenerator
     | TemplateGeneratorSeed
     | SyntaxInvocation
+    | SyntaxInfixInvocation
     | DeclarationSyntaxInvocation
     | DeclarationFragment
     | SyntaxArgument
+    | SyntaxCapturedArgument
+    | SyntaxLastOperand
+    | SyntaxCaptureArity(Int)
     | ForeignLibrary
     | ForeignMember
     | ForeignAbstractDeclaration
@@ -137,9 +141,13 @@ node_kind_name kind = match kind {
     TemplateGenerator => "TemplateGenerator"
     TemplateGeneratorSeed => "TemplateGeneratorSeed"
     SyntaxInvocation => "SyntaxInvocation"
+    SyntaxInfixInvocation => "SyntaxInfixInvocation"
     DeclarationSyntaxInvocation => "DeclarationSyntaxInvocation"
     DeclarationFragment => "DeclarationFragment"
     SyntaxArgument => "SyntaxArgument"
+    SyntaxCapturedArgument => "SyntaxCapturedArgument"
+    SyntaxLastOperand => "SyntaxLastOperand"
+    SyntaxCaptureArity(_) => "SyntaxCaptureArity"
     ForeignLibrary => "ForeignLibrary"
     ForeignMember => "ForeignMember"
     ForeignAbstractDeclaration => "ForeignAbstractDeclaration"

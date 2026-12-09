@@ -9,6 +9,7 @@ import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
 import @stage1.types.machine_u32 as U32
+import @stage1.types.compiler_syntax as CS
 import @std.data.int_map as Map
 import @stage1.core.core as C
 import @stage1.core.validate as Val
@@ -49,14 +50,26 @@ lookup_ctor_sig (cid, xs) = match xs {
 
 ctor_takes_payload : (ID.ConstructorId, List<C.CoreCtorSig>) -> Bool
 ctor_takes_payload (cid, ctors) = match lookup_ctor_sig((cid, ctors)) {
-    None => false
-    Some(sig) => {
-        let C.CoreCtorSig(_, _, payload_opt, _) = sig
-        match payload_opt {
+    Some(sig) => signature_takes_payload(sig)
+    None => syntax_ctor_takes_payload(cid)
+}
+
+syntax_ctor_takes_payload : ID.ConstructorId -> Bool
+syntax_ctor_takes_payload cid = {
+    let ID.ConstructorId(ID.NominalId(module_id, _, _), _) = cid
+    match ID.module_id_equal((module_id, ID.syntax_module_id ())) {
+        false => false
+        true => match lookup_ctor_sig((cid, CS.ctor_sigs ())) {
             None => false
-            Some(_) => true
+            Some(sig) => signature_takes_payload(sig)
         }
     }
+}
+
+signature_takes_payload : C.CoreCtorSig -> Bool
+signature_takes_payload (C.CoreCtorSig(_, _, payload, _)) = match payload {
+    None => false
+    Some(_) => true
 }
 
 // --- Pattern matching ---
@@ -165,7 +178,7 @@ eval_core_value (v, env, ctors) = {
         C.CValUnit(_, _) => ValOk(V.VUnit)
         C.CValVar(bid, _, _) => match V.env_lookup((env, bid)) {
             Some(val) => ValOk(val)
-            None => ValErr(V.RuntimeFailure("runtime.unbound-binder", sp, "Unbound Core binder during evaluation"))
+            None => missing_binder((bid, sp))
         }
         C.CValConstructor(cid, _, _) => match ctor_takes_payload((cid, ctors)) {
             true => ValOk(V.VCtorFn(cid))
@@ -173,6 +186,12 @@ eval_core_value (v, env, ctors) = {
         }
         C.CValLambda(bid, name, _, body, _, _) => ValOk(V.VClosure(bid, name, body, env))
     }
+}
+
+missing_binder : (ID.BinderId, ByteSpan) -> EitherVal
+missing_binder (binder, span) = match CS.is_quote_binder(binder) {
+    true => ValErr(V.RuntimeFailure("runtime.foreign-binding", span, "Quotation requires a syntax transformer invocation"))
+    false => ValErr(V.RuntimeFailure("runtime.unbound-binder", span, "Unbound Core binder during evaluation"))
 }
 
 push_frame : (F.Control, F.Frame, List<F.Frame>, List<C.CoreCtorSig>, Int, Int, Int, Int) -> StepResult
@@ -234,7 +253,7 @@ apply_callable (callee, arg, sp, frames, ctors, budget, steps, cur_d, max_d) = m
         StepContinue(F.MachineState(F.CtrlEval(body, env2), frames, ctors, budget, steps, cur_d, max_d))
     }
     V.VCtorFn(cid) => StepContinue(F.MachineState(F.CtrlReturn(V.VConstructor(cid, Some(arg))), frames, ctors, budget, steps, cur_d, max_d))
-    V.VBuiltin(op) => match BI.apply_builtin((op, arg, sp)) {
+    V.VBuiltin(op) => match invoke_builtin((op, arg, sp, steps)) {
         BI.PrimOk(rv) => StepContinue(F.MachineState(F.CtrlReturn(rv), frames, ctors, budget, steps, cur_d, max_d))
         BI.PrimErr(err) => StepFail(err, steps, max_d)
         BI.PrimI32Overflow(osp) => unwind_i32_overflow((osp, frames, ctors, budget, steps, cur_d, max_d))
@@ -245,6 +264,13 @@ apply_callable (callee, arg, sp, frames, ctors, budget, steps, cur_d, max_d) = m
         }
     }
     _ => StepFail(V.RuntimeFailure("runtime.non-callable", sp, "Attempted to apply a non-callable value"), steps, max_d)
+}
+
+invoke_builtin : (V.BuiltinOp, V.RuntimeValue, ByteSpan, Int) -> BI.PrimOutcome
+invoke_builtin (op, arg, sp, steps) = match op {
+    V.BSyntax(ordinal) => BI.apply_syntax((ordinal, arg, sp, steps))
+    V.BQuote(ordinal, invocation, mark) => BI.apply_quote((ordinal, arg, invocation, mark))
+    _ => BI.apply_builtin((op, arg, sp))
 }
 
 step_return : (V.RuntimeValue, List<F.Frame>, List<C.CoreCtorSig>, Int, Int, Int, Int) -> StepResult
@@ -427,6 +453,38 @@ eval_validated_expr (validated, expr, budget) = {
             run_loop(F.MachineState(F.CtrlEval(expr, env), Nil, all_ctors, rem, s0, 0, d0))
         }
     }
+}
+
+/// Calls an independently validated transformer with one invocation-owned input.
+/// Only this compile-time entry installs the canonical syntax services.
+pub eval_transformer : (Val.ValidatedCore, ID.BinderId, V.RuntimeValue, ByteSpan, Int) -> V.EvalOutcome
+eval_transformer (validated, binder, input, span, budget) = {
+    let Val.ValidatedCore(program) = validated
+    let C.CoreProgram(_, ctors, globals, _) = program
+    let all_ctors = append((CS.ctor_sigs (), append((ctors, builtin_ctor_sigs ()))))
+    let builtins = V.global_env(append((BI.builtin_env_entries (), append((BI.syntax_env_entries (), BI.quote_env_entries(input))))))
+    let initialized = init_global_env((globals, all_ctors, builtins, budget))
+    eval_transformer_call((initialized, binder, input, span, all_ctors, budget))
+}
+
+eval_transformer_call : (InitEnvOutcome, ID.BinderId, V.RuntimeValue, ByteSpan, List<C.CoreCtorSig>, Int) -> V.EvalOutcome
+eval_transformer_call (initialized, binder, input, span, ctors, budget) = match initialized {
+    InitEnvFailed(err, steps, depth) => V.EvalFailed(err, steps, depth)
+    InitEnvOk(env, steps, depth) => match V.env_lookup((env, binder)) {
+        None => V.EvalFailed(V.RuntimeFailure("runtime.unbound-binder", span, "Missing admitted transformer"), steps, depth)
+        Some(callee) => {
+            let remaining = sub_int((budget, steps))
+            let step = apply_callable((callee, input, span, Nil, ctors, remaining, steps, 0, depth))
+            finish_transformer_step(step)
+        }
+    }
+}
+
+finish_transformer_step : StepResult -> V.EvalOutcome
+finish_transformer_step step = match step {
+    StepContinue(state) => run_loop(state)
+    StepDone(value, steps, depth) => V.EvalOk(value, steps, depth)
+    StepFail(err, steps, depth) => V.EvalFailed(err, steps, depth)
 }
 
 /// Evaluates the `main` global owned by `entry_mid` in a `ValidatedCore` program with bounded work `budget`.

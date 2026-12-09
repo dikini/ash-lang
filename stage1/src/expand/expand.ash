@@ -2,13 +2,22 @@
 import @builtin.integer as I
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
-import @std.data.list (List, Nil, Cons, append, length, reverse)
+import @std.core.ord (Ordering, Lt, compare_int)
+import @std.data.list (List, Nil, Cons, append, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.lex.token as T
-import @stage1.parse.parser (parse)
+import @stage1.parse.parser (parse_with_matchers, parse_expression_fragment)
+import @stage1.parse.cst as CST
+import @stage1.surface.project_expr (project_expression_fragment)
 import @stage1.surface.ast as A
 import @stage1.surface.project (ProjectionOutcome, Projected, ProjectionFailed, ProjectionFailure, project)
-import @stage1.expand.syntax_env (MatcherEnv, SelectedSyntax, SyntaxExport, SyntaxId, SyntaxDiagnostic, lookup_named_syntax, lookup_infix_syntax, is_reserved_syntax_name)
+import @stage1.expand.syntax_env (MatcherEnv, SelectedSyntax, SyntaxExport, SyntaxId, SyntaxDiagnostic)
+import @stage1.expand.syntax_env as SE
+import @stage1.expand.compiled as SC
+import @stage1.expand.host as Host
+import @stage1.expand.template as Template
+import @stage1.eval.machine as M
+import @stage1.eval.value as V
 
 /// Audit record of one syntax expansion with its fresh introduction mark.
 pub type ExpansionRecord = ExpansionRecord(SyntaxId, Int, ByteSpan)
@@ -27,7 +36,7 @@ pub type ParseExpandOutcome =
 /// Runs CST parsing, recovery-rejecting projection, and pre-resolution syntax expansion.
 /// Recovery-bearing CSTs fail at projection and never reach expansion (AD-0005).
 pub parse_and_expand : (T.Lexed, MatcherEnv) -> ParseExpandOutcome
-parse_and_expand (lexed, env) = match project(parse(lexed)) {
+parse_and_expand (lexed, env) = match project(parse_with_matchers((lexed, env))) {
     ProjectionFailed(pf) => ParseExpandProjectionFailed(pf)
     Projected(surface) => match expand_module((surface, env)) {
         ExpandedModule(expanded, records) => ParseExpandOk(expanded, records)
@@ -35,15 +44,18 @@ parse_and_expand (lexed, env) = match project(parse(lexed)) {
     }
 }
 
-type ExpandState = ExpandState(Int, List<ExpansionRecord>, List<SyntaxDiagnostic>)
+type ExpandState = ExpandState(Int, List<ExpansionRecord>, List<SyntaxDiagnostic>, List<SC.CheckedSyntax>)
 
 /// Expands all selected syntax invocations in a recovery-free `SurfaceModule` before name resolution.
 pub expand_module : (A.SurfaceModule, MatcherEnv) -> ExpandOutcome
-expand_module (surface, env) = {
+expand_module (surface, env) = expand_checked_module((surface, env, Nil))
+
+pub expand_checked_module : (A.SurfaceModule, MatcherEnv, List<SC.CheckedSyntax>) -> ExpandOutcome
+expand_checked_module (surface, env, published_syntax) = {
     let A.SurfaceModule(header, decls, sp) = surface
-    let st0 = ExpandState(1, Nil, Nil)
+    let st0 = ExpandState(1, Nil, Nil, published_syntax)
     let (new_decls, st1) = expand_decls((decls, env, st0, Nil))
-    let ExpandState(_, records, diags) = st1
+    let ExpandState(_, records, diags, _) = st1
     match diags {
         Cons(_, _) => ExpandFailed(reverse(diags))
         Nil => ExpandedModule(A.SurfaceModule(header, reverse(new_decls), sp), reverse(records))
@@ -51,20 +63,29 @@ expand_module (surface, env) = {
 }
 
 add_diag : (ExpandState, SyntaxDiagnostic) -> ExpandState
-add_diag (ExpandState(next_id, recs, diags), d) = ExpandState(next_id, recs, Cons(d, diags))
+add_diag (ExpandState(next_id, recs, diags, published_syntax), d) = ExpandState(next_id, recs, Cons(d, diags), published_syntax)
 
 record_expansion : (ExpandState, SyntaxId, ByteSpan) -> (Int, ExpandState)
-record_expansion (ExpandState(next_id, recs, diags), sid, sp) = {
-    let st = ExpandState(I.add((next_id, 1)), Cons(ExpansionRecord(sid, next_id, sp), recs), diags)
+record_expansion (ExpandState(next_id, recs, diags, published_syntax), sid, sp) = {
+    let st = ExpandState(I.add((next_id, 1)), Cons(ExpansionRecord(sid, next_id, sp), recs), diags, published_syntax)
     (next_id, st)
 }
 
 expand_decls : (List<A.Decl>, MatcherEnv, ExpandState, List<A.Decl>) -> (List<A.Decl>, ExpandState)
 expand_decls (decls, env, st, acc) = match decls {
     Nil => (acc, st)
+    Cons(A.DeclDeriving(subject, tokens, derives, subject_span), rest) => {
+        let request = DeriveSubject(subject, tokens, subject_span)
+        let (generated, next) = expand_derives((request, derives, env, st))
+        expand_decls((Cons(subject, append((generated, rest))), env, next, acc))
+    }
+    Cons(A.DeclSyntaxInvocation(head, args, span), rest) => {
+        let (generated, next) = expand_decl_invocation((head, args, span, env, st))
+        expand_decls((append((generated, rest)), env, next, acc))
+    }
     Cons(d, rest) => {
-        let (d2, st2) = expand_decl((d, env, st))
-        expand_decls((rest, env, st2, Cons(d2, acc)))
+        let (expanded, next) = expand_decl((d, env, st))
+        expand_decls((rest, env, next, Cons(expanded, acc)))
     }
 }
 
@@ -78,27 +99,104 @@ expand_decl (decl, env, st) = match decl {
         let (eqs2, st2) = expand_equations((eqs, env, st, Nil))
         (A.DeclImpl(vis, params, exp_p, head, prereqs, reverse(eqs2), assumes, sp), st2)
     }
-    A.DeclSyntaxInvocation(head, args, sp) => expand_decl_invocation((head, args, sp, env, st))
     _ => (decl, st)
 }
 
-expand_decl_invocation : (A.SpannedName, List<A.SyntaxArg>, ByteSpan, MatcherEnv, ExpandState) -> (A.Decl, ExpandState)
-expand_decl_invocation (head, args, sp, env, st) = {
-    let A.SpannedName(w, _, _) = head
-    match lookup_named_syntax((env, w)) {
-        None => (A.DeclSyntaxInvocation(head, args, sp), add_diag((st, SyntaxDiagnostic("syntax.unknown-syntax", sp, Nil))))
-        Some(sel) => {
-            let SelectedSyntax(exp, _, _, _) = sel
-            let SyntaxExport(sid, _, _, _, _, rhs, _) = exp
-            match rhs {
-                A.SyntaxTransformer(_, tsp) => (A.DeclSyntaxInvocation(head, args, sp), add_diag((st, SyntaxDiagnostic("syntax.procedural-transformer-unsupported", sp, Cons(tsp, Nil)))))
-                A.SyntaxTemplate(_, _) => {
-                    let (_, st2) = record_expansion((st, sid, sp))
-                    (A.DeclSyntaxInvocation(head, args, sp), st2)
-                }
+expand_decl_invocation : (A.SpannedName, List<A.SyntaxArg>, ByteSpan, MatcherEnv, ExpandState) -> (List<A.Decl>, ExpandState)
+expand_decl_invocation (head, args, span, env, st) = {
+    let A.SpannedName(name, _, context) = head
+    match SE.lookup_named_syntax_context((env, name, token_context(context))) {
+        None => (Nil, add_diag((st, SyntaxDiagnostic("syntax.unknown-syntax", span, Nil))))
+        Some(SelectedSyntax(exp, _, _, _)) => {
+            let (output, updated) = expand_syntax_tokens((exp, args, span, context, env, st))
+            match output {
+                None => (Nil, updated)
+                Some(tokens) => admit_generated_decls((tokens, span, env, updated))
             }
         }
     }
+}
+
+type DeriveSubject = DeriveSubject(A.Decl, List<A.SurfaceToken>, ByteSpan)
+
+expand_derives : (DeriveSubject, List<A.SpannedName>, MatcherEnv, ExpandState) -> (List<A.Decl>, ExpandState)
+expand_derives (subject, derives, env, st) = match derives {
+    Nil => (Nil, st)
+    Cons(head, rest) => {
+        let A.SpannedName(name, span, context) = head
+        match SE.lookup_named_syntax_context((env, name, token_context(context))) {
+            Some(SelectedSyntax(exp, _, _, _)) => expand_derive_and_rest((exp, head, subject, rest, env, st))
+            None => (Nil, add_diag((st, SyntaxDiagnostic("syntax.unknown-syntax", span, Nil))))
+        }
+    }
+}
+
+expand_derive_and_rest : (SyntaxExport, A.SpannedName, DeriveSubject, List<A.SpannedName>, MatcherEnv, ExpandState) -> (List<A.Decl>, ExpandState)
+expand_derive_and_rest (exp, head, subject, rest, env, st) = {
+    let SyntaxExport(_, _, style, _, parts, _, _) = exp
+    let A.SpannedName(_, span, context) = head
+    match style {
+        A.SyntaxDeriveStyle => {
+            let args = derive_arguments((subject, parts))
+            let (output, expanded) = expand_syntax_tokens((exp, args, span, context, env, st))
+            match output {
+                None => (Nil, expanded)
+                Some(tokens) => {
+                    let (generated, admitted) = admit_generated_decls((tokens, span, env, expanded))
+                    let ExpandState(_, _, diagnostics, _) = admitted
+                    match diagnostics {
+                        Cons(_, _) => (Nil, admitted)
+                        Nil => {
+                            let (more, next) = expand_derives((subject, rest, env, admitted))
+                            (append((generated, more)), next)
+                        }
+                    }
+                }
+            }
+        }
+        _ => (Nil, add_diag((st, SyntaxDiagnostic("syntax.unknown-syntax", span, Nil))))
+    }
+}
+
+derive_arguments : (DeriveSubject, List<A.SyntaxMatcherPart>) -> List<A.SyntaxArg>
+derive_arguments (DeriveSubject(subject, tokens, span), parts) = {
+    let declaration = A.SyntaxArgDecl(tokens, span)
+    match parts {
+        Nil => Cons(declaration, Nil)
+        Cons(_, _) => match subject {
+            A.DeclType(_, name, _, _, _, _) => Cons(declaration, Cons(A.SyntaxArgIdent(name), Nil))
+            A.DeclNewtype(_, name, _, _, _, _, _) => Cons(declaration, Cons(A.SyntaxArgIdent(name), Nil))
+            _ => Cons(declaration, Nil)
+        }
+    }
+}
+
+admit_generated_decls : (List<A.SurfaceToken>, ByteSpan, MatcherEnv, ExpandState) -> (List<A.Decl>, ExpandState)
+admit_generated_decls (tokens, span, env, st) = {
+    let terminated = terminate_declarations((tokens, span))
+    let parsed = parse_with_matchers((T.Lexed(output_tokens((terminated, span)), Nil), env))
+    match project(parsed) {
+        Projected(A.SurfaceModule(A.ModuleHeader(None, Nil), decls, _)) => match has_syntax_declaration(decls) {
+            true => (Nil, add_diag((st, SyntaxDiagnostic("parse.unexpected-token", span, Nil))))
+            false => (decls, st)
+        }
+        Projected(_) => (Nil, add_diag((st, SyntaxDiagnostic("parse.unexpected-token", span, Nil))))
+        _ => (Nil, add_diag((st, SyntaxDiagnostic("syntax.invalid-output", span, Nil))))
+    }
+}
+
+terminate_declarations : (List<A.SurfaceToken>, ByteSpan) -> List<A.SurfaceToken>
+terminate_declarations (tokens, span) = match reverse(tokens) {
+    Nil => tokens
+    Cons(A.SurfaceToken(T.LineEnd, _, _), _) => tokens
+    Cons(_, _) => append((tokens, Cons(A.SurfaceToken(T.LineEnd, span, A.SourceContext), Nil)))
+}
+
+has_syntax_declaration : List<A.Decl> -> Bool
+has_syntax_declaration decls = match decls {
+    Nil => false
+    Cons(A.DeclSyntax(_, _, _, _, _, _), _) => true
+    Cons(_, rest) => has_syntax_declaration(rest)
 }
 
 expand_equations : (List<A.Equation>, MatcherEnv, ExpandState, List<A.Equation>) -> (List<A.Equation>, ExpandState)
@@ -113,8 +211,7 @@ expand_equations (eqs, env, st, acc) = match eqs {
 
 expand_expr : (A.Expr, MatcherEnv, ExpandState) -> (A.Expr, ExpandState)
 expand_expr (expr, env, st) = match expr {
-    A.ExprVar(ref) => expand_var_expr((ref, expr, env, st))
-    A.ExprApp(f, a, sp) => expand_app_expr((f, a, sp, env, st))
+    A.ExprApp(f, a, sp) => expand_ordinary_app((f, a, sp, env, st))
     A.ExprInfix(op, l, r, sp, ctx) => expand_infix_expr((op, l, r, sp, ctx, env, st))
     A.ExprParen(inner, sp) => {
         let (inner2, st2) = expand_expr((inner, env, st))
@@ -147,34 +244,27 @@ expand_expr (expr, env, st) = match expr {
         (A.ExprEffectHandler(sels, preds, is_cont, runner2, body2, sp), st2)
     }
     A.ExprSyntaxInvocation(head, args, sp) => expand_expr_invocation((head, args, sp, env, st))
+    A.ExprSyntaxQuote(parts, sp) => {
+        let (expanded, next) = expand_quote_parts((parts, env, st, Nil))
+        (A.ExprSyntaxQuote(reverse(expanded), sp), next)
+    }
+    A.ExprSyntaxInfix(op, left, right, span, context) => {
+        match SE.lookup_infix_syntax_context((env, op, token_context(context))) {
+            Some(SelectedSyntax(exp, _, _, _)) => expand_captured_invocation((exp, Cons(left, Cons(right, Nil)), span, context, env, st))
+            None => expansion_failure((st, span, "syntax.unknown-syntax"))
+        }
+    }
     _ => (expr, st)
 }
 
-expand_var_expr : (A.NameRef, A.Expr, MatcherEnv, ExpandState) -> (A.Expr, ExpandState)
-expand_var_expr (ref, orig, env, st) = match ref {
-    A.Qualified(_, _, _) => (orig, st)
-    A.Unqualified(sn) => {
-        let A.SpannedName(w, sp, _) = sn
-        match is_reserved_syntax_name((env, w)) {
-            true => (orig, add_diag((st, SyntaxDiagnostic("syntax.invocation-mismatch", sp, Nil))))
-            false => (orig, st)
-        }
+expand_quote_parts : (List<A.QuotePart>, MatcherEnv, ExpandState, List<A.QuotePart>) -> (List<A.QuotePart>, ExpandState)
+expand_quote_parts (parts, env, st, acc) = match parts {
+    Nil => (acc, st)
+    Cons(A.QuoteSplice(expr), rest) => {
+        let (expanded, next) = expand_expr((expr, env, st))
+        expand_quote_parts((rest, env, next, Cons(A.QuoteSplice(expanded), acc)))
     }
-}
-
-expand_app_expr : (A.Expr, A.Expr, ByteSpan, MatcherEnv, ExpandState) -> (A.Expr, ExpandState)
-expand_app_expr (f, a, sp, env, st) = {
-    let (head_expr, spine) = flatten_app_spine((f, Cons(a, Nil)))
-    match head_expr {
-        A.ExprVar(A.Unqualified(sn)) => {
-            let A.SpannedName(w, hsp, _) = sn
-            match lookup_named_syntax((env, w)) {
-                Some(sel) => expand_selected_prefix((sel, spine, sp, env, st))
-                None => expand_ordinary_app((f, a, sp, env, st))
-            }
-        }
-        _ => expand_ordinary_app((f, a, sp, env, st))
-    }
+    Cons(part, rest) => expand_quote_parts((rest, env, st, Cons(part, acc)))
 }
 
 expand_ordinary_app : (A.Expr, A.Expr, ByteSpan, MatcherEnv, ExpandState) -> (A.Expr, ExpandState)
@@ -184,197 +274,179 @@ expand_ordinary_app (f, a, sp, env, st) = {
     (A.ExprApp(f2, a2, sp), st2)
 }
 
-flatten_app_spine : (A.Expr, List<A.Expr>) -> (A.Expr, List<A.Expr>)
-flatten_app_spine (expr, acc) = match expr {
-    A.ExprApp(f, a, _) => flatten_app_spine((f, Cons(a, acc)))
-    _ => (expr, acc)
-}
-
-expand_selected_prefix : (SelectedSyntax, List<A.Expr>, ByteSpan, MatcherEnv, ExpandState) -> (A.Expr, ExpandState)
-expand_selected_prefix (sel, args, sp, env, st) = {
-    let SelectedSyntax(exp, _, _, _) = sel
-    let SyntaxExport(sid, _, _, _, parts, rhs, _) = exp
-    let expected_caps = count_matcher_captures(parts)
-    match I.equal((length(args), expected_caps)) {
-        false => (A.ExprUnit(sp), add_diag((st, SyntaxDiagnostic("syntax.invocation-mismatch", sp, Nil))))
-        true => apply_syntax_rhs((sid, parts, rhs, args, sp, env, st))
-    }
-}
-
 expand_expr_invocation : (A.SpannedName, List<A.SyntaxArg>, ByteSpan, MatcherEnv, ExpandState) -> (A.Expr, ExpandState)
 expand_expr_invocation (head, args, sp, env, st) = {
-    let A.SpannedName(w, _, _) = head
-    match lookup_named_syntax((env, w)) {
+    let A.SpannedName(w, _, context) = head
+    match SE.lookup_named_syntax_context((env, w, token_context(context))) {
         None => (A.ExprUnit(sp), add_diag((st, SyntaxDiagnostic("syntax.unknown-syntax", sp, Nil))))
         Some(sel) => {
             let SelectedSyntax(exp, _, _, _) = sel
-            let SyntaxExport(sid, _, _, _, parts, rhs, _) = exp
-            let expr_args = syntax_args_to_exprs((args, sp))
-            apply_syntax_rhs((sid, parts, rhs, expr_args, sp, env, st))
+            expand_captured_invocation((exp, args, sp, context, env, st))
         }
     }
+}
+
+expand_captured_invocation : (SyntaxExport, List<A.SyntaxArg>, ByteSpan, A.SyntaxContext, MatcherEnv, ExpandState) -> (A.Expr, ExpandState)
+expand_captured_invocation (exp, args, span, context, env, st) = {
+    let (output, updated) = expand_syntax_tokens((exp, args, span, context, env, st))
+    match output {
+        None => (A.ExprUnit(span), updated)
+        Some(tokens) => expand_generated_expression((tokens, span, env, updated, expansion_definition((exp, st))))
+    }
+}
+
+expand_syntax_tokens : (SyntaxExport, List<A.SyntaxArg>, ByteSpan, A.SyntaxContext, MatcherEnv, ExpandState) -> (Option<List<A.SurfaceToken>>, ExpandState)
+expand_syntax_tokens (exp, args, span, caller, env, st) = {
+    let SyntaxExport(sid, _, style, _, parts, rhs, definition) = exp
+    let ExpandState(next, _, _, modules) = st
+    match compare_int((next, 256)) {
+        Lt => {
+            let (mark, updated) = record_expansion((st, sid, span))
+            let SyntaxId(owner, _) = sid
+            let context = A.DefinitionContext(owner, mark)
+            match rhs {
+                A.SyntaxTemplate(tokens, _) => match Template.render((style, parts, args, tokens, context, span)) {
+                    Some(rendered) => (Some(rendered), updated)
+                    None => (None, add_diag((updated, SyntaxDiagnostic("syntax.invalid-template", span, Nil))))
+                }
+                A.SyntaxTransformer(_, _) => match SC.find_transformer((sid, modules)) {
+                    None => (None, add_diag((updated, SyntaxDiagnostic("syntax.invalid-transformer", span, Nil))))
+                    Some(transformer) => execute_transformer((transformer, args, span, definition, context, env, caller, updated))
+                }
+            }
+        }
+        _ => (None, add_diag((st, SE.SyntaxResourceDiagnostic)))
+    }
+}
+
+execute_transformer : (SC.Transformer, List<A.SyntaxArg>, ByteSpan, ByteSpan, A.SyntaxContext, MatcherEnv, A.SyntaxContext, ExpandState) -> (Option<List<A.SurfaceToken>>, ExpandState)
+execute_transformer (transformer, args, span, definition, context, env, caller, st) = {
+    let SC.Transformer(_, binder, validated, file) = transformer
+    let input = Host.make_input((capture_list(args), span, definition, context, env, caller))
+    let result = M.eval_transformer((validated, binder, input, span, 100000))
+    finish_transformer((result, span, definition, file, context, st))
+}
+
+finish_transformer : (V.EvalOutcome, ByteSpan, ByteSpan, String, A.SyntaxContext, ExpandState) -> (Option<List<A.SurfaceToken>>, ExpandState)
+finish_transformer (outcome, span, definition, file, context, st) = match outcome {
+    V.EvalFailed(_, _, _) => (None, add_diag((st, SyntaxDiagnostic("syntax.transformer-failed", span, Nil))))
+    V.EvalOk(value, _, _) => match Host.decode_result((value, span, context)) {
+        Host.HostExpanded(tokens) => (Some(tokens), st)
+        Host.HostAuthoredRejection(message, primary, from_definition, related) => {
+            let provider = match from_definition {
+                true => Some(file)
+                false => None
+            }
+            (None, add_diag((st, SE.SyntaxAuthoredDiagnostic(message, provider, primary, related))))
+        }
+        Host.HostRejected(reason, primary) => (None, add_diag((st, transformer_diagnostic((reason, primary, file, definition, span)))))
+    }
+}
+
+expansion_failure : (ExpandState, ByteSpan, String) -> (A.Expr, ExpandState)
+expansion_failure (st, span, code) = (A.ExprUnit(span), add_diag((st, SyntaxDiagnostic(code, span, Nil))))
+
+expand_generated_expression : (List<A.SurfaceToken>, ByteSpan, MatcherEnv, ExpandState, Option<(String, ByteSpan)>) -> (A.Expr, ExpandState)
+expand_generated_expression (tokens, span, env, st, provider) = {
+    let lexed = T.Lexed(output_tokens((tokens, span)), Nil)
+    let parsed = parse_expression_fragment((lexed, env))
+    match project_expression_fragment(parsed) {
+        Some(expr) => expand_expr((expr, env, st))
+        None => (A.ExprUnit(span), add_diag((st, generated_expression_failure((parsed, tokens, span, provider)))))
+    }
+}
+
+expansion_definition : (SyntaxExport, ExpandState) -> Option<(String, ByteSpan)>
+expansion_definition (exp, st) = {
+    let SyntaxExport(sid, _, _, _, _, _, definition) = exp
+    let ExpandState(_, _, _, modules) = st
+    match SC.find_transformer((sid, modules)) {
+        Some(SC.Transformer(_, _, _, file)) => Some((file, definition))
+        None => None
+    }
+}
+
+generated_expression_failure : (CST.Parsed, List<A.SurfaceToken>, ByteSpan, Option<(String, ByteSpan)>) -> SyntaxDiagnostic
+generated_expression_failure (parsed, tokens, invocation, provider) = {
+    let CST.Parsed(_, _, diags, _, _) = parsed
+    match diags {
+        Nil => SyntaxDiagnostic("syntax.invalid-output", invocation, Nil)
+        Cons(CST.ParseDiagnostic(reason, span, _, found, _, _), _) => {
+            let primary = match found {
+                Some(T.EndOfFile) => final_output_span((tokens, span))
+                _ => span
+            }
+            match provider {
+                None => SyntaxDiagnostic(reason, primary, Nil)
+                Some((file, definition)) => transformer_diagnostic((reason, primary, file, definition, invocation))
+            }
+        }
+    }
+}
+
+final_output_span : (List<A.SurfaceToken>, ByteSpan) -> ByteSpan
+final_output_span (tokens, current) = match tokens {
+    Nil => current
+    Cons(A.SurfaceToken(_, span, _), rest) => final_output_span((rest, span))
+}
+
+transformer_diagnostic : (String, ByteSpan, String, ByteSpan, ByteSpan) -> SyntaxDiagnostic
+transformer_diagnostic (reason, primary, file, definition, invocation) = match S.equal((reason, "syntax.expansion-resource")) {
+    true => SyntaxDiagnostic("syntax.transformer-failed", invocation, Nil)
+    false => {
+        let ByteSpan(start, stop) = primary
+        let ByteSpan(lo, hi) = definition
+        match (I.equal((start, lo)), I.equal((stop, hi))) {
+            (true, true) => SE.SyntaxDependencyDiagnostic(reason, file, definition)
+            _ => SyntaxDiagnostic(reason, primary, Nil)
+        }
+    }
+}
+
+output_tokens : (List<A.SurfaceToken>, ByteSpan) -> List<T.Token>
+output_tokens (tokens, fallback) = match tokens {
+    Nil => Cons(T.Token(T.EndOfFile, fallback), Nil)
+    Cons(A.SurfaceToken(kind, span, context), rest) => {
+        let token = T.ContextToken(kind, span, token_context(context))
+        Cons(token, output_tokens((rest, fallback)))
+    }
+}
+
+token_context : A.SyntaxContext -> T.TokenContext
+token_context A.SourceContext = T.PlainContext
+token_context (A.DefinitionContext(owner, mark)) = T.DefinitionTokenContext(owner, mark)
+token_context (A.FreshContext(mark)) = T.FreshTokenContext(mark)
+
+capture_list : List<A.SyntaxArg> -> List<Host.Capture>
+capture_list args = match args {
+    Nil => Nil
+    Cons(arg, rest) => Cons(capture_argument(arg), capture_list(rest))
+}
+
+capture_argument : A.SyntaxArg -> Host.Capture
+capture_argument arg = match arg {
+    A.SyntaxArgRepeated(args, _) => Host.CapturedRepeat(capture_list(args))
+    A.SyntaxArgCaptured(inner, tokens, span) => capture_leaf((inner, tokens, span))
+    A.SyntaxArgIdent(name) => Host.CapturedIdentifier(name)
+    A.SyntaxArgTokens(tokens, span) => Host.CapturedExpression(tokens, span)
+    A.SyntaxArgDecl(tokens, span) => Host.CapturedDeclaration(tokens, span)
+    _ => Host.CapturedRepeat(Nil)
+}
+
+capture_leaf : (A.SyntaxArg, List<A.SurfaceToken>, ByteSpan) -> Host.Capture
+capture_leaf (arg, tokens, span) = match arg {
+    A.SyntaxArgIdent(name) => Host.CapturedIdentifier(name)
+    A.SyntaxArgType(_, _) => Host.CapturedType(tokens, span)
+    A.SyntaxArgPattern(_, _) => Host.CapturedPattern(tokens, span)
+    A.SyntaxArgDecl(_, _) => Host.CapturedDeclaration(tokens, span)
+    _ => Host.CapturedExpression(tokens, span)
 }
 
 expand_infix_expr : (A.InfixOp, A.Expr, A.Expr, ByteSpan, A.SyntaxContext, MatcherEnv, ExpandState) -> (A.Expr, ExpandState)
-expand_infix_expr (op, l, r, sp, ctx, env, st) = match lookup_infix_syntax((env, op)) {
-    None => {
-        let (l2, st1) = expand_expr((l, env, st))
-        let (r2, st2) = expand_expr((r, env, st1))
-        (A.ExprInfix(op, l2, r2, sp, ctx), st2)
-    }
-    Some(sel) => {
-        let SelectedSyntax(exp, _, _, _) = sel
-        let SyntaxExport(sid, _, _, _, parts, rhs, _) = exp
-        apply_syntax_rhs((sid, parts, rhs, Cons(l, Cons(r, Nil)), sp, env, st))
-    }
-}
-
-apply_syntax_rhs : (SyntaxId, List<A.SyntaxMatcherPart>, A.SyntaxRhs, List<A.Expr>, ByteSpan, MatcherEnv, ExpandState) -> (A.Expr, ExpandState)
-apply_syntax_rhs (sid, parts, rhs, args, sp, env, st) = match rhs {
-    A.SyntaxTransformer(_, tsp) => (A.ExprUnit(sp), add_diag((st, SyntaxDiagnostic("syntax.procedural-transformer-unsupported", sp, Cons(tsp, Nil)))))
-    A.SyntaxTemplate(template_tokens, _) => {
-        let (intro_id, st1) = record_expansion((st, sid, sp))
-        let SyntaxId(def_mod, _) = sid
-        let def_ctx = A.DefinitionContext(def_mod, intro_id)
-        let cap_names = collect_capture_names(parts)
-        let bindings = zip_captures((cap_names, args))
-        let instantiated = instantiate_template((template_tokens, bindings, def_ctx, sp))
-        expand_expr((instantiated, env, st1))
-    }
-}
-
-type CaptureBinding = CaptureBinding(String, A.Expr)
-
-count_matcher_captures : List<A.SyntaxMatcherPart> -> Int
-count_matcher_captures parts = count_captures_acc((parts, 0))
-
-count_captures_acc : (List<A.SyntaxMatcherPart>, Int) -> Int
-count_captures_acc (parts, acc) = match parts {
-    Nil => acc
-    Cons(p, rest) => match p {
-        A.MatcherCapture(_, _, _) => count_captures_acc((rest, I.add((acc, 1))))
-        _ => count_captures_acc((rest, acc))
-    }
-}
-
-collect_capture_names : List<A.SyntaxMatcherPart> -> List<String>
-collect_capture_names parts = reverse(collect_capture_names_acc((parts, Nil)))
-
-collect_capture_names_acc : (List<A.SyntaxMatcherPart>, List<String>) -> List<String>
-collect_capture_names_acc (parts, acc) = match parts {
-    Nil => acc
-    Cons(p, rest) => match p {
-        A.MatcherCapture(sn, _, _) => {
-            let A.SpannedName(w, _, _) = sn
-            collect_capture_names_acc((rest, Cons(w, acc)))
-        }
-        _ => collect_capture_names_acc((rest, acc))
-    }
-}
-
-zip_captures : (List<String>, List<A.Expr>) -> List<CaptureBinding>
-zip_captures (names, args) = match names {
-    Nil => Nil
-    Cons(n, nrest) => match args {
-        Nil => Nil
-        Cons(a, arest) => Cons(CaptureBinding(n, a), zip_captures((nrest, arest)))
-    }
-}
-
-lookup_capture : (List<CaptureBinding>, String) -> Option<A.Expr>
-lookup_capture (bindings, name) = match bindings {
-    Nil => None
-    Cons(b, rest) => {
-        let CaptureBinding(bn, expr) = b
-        match S.equal((bn, name)) {
-            true => Some(expr)
-            false => lookup_capture((rest, name))
-        }
-    }
-}
-
-/// Instantiates a simple template token stream into a hygiene-tagged expression,
-/// preserving caller context on spliced captures and tagging template literals with `def_ctx`.
-instantiate_template : (List<A.SurfaceToken>, List<CaptureBinding>, A.SyntaxContext, ByteSpan) -> A.Expr
-instantiate_template (tokens, bindings, def_ctx, sp) = {
-    let atoms = instantiate_atoms((tokens, bindings, def_ctx, Nil))
-    fold_template_atoms((reverse(atoms), sp))
-}
-
-instantiate_atoms : (List<A.SurfaceToken>, List<CaptureBinding>, A.SyntaxContext, List<A.Expr>) -> List<A.Expr>
-instantiate_atoms (tokens, bindings, def_ctx, acc) = match tokens {
-    Nil => acc
-    Cons(st, rest) => {
-        let A.SurfaceToken(kind, tsp, _) = st
-        let (tag, payload) = T.kind_tag_and_payload(kind)
-        match S.equal((tag, "Dollar")) {
-            true => instantiate_splice((rest, bindings, def_ctx, tsp, acc))
-            false => instantiate_atoms((rest, bindings, def_ctx, push_literal_atom((tag, payload, tsp, def_ctx, acc))))
-        }
-    }
-}
-
-instantiate_splice : (List<A.SurfaceToken>, List<CaptureBinding>, A.SyntaxContext, ByteSpan, List<A.Expr>) -> List<A.Expr>
-instantiate_splice (rest, bindings, def_ctx, tsp, acc) = match rest {
-    Nil => acc
-    Cons(nt, rest2) => {
-        let A.SurfaceToken(nkind, _, _) = nt
-        let (_, npayload) = T.kind_tag_and_payload(nkind)
-        let spliced = match npayload {
-            Some(cap_name) => match lookup_capture((bindings, cap_name)) {
-                Some(expr) => A.ExprParen(expr, tsp)
-                None => A.ExprUnit(tsp)
-            }
-            None => A.ExprUnit(tsp)
-        }
-        instantiate_atoms((rest2, bindings, def_ctx, Cons(spliced, acc)))
-    }
-}
-
-push_literal_atom : (String, Option<String>, ByteSpan, A.SyntaxContext, List<A.Expr>) -> List<A.Expr>
-push_literal_atom (tag, payload, tsp, def_ctx, acc) = match S.equal((tag, "Identifier")) {
-    true => Cons(A.ExprVar(A.Unqualified(A.SpannedName(opt_s(payload), tsp, def_ctx))), acc)
-    false => match S.equal((tag, "UpperIdentifier")) {
-        true => Cons(A.ExprVar(A.Unqualified(A.SpannedName(opt_s(payload), tsp, def_ctx))), acc)
-        false => push_literal_atom_1((tag, payload, tsp, acc))
-    }
-}
-
-push_literal_atom_1 : (String, Option<String>, ByteSpan, List<A.Expr>) -> List<A.Expr>
-push_literal_atom_1 (tag, payload, tsp, acc) = match S.equal((tag, "Integer")) {
-    true => Cons(A.ExprInt(opt_s(payload), tsp), acc)
-    false => match S.equal((tag, "True")) {
-        true => Cons(A.ExprBool(true, tsp), acc)
-        false => match S.equal((tag, "False")) {
-            true => Cons(A.ExprBool(false, tsp), acc)
-            false => acc
-        }
-    }
-}
-
-fold_template_atoms : (List<A.Expr>, ByteSpan) -> A.Expr
-fold_template_atoms (atoms, sp) = match atoms {
-    Nil => A.ExprUnit(sp)
-    Cons(first, rest) => fold_app_atoms((first, rest, sp))
-}
-
-fold_app_atoms : (A.Expr, List<A.Expr>, ByteSpan) -> A.Expr
-fold_app_atoms (head, rest, sp) = match rest {
-    Nil => head
-    Cons(arg, tail) => fold_app_atoms((A.ExprApp(head, arg, sp), tail, sp))
-}
-
-syntax_args_to_exprs : (List<A.SyntaxArg>, ByteSpan) -> List<A.Expr>
-syntax_args_to_exprs (args, sp) = reverse(syntax_args_to_exprs_acc((args, sp, Nil)))
-
-syntax_args_to_exprs_acc : (List<A.SyntaxArg>, ByteSpan, List<A.Expr>) -> List<A.Expr>
-syntax_args_to_exprs_acc (args, sp, acc) = match args {
-    Nil => acc
-    Cons(arg, rest) => match arg {
-        A.SyntaxArgExpr(e, _) => syntax_args_to_exprs_acc((rest, sp, Cons(e, acc)))
-        A.SyntaxArgIdent(sn) => syntax_args_to_exprs_acc((rest, sp, Cons(A.ExprVar(A.Unqualified(sn)), acc)))
-        _ => syntax_args_to_exprs_acc((rest, sp, Cons(A.ExprUnit(sp), acc)))
-    }
+expand_infix_expr (op, left, right, span, context, env, st) = {
+    let (new_left, left_done) = expand_expr((left, env, st))
+    let (new_right, right_done) = expand_expr((right, env, left_done))
+    (A.ExprInfix(op, new_left, new_right, span, context), right_done)
 }
 
 expand_expr_list : (List<A.Expr>, MatcherEnv, ExpandState, List<A.Expr>) -> (List<A.Expr>, ExpandState)
@@ -444,10 +516,4 @@ expand_match_arms (arms, env, st, acc) = match arms {
         let (body2, st2) = expand_expr((body, env, st))
         expand_match_arms((rest, env, st2, Cons(A.MatchArm(pat, body2, sp), acc)))
     }
-}
-
-opt_s : Option<String> -> String
-opt_s opt = match opt {
-    Some(s) => s
-    None => ""
 }

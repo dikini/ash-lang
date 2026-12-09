@@ -12,9 +12,11 @@ import @stage1.module.diagnostic_render as DR
 /// Fields: `(reason, responsibility, primary_opt)` where `primary_opt = Some((path, ByteSpan))`.
 pub type LoadDiagnostic = LoadDiagnostic(String, String, Option<(String, ByteSpan)>)
     | LoadTypeDiagnostic(String, DR.SourceContext, FM.NameTable, T.TypeDiagnostic)
+    | LoadSyntaxRejection(String, String, ByteSpan, List<ByteSpan>)
 
 pub diagnostic_fields : LoadDiagnostic -> (String, String, Option<(String, ByteSpan)>)
 diagnostic_fields (LoadDiagnostic(reason, owner, primary)) = (reason, owner, primary)
+diagnostic_fields (LoadSyntaxRejection(path, _, span, _)) = ("syntax.rejected", "source", Some((path, span)))
 diagnostic_fields (LoadTypeDiagnostic(path, _, _, diagnostic)) = {
     let T.TypeDiagnostic(reason, span, _, _, _, _) = diagnostic
     (reason, "source", Some((path, span)))

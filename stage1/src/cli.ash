@@ -291,6 +291,7 @@ human_diagnostic (cwd, diag) = {
             let end = concat(("\nreason: ", concat((reason, "\n"))))
             concat((prefix, concat((message, end))))
         }
+        LD.LoadSyntaxRejection(_, message, _, _) => concat((prefix, concat((" ", concat((message, "\nreason: syntax.rejected\n"))))))
         _ => concat((prefix, concat((" ", concat((reason, "\n"))))))
     }
 }

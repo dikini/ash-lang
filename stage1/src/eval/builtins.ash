@@ -11,6 +11,7 @@ import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.eval.value as V
+import @stage1.expand.host as SH
 
 /// Outcome of applying one builtin or infix primitive.
 pub type PrimOutcome =
@@ -18,6 +19,40 @@ pub type PrimOutcome =
     | PrimErr(V.RuntimeFailure)
     | PrimI32Overflow(ByteSpan)
     | PrimInvokeThunk(V.RuntimeValue, ByteSpan)
+
+/// Syntax operations are present only in a compile-time evaluator environment.
+pub syntax_env_entries : Unit -> List<(ID.BinderId, V.RuntimeValue)>
+syntax_env_entries () = syntax_entries_from(19)
+
+syntax_entries_from : Int -> List<(ID.BinderId, V.RuntimeValue)>
+syntax_entries_from ordinal = match I.equal((ordinal, 0)) {
+    true => Nil
+    false => Cons((ID.syntax_binder(ordinal), V.VBuiltin(V.BSyntax(ordinal))), syntax_entries_from(sub_int((ordinal, 1))))
+}
+
+/// Dispatches one checked syntax service using the current invocation step.
+pub apply_syntax : (Int, V.RuntimeValue, ByteSpan, Int) -> PrimOutcome
+apply_syntax (ordinal, arg, sp, step) = match SH.apply_service((ordinal, arg, step)) {
+    SH.ServiceOk(value) => PrimOk(value)
+    SH.ServiceFailed(reason) => PrimErr(V.RuntimeFailure(reason, sp, "Compiler syntax service rejected its argument"))
+}
+
+pub quote_env_entries : V.RuntimeValue -> List<(ID.BinderId, V.RuntimeValue)>
+quote_env_entries input = match input {
+    V.VSyntaxInput(_, span, _, A.DefinitionContext(_, mark), _, _) => {
+        let literal = (ID.syntax_binder(20), V.VBuiltin(V.BQuote(20, span, mark)))
+        let join = (ID.syntax_binder(21), V.VBuiltin(V.BQuote(21, span, mark)))
+        let protect = (ID.syntax_binder(22), V.VBuiltin(V.BQuote(22, span, mark)))
+        Cons(literal, Cons(join, Cons(protect, Nil)))
+    }
+    _ => Nil
+}
+
+pub apply_quote : (Int, V.RuntimeValue, ByteSpan, Int) -> PrimOutcome
+apply_quote (ordinal, arg, span, mark) = match SH.apply_quote((ordinal, arg, span, mark)) {
+    SH.ServiceOk(value) => PrimOk(value)
+    SH.ServiceFailed(reason) => PrimErr(V.RuntimeFailure(reason, span, "Compiler quotation construction failed"))
+}
 
 machine_env_entries : Unit -> List<(ID.BinderId, V.RuntimeValue)>
 machine_env_entries () = {
@@ -492,5 +527,7 @@ apply_builtin (op, arg, sp) = match op {
     V.BStringFromUtf8 => apply_string_builtin((op, arg, sp))
     V.BStringByteLength => apply_string_builtin((op, arg, sp))
     V.BStringEqual => apply_string_builtin((op, arg, sp))
+    V.BSyntax(_) => PrimErr(V.RuntimeFailure("runtime.unhandled-syntax-operation", sp, "Syntax services require a transformer invocation"))
+    V.BQuote(_, _, _) => PrimErr(V.RuntimeFailure("runtime.foreign-binding", sp, "Quotation requires a syntax transformer invocation"))
     _ => apply_machine_builtin((op, arg, sp))
 }

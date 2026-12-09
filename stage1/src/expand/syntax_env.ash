@@ -4,6 +4,7 @@ import @builtin.string as S
 import @std.core.option (Option, None, Some)
 import @std.data.list (List, Nil, Cons, reverse)
 import @stage1.source (ByteSpan)
+import @stage1.lex.token as T
 import @stage1.surface.ast as A
 import @stage1.module.header (CanonicalModulePath, PathOutcome, PathOk, PathErr, canonical_path_equal, canonicalize_module_path)
 
@@ -20,10 +21,13 @@ pub type DependencySyntaxTable = DependencySyntaxTable(CanonicalModulePath, List
 pub type SelectedSyntax = SelectedSyntax(SyntaxExport, String, ByteSpan, Bool)
 
 /// Immutable imported matcher environment handed to body parsing and expansion.
-pub type MatcherEnv = MatcherEnv(List<SelectedSyntax>)
+pub type MatcherEnv = MatcherEnv(List<SelectedSyntax>, List<(Int, List<SelectedSyntax>)>)
 
 /// Structured failure during syntax selection or expansion.
 pub type SyntaxDiagnostic = SyntaxDiagnostic(String, ByteSpan, List<ByteSpan>)
+    | SyntaxDependencyDiagnostic(String, String, ByteSpan)
+    | SyntaxAuthoredDiagnostic(String, Option<String>, ByteSpan, List<ByteSpan>)
+    | SyntaxResourceDiagnostic
 
 pub type MatcherEnvOutcome =
     MatcherEnvOk(MatcherEnv)
@@ -31,11 +35,11 @@ pub type MatcherEnvOutcome =
 
 /// Empty matcher environment.
 pub empty_matcher_env : Unit -> MatcherEnv
-empty_matcher_env () = MatcherEnv(Nil)
+empty_matcher_env () = MatcherEnv(Nil, Nil)
 
 /// Returns whether `name` is reserved by a selected named syntax matcher in `env`.
 pub is_reserved_syntax_name : (MatcherEnv, String) -> Bool
-is_reserved_syntax_name (MatcherEnv(entries), name) = has_named_entry((entries, name))
+is_reserved_syntax_name (MatcherEnv(entries, _), name) = has_named_entry((entries, name))
 
 has_named_entry : (List<SelectedSyntax>, String) -> Bool
 has_named_entry (entries, name) = match entries {
@@ -55,7 +59,42 @@ has_named_entry (entries, name) = match entries {
 
 /// Looks up a selected named syntax entry by its local leading spelling.
 pub lookup_named_syntax : (MatcherEnv, String) -> Option<SelectedSyntax>
-lookup_named_syntax (MatcherEnv(entries), name) = find_named_entry((entries, name))
+lookup_named_syntax (MatcherEnv(entries, _), name) = find_named_entry((entries, name))
+
+/// Attach the imported syntax selections of each checked defining module.
+pub with_definition_matchers : (MatcherEnv, List<(Int, MatcherEnv)>) -> MatcherEnv
+with_definition_matchers (MatcherEnv(entries, _), views) = MatcherEnv(entries, matcher_view_entries(views))
+
+matcher_view_entries : List<(Int, MatcherEnv)> -> List<(Int, List<SelectedSyntax>)>
+matcher_view_entries views = match views {
+    Nil => Nil
+    Cons((owner, MatcherEnv(entries, _)), rest) => Cons((owner, entries), matcher_view_entries(rest))
+}
+
+pub lookup_named_syntax_context : (MatcherEnv, String, T.TokenContext) -> Option<SelectedSyntax>
+lookup_named_syntax_context (env, name, context) = lookup_named_syntax((context_matchers((env, context)), name))
+
+pub lookup_infix_syntax_context : (MatcherEnv, A.InfixOp, T.TokenContext) -> Option<SelectedSyntax>
+lookup_infix_syntax_context (env, op, context) = lookup_infix_syntax((context_matchers((env, context)), op))
+
+context_matchers : (MatcherEnv, T.TokenContext) -> MatcherEnv
+context_matchers (env, context) = match context {
+    T.PlainContext => env
+    T.FreshTokenContext(_) => empty_matcher_env(())
+    T.DefinitionTokenContext(owner, _) => {
+        let MatcherEnv(_, views) = env
+        find_definition_matchers((views, owner))
+    }
+}
+
+find_definition_matchers : (List<(Int, List<SelectedSyntax>)>, Int) -> MatcherEnv
+find_definition_matchers (views, owner) = match views {
+    Nil => empty_matcher_env(())
+    Cons((mid, entries), rest) => match I.equal((mid, owner)) {
+        true => MatcherEnv(entries, Nil)
+        false => find_definition_matchers((rest, owner))
+    }
+}
 
 find_named_entry : (List<SelectedSyntax>, String) -> Option<SelectedSyntax>
 find_named_entry (entries, name) = match entries {
@@ -75,7 +114,7 @@ find_named_entry (entries, name) = match entries {
 
 /// Looks up the selected infix binding for `op`, if any.
 pub lookup_infix_syntax : (MatcherEnv, A.InfixOp) -> Option<SelectedSyntax>
-lookup_infix_syntax (MatcherEnv(entries), op) = find_infix_entry((entries, op))
+lookup_infix_syntax (MatcherEnv(entries, _), op) = find_infix_entry((entries, op))
 
 find_infix_entry : (List<SelectedSyntax>, A.InfixOp) -> Option<SelectedSyntax>
 find_infix_entry (entries, op) = match entries {
@@ -96,7 +135,7 @@ build_matcher_env (imports, current_dir, implicit_prelude, dep_tables) = {
     let (entries, diags) = collect_import_syntax((imports, current_dir, dep_tables, implicit_prelude, Nil))
     match diags {
         Cons(_, _) => MatcherEnvFailed(reverse(diags))
-        Nil => MatcherEnvOk(MatcherEnv(reverse(entries)))
+        Nil => MatcherEnvOk(MatcherEnv(reverse(entries), Nil))
     }
 }
 

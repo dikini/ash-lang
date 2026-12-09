@@ -14,18 +14,20 @@ import @stage1.source (ByteSpan)
 import @stage1.lex.token as TK
 import @stage1.lex.lexer (lex_bytes)
 import @stage1.parse.cst as CST
-import @stage1.parse.parser (parse)
+import @stage1.parse.parser (parse_with_matchers)
 import @stage1.surface.ast as A
 import @stage1.surface.project as PR
 import @stage1.module.header as H
 import @stage1.module.entry (source_entry_failure)
-import @stage1.module.diag (LoadDiagnostic, LoadTypeDiagnostic, LoadOutcome, LoadOk, LoadFailed, diagnostic_fields)
+import @stage1.module.diag (LoadDiagnostic, LoadTypeDiagnostic, LoadSyntaxRejection, LoadOutcome, LoadOk, LoadFailed, diagnostic_fields)
 import @stage1.module.diagnostic_render as DR
 import @stage1.expand.syntax_env as SE
+import @stage1.expand.compiled as SC
 import @stage1.expand.expand as EX
 import @stage1.resolve.ids as ID
 import @stage1.resolve.resolved as R
-import @stage1.resolve.resolve (resolve_module)
+import @stage1.resolve.resolve (resolve_module_with_syntax)
+import @stage1.resolve.env (DefinitionView)
 import @stage1.types.ty as T
 import @stage1.types.env as E
 import @stage1.types.module_check as MC
@@ -322,11 +324,23 @@ mod_diags_to_load (path, ds) = match ds {
 syntax_diags_to_load : (String, List<SE.SyntaxDiagnostic>) -> List<LoadDiagnostic>
 syntax_diags_to_load (path, ds) = match ds {
     Nil => Nil
-    Cons(d, rest) => {
-        let SE.SyntaxDiagnostic(reason, sp, _) = d
-        Cons(LoadDiagnostic(reason, "source", Some((path, sp))), syntax_diags_to_load((path, rest)))
-    }
+    Cons(d, rest) => Cons(syntax_diag_to_load((path, d)), syntax_diags_to_load((path, rest)))
 }
+
+syntax_diag_to_load : (String, SE.SyntaxDiagnostic) -> LoadDiagnostic
+syntax_diag_to_load (path, SE.SyntaxDiagnostic(reason, sp, _)) = {
+    let owner = match S.equal((reason, "syntax.transformer-failed")) {
+        true => "compiler"
+        false => "source"
+    }
+    LoadDiagnostic(reason, owner, Some((path, sp)))
+}
+syntax_diag_to_load (_, SE.SyntaxDependencyDiagnostic(reason, path, sp)) = LoadDiagnostic(reason, "source", Some((path, sp)))
+syntax_diag_to_load (path, SE.SyntaxAuthoredDiagnostic(message, provider, sp, related)) = match provider {
+    Some(file) => LoadSyntaxRejection(file, message, sp, related)
+    None => LoadSyntaxRejection(path, message, sp, related)
+}
+syntax_diag_to_load (_, SE.SyntaxResourceDiagnostic) = LoadDiagnostic("internal.resource.syntax-work", "compiler", None)
 
 resolve_diags_to_load : (String, List<R.ResolveDiagnostic>) -> List<LoadDiagnostic>
 resolve_diags_to_load (path, ds) = match ds {
@@ -478,53 +492,109 @@ next_mod_ordinal n = {
 }
 
 type CompileOneOutcome =
-    CompileOneOk(E.CheckedModuleExport, FM.NameTable)
+    CompileOneOk(E.CheckedModuleExport, FM.NameTable, SC.CheckedSyntax)
     | CompileOneErr(List<LoadDiagnostic>)
 
-check_resolved_one : (String, R.ResolvedModule, List<E.CheckedModuleExport>, FM.NameTable, A.SurfaceModule, DR.SourceContext) -> CompileOneOutcome
-check_resolved_one (file_path, rmod, checked_deps, nt, surface, context) = {
+check_resolved_one : (String, R.ResolvedModule, List<E.CheckedModuleExport>, FM.NameTable, A.SurfaceModule, DR.SourceContext, SE.MatcherEnv, DefinitionView, List<ID.ModuleId>) -> CompileOneOutcome
+check_resolved_one (file_path, rmod, checked_deps, nt, surface, context, matcher, view, owners) = {
     let R.ResolvedModule(_, rdecls, _, _, _, _) = rmod
     let nt2 = collect_decl_names((rdecls, nt))
-    match MC.check_resolved_module((source_module(context), rmod, checked_deps)) {
+    let A.SurfaceModule(_, surface_decls, _) = surface
+    match MC.check_resolved_module_with_syntax((source_module(context), rmod, checked_deps, owners, publishes_syntax(surface_decls))) {
         MC.CheckFailed(tds) => CompileOneErr(type_diags_to_load((file_path, context, nt2, tds)))
-        MC.Checked(exp) => admit_checked_source((file_path, rdecls, surface, exp, nt2, context))
+        MC.Checked(exp) => admit_checked_source((file_path, rdecls, surface, exp, nt2, context, checked_deps, matcher, view))
     }
+}
+
+publishes_syntax : List<A.Decl> -> Bool
+publishes_syntax decls = match decls {
+    Nil => false
+    Cons(A.DeclSyntax(A.Public, _, _, _, _, _), _) => true
+    Cons(_, rest) => publishes_syntax(rest)
 }
 
 source_module : DR.SourceContext -> H.CanonicalModulePath
 source_module (DR.SourceContext(_, mp, _, _, _, _)) = mp
 
-admit_checked_source : (String, List<R.ResolvedDecl>, A.SurfaceModule, E.CheckedModuleExport, FM.NameTable, DR.SourceContext) -> CompileOneOutcome
-admit_checked_source (path, decls, surface, exp, names, context) = {
-    let DR.SourceContext(_, mp, _, raw, _, _) = context
-    admit_source_entry((mp, path, decls, surface, B.length(raw), exp, names))
+admit_checked_source : (String, List<R.ResolvedDecl>, A.SurfaceModule, E.CheckedModuleExport, FM.NameTable, DR.SourceContext, List<E.CheckedModuleExport>, SE.MatcherEnv, DefinitionView) -> CompileOneOutcome
+admit_checked_source (path, decls, surface, exp, names, context, deps, matcher, view) = {
+    let DR.SourceContext(mid, mp, _, raw, _, _) = context
+    match admit_source_entry((mp, path, decls, surface, B.length(raw))) {
+        Some(diag) => CompileOneErr(Cons(diag, Nil))
+        None => publish_checked_syntax((mp, path, mid, surface, exp, names, deps, matcher, view))
+    }
 }
 
-admit_source_entry : (H.CanonicalModulePath, String, List<R.ResolvedDecl>, A.SurfaceModule, Int, E.CheckedModuleExport, FM.NameTable) -> CompileOneOutcome
-admit_source_entry (mp, path, rdecls, surface, file_len, exp, nt) = match mp {
+publish_checked_syntax : (H.CanonicalModulePath, String, ID.ModuleId, A.SurfaceModule, E.CheckedModuleExport, FM.NameTable, List<E.CheckedModuleExport>, SE.MatcherEnv, DefinitionView) -> CompileOneOutcome
+publish_checked_syntax (module_path, file, mid, surface, exp, names, deps, matcher, view) = {
+    let A.SurfaceModule(_, decls, _) = surface
+    let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, fragment) = exp
+    let fragments = MC.extract_fragments(deps)
+    match SC.admit((module_path, file, mid, decls, fragment, fragments, matcher, view)) {
+        SC.SyntaxChecked(published_syntax) => CompileOneOk(exp, names, published_syntax)
+        SC.SyntaxInvalid(diag) => CompileOneErr(Cons(syntax_diag_to_load((file, diag)), Nil))
+    }
+}
+
+admit_source_entry : (H.CanonicalModulePath, String, List<R.ResolvedDecl>, A.SurfaceModule, Int) -> Option<LoadDiagnostic>
+admit_source_entry (mp, path, rdecls, surface, file_len) = match mp {
     H.EntryModule(_) => {
         let A.SurfaceModule(_, decls, _) = surface
         match source_entry_failure((rdecls, decls, ByteSpan(0, file_len))) {
-            None => CompileOneOk(exp, nt)
-            Some((reason, sp)) => CompileOneErr(Cons(LoadDiagnostic(reason, "source", Some((path, sp))), Nil))
+            None => None
+            Some((reason, sp)) => Some(LoadDiagnostic(reason, "source", Some((path, sp))))
         }
     }
-    _ => CompileOneOk(exp, nt)
+    _ => None
 }
 
-compile_one_surface : (ID.ModuleId, H.CanonicalModulePath, String, List<String>, A.SurfaceModule, List<E.CheckedModuleExport>, FM.NameTable, Bytes) -> CompileOneOutcome
-compile_one_surface (mod_id, mp, file_path, mod_dir, surface, checked_deps, nt, raw) = match EX.expand_module((surface, SE.empty_matcher_env ())) {
-    EX.ExpandFailed(sds) => CompileOneErr(syntax_diags_to_load((file_path, sds)))
-    EX.ExpandedModule(expanded, _) => {
-        let summaries = alias_same_root_summaries((module_root_name(mp), MC.extract_summaries(checked_deps)))
-        match resolve_module((mod_id, expanded, mod_dir, summaries)) {
-            R.ResolveFailed(rds) => CompileOneErr(resolve_diags_to_load((file_path, rds)))
-            R.Resolved(rmod) => {
-                let A.SurfaceModule(header, _, _) = expanded
-                let A.ModuleHeader(_, imports) = header
-                let context = DR.SourceContext(mod_id, mp, mod_dir, raw, imports, summaries)
-                check_resolved_one((file_path, rmod, checked_deps, nt, expanded, context))
-            }
+compile_one_surface : (ID.ModuleId, LoadedSource, A.SurfaceModule, List<E.CheckedModuleExport>, FM.NameTable, SE.MatcherEnv, List<SC.CheckedSyntax>) -> CompileOneOutcome
+compile_one_surface (mod_id, source, surface, checked_deps, nt, matcher, published_syntax) = {
+    let LoadedSource(mp, file_path, mod_dir, raw, _, _) = source
+    let selected = SE.with_definition_matchers((matcher, SC.matcher_views(published_syntax)))
+    match EX.expand_checked_module((surface, selected, published_syntax)) {
+        EX.ExpandFailed(sds) => CompileOneErr(syntax_diags_to_load((file_path, sds)))
+        EX.ExpandedModule(expanded, records) => {
+            let summaries = alias_same_root_summaries((module_root_name(mp), MC.extract_summaries(checked_deps)))
+            let owners = expansion_owners((records, Nil))
+            resolve_expanded_source((source, mod_id, expanded, summaries, checked_deps, nt, matcher, SC.definition_views(published_syntax), owners))
+        }
+    }
+}
+
+expansion_owners : (List<EX.ExpansionRecord>, List<ID.ModuleId>) -> List<ID.ModuleId>
+expansion_owners (records, owners) = match records {
+    Nil => owners
+    Cons(record, rest) => {
+        let EX.ExpansionRecord(SE.SyntaxId(module_num, _), _, _) = record
+        let owner = ID.ModuleId(module_num)
+        match includes_owner((owners, owner)) {
+            true => expansion_owners((rest, owners))
+            false => expansion_owners((rest, Cons(owner, owners)))
+        }
+    }
+}
+
+includes_owner : (List<ID.ModuleId>, ID.ModuleId) -> Bool
+includes_owner (owners, owner) = match owners {
+    Nil => false
+    Cons(other, rest) => match ID.module_id_equal((owner, other)) {
+        true => true
+        false => includes_owner((rest, owner))
+    }
+}
+
+resolve_expanded_source : (LoadedSource, ID.ModuleId, A.SurfaceModule, List<ID.ModuleSummary>, List<E.CheckedModuleExport>, FM.NameTable, SE.MatcherEnv, List<DefinitionView>, List<ID.ModuleId>) -> CompileOneOutcome
+resolve_expanded_source (source, mod_id, expanded, summaries, checked_deps, nt, matcher, views, owners) = {
+    let LoadedSource(mp, file_path, mod_dir, raw, _, _) = source
+    let (resolved, view) = resolve_module_with_syntax((mod_id, expanded, mod_dir, summaries, views))
+    match resolved {
+        R.ResolveFailed(rds) => CompileOneErr(resolve_diags_to_load((file_path, rds)))
+        R.Resolved(rmod) => {
+            let A.SurfaceModule(header, _, _) = expanded
+            let A.ModuleHeader(_, imports) = header
+            let context = DR.SourceContext(mod_id, mp, mod_dir, raw, imports, summaries)
+            check_resolved_one((file_path, rmod, checked_deps, nt, expanded, context, matcher, view, owners))
         }
     }
 }
@@ -539,20 +609,46 @@ proj_failure_to_load (path, pf) = match pf {
     PR.ProjectionMalformedTree(reason, sp) => Cons(LoadDiagnostic(reason, "source", Some((path, sp))), Nil)
 }
 
-compile_one_source : (ID.ModuleId, LoadedSource, List<E.CheckedModuleExport>, FM.NameTable) -> CompileOneOutcome
-compile_one_source (mod_id, ls, checked_deps, nt) = {
-    let LoadedSource(mp, file_path, mod_dir, raw, lexed, _) = ls
-    let parsed = parse(lexed)
-    let CST.Parsed(_, lex_ds, parse_ds, _, _) = parsed
-    match parse_ds {
-        Cons(_, _) => CompileOneErr(parse_diags_to_load((file_path, parse_ds)))
-        Nil => match lex_ds {
-            Cons(_, _) => CompileOneErr(lex_diags_to_load((file_path, lex_ds)))
-            Nil => match PR.project(parsed) {
-                PR.ProjectionFailed(pf) => CompileOneErr(proj_failure_to_load((file_path, pf)))
-                PR.Projected(surface) => compile_one_surface((mod_id, mp, file_path, mod_dir, surface, checked_deps, nt, raw))
-            }
+syntax_tables : (String, List<SC.CheckedSyntax>) -> List<SE.DependencySyntaxTable>
+syntax_tables (owner_root, checked) = match checked {
+    Nil => Nil
+    Cons(mod, rest) => {
+        let SC.CheckedSyntax(table, _, _, _, _) = mod
+        let tail = syntax_tables((owner_root, rest))
+        add_syntax_table_alias((owner_root, table, tail))
+    }
+}
+
+add_syntax_table_alias : (String, SE.DependencySyntaxTable, List<SE.DependencySyntaxTable>) -> List<SE.DependencySyntaxTable>
+add_syntax_table_alias (owner_root, table, rest) = {
+    let SE.DependencySyntaxTable(path, exports) = table
+    match path {
+        H.RootedModule(root, segs) => match (S.equal((owner_root, root)), S.equal((root, ""))) {
+            (true, false) => Cons(table, Cons(SE.DependencySyntaxTable(H.RootedModule("", segs), exports), rest))
+            _ => Cons(table, rest)
         }
+        _ => Cons(table, rest)
+    }
+}
+
+compile_one_source : (ID.ModuleId, LoadedSource, List<E.CheckedModuleExport>, FM.NameTable, List<SC.CheckedSyntax>) -> CompileOneOutcome
+compile_one_source (mod_id, source, checked_deps, names, published_syntax) = {
+    let LoadedSource(mp, file, dir, _, _, discovered) = source
+    let H.DiscoveredHeader(_, _, imports, _, _) = discovered
+    let tables = syntax_tables((module_root_name(mp), published_syntax))
+    match SE.build_matcher_env((imports, dir, Nil, tables)) {
+        SE.MatcherEnvFailed(ds) => CompileOneErr(syntax_diags_to_load((file, ds)))
+        SE.MatcherEnvOk(matcher) => parse_selected_source((mod_id, source, checked_deps, names, published_syntax, matcher))
+    }
+}
+
+parse_selected_source : (ID.ModuleId, LoadedSource, List<E.CheckedModuleExport>, FM.NameTable, List<SC.CheckedSyntax>, SE.MatcherEnv) -> CompileOneOutcome
+parse_selected_source (mod_id, source, checked_deps, names, published_syntax, matcher) = {
+    let LoadedSource(_, file, _, _, lexed, _) = source
+    let parsed = parse_with_matchers((lexed, matcher))
+    match PR.project(parsed) {
+        PR.ProjectionFailed(pf) => CompileOneErr(proj_failure_to_load((file, pf)))
+        PR.Projected(surface) => compile_one_surface((mod_id, source, surface, checked_deps, names, matcher, published_syntax))
     }
 }
 
@@ -560,14 +656,14 @@ type CompileAllOutcome =
     CompileAllOk(List<E.CheckedModuleExport>, FM.NameTable)
     | CompileAllErr(List<LoadDiagnostic>)
 
-compile_ordered : (List<H.CanonicalModulePath>, List<LoadedSource>, Int, List<E.CheckedModuleExport>, FM.NameTable) -> CompileAllOutcome
-compile_ordered (paths, sources, ord, checked_acc, nt) = match paths {
+compile_ordered : (List<H.CanonicalModulePath>, List<LoadedSource>, Int, List<E.CheckedModuleExport>, FM.NameTable, List<SC.CheckedSyntax>) -> CompileAllOutcome
+compile_ordered (paths, sources, ord, checked_acc, nt, published_syntax) = match paths {
     Nil => CompileAllOk(reverse(checked_acc), nt)
     Cons(mp, rest) => match find_loaded((mp, sources)) {
-        None => compile_ordered((rest, sources, ord, checked_acc, nt))
-        Some(ls) => match compile_one_source((ID.ModuleId(ord), ls, reverse(checked_acc), nt)) {
+        None => compile_ordered((rest, sources, ord, checked_acc, nt, published_syntax))
+        Some(ls) => match compile_one_source((ID.ModuleId(ord), ls, reverse(checked_acc), nt, published_syntax)) {
             CompileOneErr(ds) => CompileAllErr(ds)
-            CompileOneOk(exp, nt2) => compile_ordered((rest, sources, next_mod_ordinal(ord), Cons(exp, checked_acc), nt2))
+            CompileOneOk(exp, nt2, published) => compile_ordered((rest, sources, next_mod_ordinal(ord), Cons(exp, checked_acc), nt2, Cons(published, published_syntax)))
         }
     }
 }
@@ -609,10 +705,19 @@ compile_failure_exit ds = match ds {
     Nil => 1
     Cons(d, rest) => {
         let (reason, _, _) = diagnostic_fields(d)
-        match S.equal((reason, "internal.resource.coverage")) {
+        match compile_resource_failure(reason) {
             true => 2
             false => compile_failure_exit(rest)
         }
+    }
+}
+
+compile_resource_failure : String -> Bool
+compile_resource_failure reason = match S.equal((reason, "internal.resource.coverage")) {
+    true => true
+    false => match S.equal((reason, "internal.resource.syntax-work")) {
+        true => true
+        false => S.equal((reason, "syntax.transformer-failed"))
     }
 }
 
@@ -621,7 +726,7 @@ compile_graph (entry_path, sources, deny_assumed) = {
     let nodes = sources_to_nodes(sources)
     match H.build_module_graph(nodes) {
         H.GraphFailed(H.ModuleDiagnostic(reason, sp, _)) => LoadFailed(1, Cons(LoadDiagnostic(reason, "source", Some((entry_path, sp))), Nil))
-        H.GraphOk(H.ModuleGraph(ordered)) => match compile_ordered((ordered, sources, 1, Nil, builtin_name_table ())) {
+        H.GraphOk(H.ModuleGraph(ordered)) => match compile_ordered((ordered, sources, 1, Nil, builtin_name_table (), Nil)) {
             CompileAllErr(ds) => LoadFailed(compile_failure_exit(ds), ds)
             CompileAllOk(exports, nt) => {
                 let frags = MC.extract_fragments(exports)

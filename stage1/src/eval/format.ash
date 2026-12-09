@@ -183,6 +183,12 @@ format_value (nt, val) = match val {
     V.VCtorFn(_) => "<function>"
     V.VClosure(_, _, _, _) => "<function>"
     V.VBuiltin(_) => "<function>"
+    V.VSyntaxInput(_, _, _, _, _, _) => "<syntax-input>"
+    V.VSyntaxOrigin(_) => "<syntax-origin>"
+    V.VSyntaxToken(_, _) => "<syntax-token>"
+    V.VSyntaxIdentifier(_) => "<syntax-identifier>"
+    V.VSyntaxFragment(_, _, _, _) => "<syntax-fragment>"
+    V.VSyntaxParseFailure(_, _) => "<syntax-parse-failure>"
 }
 
 format_ctor_value : (NameTable, ID.ConstructorId, Option<V.RuntimeValue>) -> String

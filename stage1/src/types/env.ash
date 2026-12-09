@@ -7,6 +7,7 @@ import @std.data.list (List, Nil, Cons, append, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
+import @stage1.types.compiler_syntax as Syntax
 import @stage1.types.machine_u32 as U32
 import @stage1.types.unify as U
 import @stage1.core.core as C
@@ -37,12 +38,19 @@ pub type EffectOpInfo =
     | EffectHandlerMeta(ID.EffectId, List<ID.TypeVarRecord>, ID.TypeVarRecord, ID.TypeVarRecord, ID.InterfaceId, List<T.Ty>)
     | FixedCallableMeta(ID.BinderId, List<ID.TypeVarRecord>, List<FixedSlotInfo>, T.Ty)
 
+// These exact IDs are used only after name resolution authenticates access.
+// Definition-site private signatures never appear in a public ModuleSummary.
+pub opaque type DefinitionTyping = DefinitionTyping(
+    List<NominalInfo>, List<CtorInfo>, List<MethodInfo>, List<InterfaceRule>,
+    List<EffectOpInfo>, List<(ID.BinderId, T.Scheme)>
+)
+
 /// Verified typed export metadata published by a checked dependency module (AD-0006, AD-0007).
 pub type CheckedModuleExport = CheckedModuleExport(
     ID.ModuleId,
     ID.ModuleSummary,
     List<NominalInfo>,
-    List<CtorInfo>,
+    (List<CtorInfo>, Option<DefinitionTyping>),
     List<MethodInfo>,
     List<InterfaceRule>,
     List<ImplInfo>,
@@ -61,8 +69,8 @@ pub type HandlerUse = HandlerUse(ID.BinderId, T.EffectInstanceTy)
     | ProbedCallKeys(ByteSpan, List<T.EffectInstanceTy>)
     | OpenPredicate
 
-/// Elaboration state includes the native effect dialect flag and checked local handler uses.
-pub type CheckState = CheckState(ID.ModuleId, U.Subst, Int, Int, List<T.ConstraintTy>, List<T.TypeDiagnostic>, Bool, (Bool, List<HandlerUse>))
+/// Elaboration state tracks the effect dialect, local handler uses, and lexical constructor signatures.
+pub type CheckState = CheckState(ID.ModuleId, U.Subst, Int, Int, List<T.ConstraintTy>, List<T.TypeDiagnostic>, Bool, (Bool, List<HandlerUse>, List<C.CoreCtorSig>))
 
 /// Typing environment for bidirectional elaboration.
 pub type TypeEnv = TypeEnv(
@@ -79,7 +87,7 @@ pub type TypeEnv = TypeEnv(
 )
 
 pub init_state : ID.ModuleId -> CheckState
-init_state mid = CheckState(mid, U.empty_subst (), 1, 100000, Nil, Nil, false, (false, Nil))
+init_state mid = CheckState(mid, U.empty_subst (), 1, 100000, Nil, Nil, false, (false, Nil, Nil))
 
 pub empty_env : Unit -> TypeEnv
 empty_env () = TypeEnv(Nil, Nil, Nil, Nil, Nil, Nil, Nil, Nil, T.pure_row (), ((Nil, None), false, Nil))
@@ -101,15 +109,29 @@ state_uses_assume (CheckState(_, _, _, _, _, _, ua, _)) = ua
 pub state_uses_effects : CheckState -> Bool
 state_uses_effects st = {
     let CheckState(_, _, _, _, _, _, _, effects) = st
-    let (native, _) = effects
+    let (native, _, _) = effects
     native
 }
 
 pub state_handler_uses : CheckState -> List<HandlerUse>
 state_handler_uses st = {
     let CheckState(_, _, _, _, _, _, _, effects) = st
-    let (_, uses) = effects
+    let (_, uses, _) = effects
     uses
+}
+
+pub state_lexical_ctors : CheckState -> List<C.CoreCtorSig>
+state_lexical_ctors st = {
+    let CheckState(_, _, _, _, _, _, _, extra) = st
+    let (_, _, ctors) = extra
+    reverse(ctors)
+}
+
+pub record_lexical_ctor : (CheckState, C.CoreCtorSig) -> CheckState
+record_lexical_ctor (st, ctor) = {
+    let CheckState(mid, sub, nm, nb, wanted, diagnostics, assumes, extra) = st
+    let (native, uses, ctors) = extra
+    CheckState(mid, sub, nm, nb, wanted, diagnostics, assumes, (native, uses, Cons(ctor, ctors)))
 }
 
 pub record_handler_use : (CheckState, ID.BinderId, T.EffectInstanceTy) -> CheckState
@@ -118,8 +140,8 @@ record_handler_use (st, bid, key) = add_handler_use((st, HandlerUse(bid, key)))
 pub add_handler_use : (CheckState, HandlerUse) -> CheckState
 add_handler_use (st, event) = {
     let CheckState(mid, sub, nm, nb, ws, ds, ua, effects) = st
-    let (native, uses) = effects
-    CheckState(mid, sub, nm, nb, ws, ds, ua, (native, Cons(event, uses)))
+    let (native, uses, ctors) = effects
+    CheckState(mid, sub, nm, nb, ws, ds, ua, (native, Cons(event, uses), ctors))
 }
 
 pub set_subst : (CheckState, U.Subst) -> CheckState
@@ -173,8 +195,8 @@ mark_assumed st = {
 pub mark_effectful : CheckState -> CheckState
 mark_effectful st = {
     let CheckState(mid, sub, nm, nb, ws, ds, ua, effects) = st
-    let (_, uses) = effects
-    CheckState(mid, sub, nm, nb, ws, ds, ua, (true, uses))
+    let (_, uses, ctors) = effects
+    CheckState(mid, sub, nm, nb, ws, ds, ua, (true, uses, ctors))
 }
 
 pub set_next_meta : (CheckState, Int) -> CheckState
@@ -354,7 +376,13 @@ lookup_binder_list (bid, xs) = match xs {
 }
 
 pub lookup_binder : (TypeEnv, ID.BinderId) -> Option<T.Scheme>
-lookup_binder (TypeEnv(bs, _, _, _, _, _, _, _, _, _), bid) = lookup_binder_list((bid, bs))
+lookup_binder (TypeEnv(bs, _, _, _, _, _, _, _, _, _), bid) = {
+    let ID.BinderId(mid, ordinal) = bid
+    match ID.module_id_equal((mid, ID.syntax_module_id ())) {
+        true => Syntax.scheme(ordinal)
+        false => lookup_binder_list((bid, bs))
+    }
+}
 
 lookup_ctor_list : (ID.ConstructorId, List<CtorInfo>) -> Option<CtorInfo>
 lookup_ctor_list (cid, xs) = match xs {
@@ -369,7 +397,26 @@ lookup_ctor_list (cid, xs) = match xs {
 }
 
 pub lookup_ctor : (TypeEnv, ID.ConstructorId) -> Option<CtorInfo>
-lookup_ctor (TypeEnv(_, _, cs, _, _, _, _, _, _, _), cid) = lookup_ctor_list((cid, cs))
+lookup_ctor (TypeEnv(_, _, cs, _, _, _, _, _, _, _), cid) = {
+    let ID.ConstructorId(owner, ordinal) = cid
+    let ID.NominalId(mid, owner_num, lexical) = owner
+    match ID.module_id_equal((mid, ID.syntax_module_id ())) {
+        true => syntax_ctor_info((owner_num, ordinal, lexical))
+        false => lookup_ctor_list((cid, cs))
+    }
+}
+
+syntax_ctor_info : (Int, Int, Bool) -> Option<CtorInfo>
+syntax_ctor_info (owner, ordinal, lexical) = match lexical {
+    true => None
+    false => match Syntax.constructor((owner, ordinal)) {
+        None => None
+        Some(sig) => {
+            let C.CoreCtorSig(id, nid, payload, result) = sig
+            Some(CtorInfo(id, nid, Nil, payload, result))
+        }
+    }
+}
 
 lookup_nominal_list : (ID.NominalId, List<NominalInfo>) -> Option<NominalInfo>
 lookup_nominal_list (nid, xs) = match xs {
@@ -384,7 +431,22 @@ lookup_nominal_list (nid, xs) = match xs {
 }
 
 pub lookup_nominal : (TypeEnv, ID.NominalId) -> Option<NominalInfo>
-lookup_nominal (TypeEnv(_, ns, _, _, _, _, _, _, _, _), nid) = lookup_nominal_list((nid, ns))
+lookup_nominal (TypeEnv(_, ns, _, _, _, _, _, _, _, _), nid) = {
+    let ID.NominalId(mid, ordinal, lexical) = nid
+    match ID.module_id_equal((mid, ID.syntax_module_id ())) {
+        true => syntax_nominal_info((nid, ordinal, lexical))
+        false => lookup_nominal_list((nid, ns))
+    }
+}
+
+syntax_nominal_info : (ID.NominalId, Int, Bool) -> Option<NominalInfo>
+syntax_nominal_info (nid, ordinal, lexical) = match lexical {
+    true => None
+    false => match Syntax.family_ids(ordinal) {
+        Some(ctors) => Some(NominalInfo(nid, false, Nil, ctors))
+        None => None
+    }
+}
 
 lookup_method_list : (ID.MethodId, List<MethodInfo>) -> Option<MethodInfo>
 lookup_method_list (mid, xs) = match xs {
@@ -562,27 +624,94 @@ collect_iface_methods (iid, ms, acc) = match ms {
 pub methods_for_interface : (TypeEnv, ID.InterfaceId) -> List<MethodInfo>
 methods_for_interface (TypeEnv(_, _, _, ms, _, _, _, _, _, _), iid) = collect_iface_methods((iid, ms, Nil))
 
-/// Installs verified dependency exports into the typing environment (AD-0006).
-pub install_exports : (TypeEnv, List<CheckedModuleExport>) -> TypeEnv
-install_exports (env, exports) = match exports {
-    Nil => env
-    Cons(exp, rest) => {
-        let CheckedModuleExport(_, _, ns, cs, ms, imp_pre, _, ops, bs, _) = exp
-        let TypeEnv(ebs, ens, ecs, ems, epre, eimps, eops, scopes, row, evidence_scope) = env
-        let env2 = TypeEnv(
-            append((bs, ebs)),
-            append((ns, ens)),
-            append((cs, ecs)),
-            append((ms, ems)),
-            append((imp_pre, epre)),
-            eimps,
-            append((ops, eops)),
-            scopes,
-            row,
-            evidence_scope
-        )
-        install_exports((env2, rest))
+/// Retains the defining module's typed signatures before checking its bodies.
+pub definition_typing : (TypeEnv, ID.ModuleId) -> DefinitionTyping
+definition_typing (env, owner) = {
+    let TypeEnv(bs, ns, cs, ms, rules, _, ops, _, _, _) = env
+    DefinitionTyping(
+        owned_prefix((owner, ns, nominal_owner)),
+        owned_prefix((owner, cs, ctor_owner)),
+        owned_prefix((owner, ms, method_owner)),
+        owned_prefix((owner, rules, rule_owner)),
+        owned_prefix((owner, ops, op_owner)),
+        owned_prefix((owner, bs, binder_owner))
+    )
+}
+
+// Resolution's declaration pass prepends its own entries to dependency metadata.
+owned_prefix : (ID.ModuleId, List<A>, A -> ID.ModuleId) -> List<A>
+owned_prefix (owner, entries, entry_owner) = match entries {
+    Nil => Nil
+    Cons(entry, rest) => match ID.module_id_equal((owner, entry_owner(entry))) {
+        true => Cons(entry, owned_prefix((owner, rest, entry_owner)))
+        false => Nil
     }
+}
+
+nominal_owner : NominalInfo -> ID.ModuleId
+nominal_owner (NominalInfo(ID.NominalId(owner, _, _), _, _, _)) = owner
+
+ctor_owner : CtorInfo -> ID.ModuleId
+ctor_owner (CtorInfo(_, ID.NominalId(owner, _, _), _, _, _)) = owner
+
+method_owner : MethodInfo -> ID.ModuleId
+method_owner (MethodInfo(_, ID.InterfaceId(owner, _), _, _, _, _)) = owner
+
+rule_owner : InterfaceRule -> ID.ModuleId
+rule_owner rule = match rule {
+    ImpliesInfo(ID.InterfaceId(owner, _), _, _) => owner
+    Determines(ID.InterfaceId(owner, _), _) => owner
+}
+
+op_owner : EffectOpInfo -> ID.ModuleId
+op_owner info = match info {
+    EffectOpLegacy(_, ID.EffectId(owner, _), _, _) => owner
+    EffectHandlerMeta(ID.EffectId(owner, _), _, _, _, _, _) => owner
+    FixedCallableMeta(ID.BinderId(owner, _), _, _, _) => owner
+}
+
+binder_owner : (ID.BinderId, T.Scheme) -> ID.ModuleId
+binder_owner (ID.BinderId(owner, _), _) = owner
+
+/// Installs public typing records, or exact metadata for a used syntax owner.
+pub install_exports : (TypeEnv, List<CheckedModuleExport>, List<ID.ModuleId>) -> TypeEnv
+install_exports (env, exports, syntax_owners) = match exports {
+    Nil => env
+    Cons(exp, rest) => install_exports((install_one_export((env, exp, syntax_owners)), rest, syntax_owners))
+}
+
+install_one_export : (TypeEnv, CheckedModuleExport, List<ID.ModuleId>) -> TypeEnv
+install_one_export (env, exp, syntax_owners) = {
+    let CheckedModuleExport(owner, _, ns, ctors, ms, rules, _, ops, bs, _) = exp
+    let (cs, definition) = ctors
+    let selected = match definition {
+        Some(typing) => select_definition_typing((owner, syntax_owners, typing))
+        None => None
+    }
+    match selected {
+        Some(typing) => install_typing((env, typing))
+        None => install_typing((env, DefinitionTyping(ns, cs, ms, rules, ops, bs)))
+    }
+}
+
+select_definition_typing : (ID.ModuleId, List<ID.ModuleId>, DefinitionTyping) -> Option<DefinitionTyping>
+select_definition_typing (owner, owners, definition) = match owners {
+    Nil => None
+    Cons(mid, rest) => match ID.module_id_equal((owner, mid)) {
+        true => Some(definition)
+        false => select_definition_typing((owner, rest, definition))
+    }
+}
+
+install_typing : (TypeEnv, DefinitionTyping) -> TypeEnv
+install_typing (env, typing) = {
+    let TypeEnv(ebs, ens, ecs, ems, erules, eimps, eops, scopes, row, evidence_scope) = env
+    let DefinitionTyping(ns, cs, ms, rules, ops, bs) = typing
+    TypeEnv(
+        append((bs, ebs)), append((ns, ens)), append((cs, ecs)),
+        append((ms, ems)), append((rules, erules)), eimps,
+        append((ops, eops)), scopes, row, evidence_scope
+    )
 }
 
 // A re-export routes to the defining checked record in the dependency graph.
@@ -753,4 +882,28 @@ with_machine_i32_env env = {
     let b8 = env_bind((b7, ID.BinderId(mid, 8), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))))
     let b9 = env_bind((b8, ID.BinderId(mid, 9), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))))
     env_bind((b9, ID.BinderId(mid, 10), T.mono_scheme(T.ty_fun_pure((T.TyFun(unit_t, i32_t, fail_row), arith_ty)))))
+}
+
+/// Records the matched value as the source for a generated pattern mismatch.
+pub label_match_pattern_mismatch : (CheckState, ByteSpan, ByteSpan) -> CheckState
+label_match_pattern_mismatch (st, matched, whole) = {
+    let CheckState(mid, sub, nm, nb, wanted, diagnostics, assumes, effects) = st
+    CheckState(mid, sub, nm, nb, wanted, match_pattern_diagnostic((diagnostics, matched, whole)), assumes, effects)
+}
+
+match_pattern_diagnostic : (List<T.TypeDiagnostic>, ByteSpan, ByteSpan) -> List<T.TypeDiagnostic>
+match_pattern_diagnostic (diagnostics, matched, whole) = match diagnostics {
+    Cons(T.TypeDiagnostic(reason, span, related, expected, found, help), rest) => match S.equal((reason, "type.mismatch")) {
+        false => diagnostics
+        true => {
+            let ByteSpan(start, stop) = span
+            let ByteSpan(lo, hi) = whole
+            let primary = match (I.equal((start, lo)), I.equal((stop, hi))) {
+                (true, true) => matched
+                _ => span
+            }
+            Cons(T.TypeDiagnostic("pattern.type-mismatch", primary, related, expected, found, help), rest)
+        }
+    }
+    Nil => Nil
 }

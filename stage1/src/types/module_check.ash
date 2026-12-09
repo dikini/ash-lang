@@ -639,8 +639,8 @@ collect_one_decl (decl, eff_impls, env, acc) = {
 clear_wanted : E.CheckState -> E.CheckState
 clear_wanted st = {
     let E.CheckState(mid, sub, nm, nb, _, ds, ua, effects) = st
-    let (native, _) = effects
-    E.CheckState(mid, sub, nm, nb, Nil, ds, ua, (native, Nil))
+    let (native, _, ctors) = effects
+    E.CheckState(mid, sub, nm, nb, Nil, ds, ua, (native, Nil, ctors))
 }
 
 alloc_ev_params_for_methods : (ID.InterfaceId, List<T.Ty>, List<E.MethodInfo>, E.CheckState, List<EvParam>) -> (List<EvParam>, E.CheckState)
@@ -903,9 +903,13 @@ check_effect_declaration (env, st, spec, sp) = match spec {
 
 /// Checks a resolved module against verified dependency exports and publishes its live `CheckedModuleExport`.
 pub check_resolved_module : (H.CanonicalModulePath, R.ResolvedModule, List<E.CheckedModuleExport>) -> CheckOutcome
-check_resolved_module (mod_path, rmod, deps) = {
+check_resolved_module (mod_path, rmod, deps) = check_resolved_module_with_syntax((mod_path, rmod, deps, Nil, false))
+
+/// Checks definition-context references against verified syntax owners.
+pub check_resolved_module_with_syntax : (H.CanonicalModulePath, R.ResolvedModule, List<E.CheckedModuleExport>, List<ID.ModuleId>, Bool) -> CheckOutcome
+check_resolved_module_with_syntax (mod_path, rmod, deps, owners, publishes_syntax) = {
     let R.ResolvedModule(mod_id, decls, eff_impls, pub_impls, _, _) = rmod
-    let metadata = E.install_exports((E.with_builtin_env(E.empty_env ()), deps))
+    let metadata = E.install_exports((E.with_builtin_env(E.empty_env ()), deps, owners))
     let env0 = E.install_selected_impls((metadata, deps, eff_impls))
     let (env_imp, pub_interface_rules) = collect_interface_rules((decls, env0, Nil))
     let (env_eff, pub_eff_meta) = collect_module_effect_meta((decls, env_imp, Nil))
@@ -922,8 +926,13 @@ check_resolved_module (mod_path, rmod, deps) = {
                 true => C.DialectEffectful
                 false => C.DialectPure
             }
-            let frag = C.CoreModuleFragment(mod_id, dialect, reverse(csigs), core_globals, E.state_uses_assume(st1))
-            let export = E.CheckedModuleExport(mod_id, summary, reverse(ns), reverse(cs), reverse(ms), pub_interface_rules, reverse(imps), pub_eff_meta, reverse(bs), frag)
+            let core_ctors = append((reverse(csigs), E.state_lexical_ctors(st1)))
+            let frag = C.CoreModuleFragment(mod_id, dialect, core_ctors, core_globals, E.state_uses_assume(st1))
+            let definition = match publishes_syntax {
+                true => Some(E.definition_typing((env1, mod_id)))
+                false => None
+            }
+            let export = E.CheckedModuleExport(mod_id, summary, reverse(ns), (reverse(cs), definition), reverse(ms), pub_interface_rules, reverse(imps), pub_eff_meta, reverse(bs), frag)
             Checked(export)
         }
     }

@@ -106,8 +106,10 @@ parse_no_prelude_second (t1, rest1, orig) = match rest1 {
     Cons(t2, rest2) => match is_ident_word((t2, "prelude")) {
         false => (None, orig)
         true => {
-            let T.Token(_, ByteSpan(s, _)) = t1
-            let T.Token(_, ByteSpan(_, e)) = t2
+            let (_, start_span) = T.token_parts(t1)
+            let ByteSpan(s, _) = start_span
+            let (_, stop_span) = T.token_parts(t2)
+            let ByteSpan(_, e) = stop_span
             (Some(ByteSpan(s, e)), skip_line_ends(rest2))
         }
     }
@@ -290,7 +292,7 @@ parse_path_segments (tokens, acc, last_sp) = match tokens {
 
 is_path_segment_tok : T.Token -> Bool
 is_path_segment_tok tok = {
-    let T.Token(kind, _) = tok
+    let (kind, _) = T.token_parts(tok)
     let (tag, _) = T.kind_tag_and_payload(kind)
     match S.equal((tag, "Identifier")) {
         true => true
@@ -533,13 +535,16 @@ spanned_names_text_acc (names, acc) = match names {
 
 tok_tag_is : (T.Token, String) -> Bool
 tok_tag_is (tok, expected) = {
-    let T.Token(kind, _) = tok
+    let (kind, _) = T.token_parts(tok)
     let (tag, _) = T.kind_tag_and_payload(kind)
     S.equal((tag, expected))
 }
 
 tok_span : T.Token -> ByteSpan
-tok_span (T.Token(_, sp)) = sp
+tok_span tok = {
+    let (_, sp) = T.token_parts(tok)
+    sp
+}
 
 head_span : List<T.Token> -> ByteSpan
 head_span tokens = match tokens {
@@ -552,7 +557,7 @@ merge_spans (ByteSpan(s, _), ByteSpan(_, e)) = ByteSpan(s, e)
 
 is_ident_word : (T.Token, String) -> Bool
 is_ident_word (tok, expected) = {
-    let T.Token(kind, _) = tok
+    let (kind, _) = T.token_parts(tok)
     let (tag, payload) = T.kind_tag_and_payload(kind)
     match S.equal((tag, "Identifier")) {
         true => match payload {
@@ -565,7 +570,7 @@ is_ident_word (tok, expected) = {
 
 tok_spanned_name : T.Token -> A.SpannedName
 tok_spanned_name tok = {
-    let T.Token(kind, sp) = tok
+    let (kind, sp) = T.token_parts(tok)
     let (tag, payload) = T.kind_tag_and_payload(kind)
     let text = match payload {
         Some(w) => w

@@ -7,6 +7,8 @@ import @std.core.option (Option, None, Some)
 import @std.data.list (List, Nil, Cons)
 import @std.data.int_map as Map
 import @stage1.source (ByteSpan)
+import @stage1.surface.ast as A
+import @stage1.expand.syntax_env as SE
 import @stage1.resolve.ids as ID
 import @stage1.core.core as C
 
@@ -39,6 +41,8 @@ pub type BuiltinOp =
     | BMachineU32ToInt
     | BMachineU32Div
     | BMachineU32Rem
+    | BSyntax(Int)
+    | BQuote(Int, ByteSpan, Int)
 
 /// Finite I32 range classification for compile-time algebraic laws.
 pub type I32RangeClass =
@@ -63,6 +67,12 @@ pub type Env = Env(List<(ID.BinderId, RuntimeValue)>)
     | GlobalEnv(Map.IntMap<Map.IntMap<RuntimeValue>>)
     | RecursiveEnv(List<(ID.BinderId, RuntimeValue)>, Env, Map.IntMap<Map.IntMap<RecFunction>>)
 
+pub type SyntaxOriginKind = CallerOrigin
+    | DefinitionOrigin
+
+/// Primary span and owner, ordered causes, total causal size, and causal depth.
+pub type SyntaxOrigin = SyntaxOrigin(ByteSpan, SyntaxOriginKind, List<SyntaxOrigin>, Int, Int)
+
 /// Inspectable first-order runtime value (no host closures as Ash functions, per AD-0008).
 pub type RuntimeValue =
     VInt(Int)
@@ -78,6 +88,17 @@ pub type RuntimeValue =
     | VCtorFn(ID.ConstructorId)
     | VClosure(ID.BinderId, String, C.CoreExpr, Env)
     | VBuiltin(BuiltinOp)
+    | VSyntaxInput(List<RuntimeValue>, ByteSpan, ByteSpan, A.SyntaxContext, SE.MatcherEnv, A.SyntaxContext)
+    | VSyntaxOrigin(SyntaxOrigin)
+    | VSyntaxToken(A.SurfaceToken, String)
+    | VSyntaxIdentifier(A.SpannedName)
+    | VSyntaxFragment(Int, List<A.SurfaceToken>, ByteSpan, FragmentContents)
+    | VSyntaxParseFailure(String, ByteSpan)
+
+/// Optional retained structure or cached token count for quotation assembly.
+pub type FragmentContents = FragmentRaw
+    | FragmentChecked(RuntimeValue)
+    | FragmentQuote(Int)
 
 /// Structured terminal runtime failure (never a host panic, per AD-0008).
 pub type RuntimeFailure = RuntimeFailure(String, ByteSpan, String)

@@ -26,11 +26,14 @@ resolve_kind k = match k {
 }
 
 resolve_named_kind : A.SpannedName -> ID.ResolvedKind
-resolve_named_kind (A.SpannedName(name, _, _)) = match S.equal((name, "Trace")) {
-    true => ID.RKindIndex
-    false => match S.equal((name, "Dimension")) {
-        true => ID.RKindDimension
-        false => ID.RKindType
+resolve_named_kind (lookup_name) = {
+    let A.SpannedName(name, _, _) = lookup_name
+    match S.equal((name, "Trace")) {
+        true => ID.RKindIndex
+        false => match S.equal((name, "Dimension")) {
+            true => ID.RKindDimension
+            false => ID.RKindType
+        }
     }
 }
 
@@ -72,19 +75,19 @@ restricted_type_span types = match types {
 }
 
 /// Binds explicit type parameters in written order, checking duplicates against `forbidden` and one another.
-pub bind_explicit_params : (E.ResolveEnv, List<A.TypeParam>, List<String>) -> (List<ID.TypeVarRecord>, E.ResolveEnv)
+pub bind_explicit_params : (E.ResolveEnv, List<A.TypeParam>, List<A.TypeParam>) -> (List<ID.TypeVarRecord>, E.ResolveEnv)
 bind_explicit_params (env, params, forbidden) = {
     let (recs, env1) = bind_explicit_acc((env, params, forbidden, Nil))
     (reverse(recs), env1)
 }
 
-bind_explicit_acc : (E.ResolveEnv, List<A.TypeParam>, List<String>, List<ID.TypeVarRecord>) -> (List<ID.TypeVarRecord>, E.ResolveEnv)
+bind_explicit_acc : (E.ResolveEnv, List<A.TypeParam>, List<A.TypeParam>, List<ID.TypeVarRecord>) -> (List<ID.TypeVarRecord>, E.ResolveEnv)
 bind_explicit_acc (env, params, seen, acc) = match params {
     Nil => (acc, env)
     Cons(tp, rest) => {
         let A.TypeParam(sn, kopt, sp) = tp
         let A.SpannedName(name, nsp, _) = sn
-        match contains_str((seen, name)) {
+        match contains_param((seen, sn)) {
             true => {
                 let env1 = E.add_diag((env, R.ResolveDiagnostic("resolve.duplicate-type-parameter", nsp, Nil, name)))
                 bind_explicit_acc((env1, rest, seen, acc))
@@ -93,8 +96,8 @@ bind_explicit_acc (env, params, seen, acc) = match params {
                 let kind = resolve_kind_opt(kopt)
                 let (tv_rec, env1) = E.alloc_type_var((env, name, kind, sp))
                 let ID.TypeVarRecord(tvid, _, _, _) = tv_rec
-                let env2 = E.push_local_type((env1, name, E.TTypeVar(tvid, kind), nsp))
-                bind_explicit_acc((env2, rest, Cons(name, seen), Cons(tv_rec, acc)))
+                let env2 = E.push_named_type((env1, sn, E.TTypeVar(tvid, kind)))
+                bind_explicit_acc((env2, rest, Cons(tp, seen), Cons(tv_rec, acc)))
             }
         }
     }
@@ -118,16 +121,17 @@ bind_implicit_impl_params (env, app) = {
     (reverse(recs), env1)
 }
 
-type FreeCand = FreeCand(String, ID.ResolvedKind, ByteSpan)
+type FreeCand = FreeCand(A.SpannedName, ID.ResolvedKind)
 
 alloc_discovered_vars : (E.ResolveEnv, List<FreeCand>, List<ID.TypeVarRecord>) -> (List<ID.TypeVarRecord>, E.ResolveEnv)
 alloc_discovered_vars (env, cands, acc) = match cands {
     Nil => (acc, env)
     Cons(c, rest) => {
-        let FreeCand(name, kind, sp) = c
+        let FreeCand(sn, kind) = c
+        let A.SpannedName(name, sp, _) = sn
         let (tv_rec, env1) = E.alloc_type_var((env, name, kind, sp))
         let ID.TypeVarRecord(tvid, _, _, _) = tv_rec
-        let env2 = E.push_local_type((env1, name, E.TTypeVar(tvid, kind), sp))
+        let env2 = E.push_named_type((env1, sn, E.TTypeVar(tvid, kind)))
         alloc_discovered_vars((env2, rest, Cons(tv_rec, acc)))
     }
 }
@@ -200,26 +204,20 @@ maybe_add_free_head (env, ref, kind, acc) = match ref {
 }
 
 maybe_add_free_name : (E.ResolveEnv, A.SpannedName, ID.ResolvedKind, List<FreeCand>) -> List<FreeCand>
-maybe_add_free_name (env, sn, kind, acc) = {
-    let A.SpannedName(w, sp, _) = sn
-    match E.lookup_type((env, w)) {
-        Some(_) => acc
-        None => match has_free_cand((acc, w)) {
-            true => acc
-            false => Cons(FreeCand(w, kind, sp), acc)
-        }
+maybe_add_free_name (env, sn, kind, acc) = match E.lookup_named_type((env, sn)) {
+    Some(_) => acc
+    None => match has_free_cand((acc, sn)) {
+        true => acc
+        false => Cons(FreeCand(sn, kind), acc)
     }
 }
 
-has_free_cand : (List<FreeCand>, String) -> Bool
+has_free_cand : (List<FreeCand>, A.SpannedName) -> Bool
 has_free_cand (cands, name) = match cands {
     Nil => false
-    Cons(c, rest) => {
-        let FreeCand(w, _, _) = c
-        match S.equal((w, name)) {
-            true => true
-            false => has_free_cand((rest, name))
-        }
+    Cons(FreeCand(bound, _), rest) => match E.same_name((bound, name)) {
+        true => true
+        false => has_free_cand((rest, name))
     }
 }
 
@@ -278,8 +276,8 @@ resolve_trace_event : (E.ResolveEnv, A.NameRef) -> (Option<ID.NominalId>, E.Reso
 resolve_trace_event (env, event) = match event {
     A.Unqualified(sn) => {
         let A.SpannedName(name, sp, _) = sn
-        match E.lookup_type((env, name)) {
-            Some(E.TypeEntry(_, E.TNominal(nid, ID.RKindEvent), _, _)) => (Some(nid), env)
+        match E.lookup_named_type((env, sn)) {
+            Some(E.TypeEntry(_, E.TNominal(nid, ID.RKindEvent), _, _, _)) => (Some(nid), env)
             Some(_) => invalid_trace_event((env, name, sp))
             None => (None, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", sp, Nil, name))))
         }
@@ -291,7 +289,7 @@ resolve_qualified_trace_event : (E.ResolveEnv, A.SpannedName, A.SpannedName) -> 
 resolve_qualified_trace_event (env, alias, member) = {
     let A.SpannedName(al, asp, _) = alias
     let A.SpannedName(name, sp, _) = member
-    match E.lookup_alias((env, al)) {
+    match E.lookup_named_alias((env, alias)) {
         None => (None, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", asp, Nil, al))))
         Some(E.AliasEntry(_, summary, _)) => match E.summary_find_nominal((summary, name)) {
             Some(ID.NominalExport(_, nid, _, _, _, true, _)) => (Some(nid), env)
@@ -350,23 +348,19 @@ fold_type_apps (base, args, sp) = match args {
 
 resolve_type_head : (E.ResolveEnv, A.NameRef, ByteSpan, String) -> (R.ResolvedTypeRef, List<ID.TypeVariableId>, E.ResolveEnv)
 resolve_type_head (env, ref, sp, unknown_reason) = match ref {
-    A.Unqualified(sn) => {
-        let A.SpannedName(w, nsp, _) = sn
-        resolve_unqualified_type_head((env, w, nsp, unknown_reason))
-    }
-    A.Qualified(al_sn, mem_sn, qsp) => {
-        let A.SpannedName(al, asp, _) = al_sn
-        let A.SpannedName(mem, msp, _) = mem_sn
-        resolve_qualified_type_head((env, al, asp, mem, msp, qsp))
-    }
+    A.Unqualified(sn) => resolve_unqualified_type_head((env, sn, unknown_reason))
+    A.Qualified(al_sn, mem_sn, qsp) => resolve_qualified_type_head((env, al_sn, mem_sn, qsp))
 }
 
-resolve_unqualified_type_head : (E.ResolveEnv, String, ByteSpan, String) -> (R.ResolvedTypeRef, List<ID.TypeVariableId>, E.ResolveEnv)
-resolve_unqualified_type_head (env, w, sp, unknown_reason) = match E.lookup_type((env, w)) {
-    None => (R.RefPrimitive(A.PrimUnit, sp), Nil, E.add_diag((env, R.ResolveDiagnostic(unknown_reason, sp, Nil, w))))
-    Some(entry) => {
-        let E.TypeEntry(_, target, _, _) = entry
-        classify_type_head((env, target, w, sp))
+resolve_unqualified_type_head : (E.ResolveEnv, A.SpannedName, String) -> (R.ResolvedTypeRef, List<ID.TypeVariableId>, E.ResolveEnv)
+resolve_unqualified_type_head (env, lookup_name, unknown_reason) = {
+    let A.SpannedName(w, sp, _) = lookup_name
+    match E.lookup_named_type((env, lookup_name)) {
+        None => (R.RefPrimitive(A.PrimUnit, sp), Nil, E.add_diag((env, R.ResolveDiagnostic(unknown_reason, sp, Nil, w))))
+        Some(entry) => {
+            let E.TypeEntry(_, target, _, _, _) = entry
+            classify_type_head((env, target, w, sp))
+        }
     }
 }
 
@@ -381,17 +375,21 @@ classify_type_head (env, target, w, sp) = match target {
     E.TEffect(_, _) => (R.RefPrimitive(A.PrimUnit, sp), Nil, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, w))))
 }
 
-resolve_qualified_type_head : (E.ResolveEnv, String, ByteSpan, String, ByteSpan, ByteSpan) -> (R.ResolvedTypeRef, List<ID.TypeVariableId>, E.ResolveEnv)
-resolve_qualified_type_head (env, al, asp, mem, msp, qsp) = match E.lookup_alias((env, al)) {
-    None => (R.RefPrimitive(A.PrimUnit, qsp), Nil, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", asp, Nil, al))))
-    Some(al_entry) => {
-        let E.AliasEntry(_, summary, _) = al_entry
-        match E.summary_find_nominal((summary, mem)) {
-            Some(nom_exp) => {
-                let ID.NominalExport(_, nid, _, _, _, _, _) = nom_exp
-                (R.RefNominal(nid, qsp), Nil, env)
+resolve_qualified_type_head : (E.ResolveEnv, A.SpannedName, A.SpannedName, ByteSpan) -> (R.ResolvedTypeRef, List<ID.TypeVariableId>, E.ResolveEnv)
+resolve_qualified_type_head (env, lookup_name, member_name, qsp) = {
+    let A.SpannedName(al, asp, _) = lookup_name
+    let A.SpannedName(mem, msp, _) = member_name
+    match E.lookup_named_alias((env, lookup_name)) {
+        None => (R.RefPrimitive(A.PrimUnit, qsp), Nil, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", asp, Nil, al))))
+        Some(al_entry) => {
+            let E.AliasEntry(_, summary, _) = al_entry
+            match E.summary_find_nominal((summary, mem)) {
+                Some(nom_exp) => {
+                    let ID.NominalExport(_, nid, _, _, _, _, _) = nom_exp
+                    (R.RefNominal(nid, qsp), Nil, env)
+                }
+                None => resolve_qualified_non_nominal((env, summary, mem, msp, qsp))
             }
-            None => resolve_qualified_non_nominal((env, summary, mem, msp, qsp))
         }
     }
 }
@@ -529,7 +527,7 @@ type_head_kind : (E.ResolveEnv, A.NameRef) -> Option<ID.ResolvedKind>
 type_head_kind (env, ref) = match ref {
     A.Unqualified(sn) => {
         let A.SpannedName(name, _, _) = sn
-        match E.lookup_type((env, name)) {
+        match E.lookup_named_type((env, sn)) {
             None => None
             Some(entry) => type_entry_kind(entry)
         }
@@ -538,7 +536,7 @@ type_head_kind (env, ref) = match ref {
 }
 
 type_entry_kind : E.TypeEntry -> Option<ID.ResolvedKind>
-type_entry_kind (E.TypeEntry(_, target, _, _)) = match target {
+type_entry_kind (E.TypeEntry(_, target, _, _, _)) = match target {
     E.TNominal(_, kind) => Some(kind)
     E.TTypeVar(_, kind) => Some(kind)
     _ => None
@@ -546,9 +544,8 @@ type_entry_kind (E.TypeEntry(_, target, _, _)) = match target {
 
 qualified_nominal_kind : (E.ResolveEnv, A.SpannedName, A.SpannedName) -> Option<ID.ResolvedKind>
 qualified_nominal_kind (env, al, member) = {
-    let A.SpannedName(alias, _, _) = al
     let A.SpannedName(name, _, _) = member
-    match E.lookup_alias((env, alias)) {
+    match E.lookup_named_alias((env, al)) {
         None => None
         Some(entry) => {
             let E.AliasEntry(_, summary, _) = entry
@@ -567,41 +564,41 @@ resolve_effect_ref : (E.ResolveEnv, A.NameRef, ByteSpan) -> (ID.EffectId, Option
 resolve_effect_ref (env, ref, sp) = {
     let fallback = ID.EffectId(E.env_module_id(env), 0)
     match ref {
-        A.Unqualified(sn) => {
-            let A.SpannedName(w, nsp, _) = sn
-            resolve_unqualified_effect((env, fallback, w, nsp))
-        }
-        A.Qualified(al_sn, mem_sn, _) => {
-            let A.SpannedName(al, asp, _) = al_sn
-            let A.SpannedName(mem, msp, _) = mem_sn
-            resolve_qualified_effect((env, fallback, al, asp, mem, msp))
-        }
+        A.Unqualified(sn) => resolve_unqualified_effect((env, fallback, sn))
+        A.Qualified(al_sn, mem_sn, _) => resolve_qualified_effect((env, fallback, al_sn, mem_sn))
     }
 }
 
-resolve_unqualified_effect : (E.ResolveEnv, ID.EffectId, String, ByteSpan) -> (ID.EffectId, Option<List<ID.ResolvedKind>>, E.ResolveEnv)
-resolve_unqualified_effect (env, fallback, w, nsp) = match E.lookup_type((env, w)) {
-    None => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", nsp, Nil, w))))
-    Some(entry) => {
-        let E.TypeEntry(_, target, _, _) = entry
-        match target {
-            E.TEffect(eid, kinds) => (eid, Some(kinds), env)
-            _ => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", nsp, Nil, w))))
-        }
-    }
-}
-
-resolve_qualified_effect : (E.ResolveEnv, ID.EffectId, String, ByteSpan, String, ByteSpan) -> (ID.EffectId, Option<List<ID.ResolvedKind>>, E.ResolveEnv)
-resolve_qualified_effect (env, fallback, al, asp, mem, msp) = match E.lookup_alias((env, al)) {
-    None => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", asp, Nil, al))))
-    Some(al_entry) => {
-        let E.AliasEntry(_, summary, _) = al_entry
-        match E.summary_find_effect((summary, mem)) {
-            Some(eff_exp) => {
-                let ID.EffectExport(_, eid, params, _, _) = eff_exp
-                (eid, Some(ID.parameter_kinds(params)), env)
+resolve_unqualified_effect : (E.ResolveEnv, ID.EffectId, A.SpannedName) -> (ID.EffectId, Option<List<ID.ResolvedKind>>, E.ResolveEnv)
+resolve_unqualified_effect (env, fallback, lookup_name) = {
+    let A.SpannedName(w, nsp, _) = lookup_name
+    match E.lookup_named_type((env, lookup_name)) {
+        None => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", nsp, Nil, w))))
+        Some(entry) => {
+            let E.TypeEntry(_, target, _, _, _) = entry
+            match target {
+                E.TEffect(eid, kinds) => (eid, Some(kinds), env)
+                _ => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", nsp, Nil, w))))
             }
-            None => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.unavailable-export", msp, Nil, mem))))
+        }
+    }
+}
+
+resolve_qualified_effect : (E.ResolveEnv, ID.EffectId, A.SpannedName, A.SpannedName) -> (ID.EffectId, Option<List<ID.ResolvedKind>>, E.ResolveEnv)
+resolve_qualified_effect (env, fallback, lookup_name, member_name) = {
+    let A.SpannedName(al, asp, _) = lookup_name
+    let A.SpannedName(mem, msp, _) = member_name
+    match E.lookup_named_alias((env, lookup_name)) {
+        None => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", asp, Nil, al))))
+        Some(al_entry) => {
+            let E.AliasEntry(_, summary, _) = al_entry
+            match E.summary_find_effect((summary, mem)) {
+                Some(eff_exp) => {
+                    let ID.EffectExport(_, eid, params, _, _) = eff_exp
+                    (eid, Some(ID.parameter_kinds(params)), env)
+                }
+                None => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.unavailable-export", msp, Nil, mem))))
+            }
         }
     }
 }
@@ -609,23 +606,23 @@ resolve_qualified_effect (env, fallback, al, asp, mem, msp) = match E.lookup_ali
 resolve_row_tail : (E.ResolveEnv, Option<A.SpannedName>, String) -> (Option<ID.TypeVariableId>, List<ID.TypeVariableId>, E.ResolveEnv)
 resolve_row_tail (env, opt, unknown_reason) = match opt {
     None => (None, Nil, env)
-    Some(sn) => {
-        let A.SpannedName(w, sp, _) = sn
-        resolve_row_tail_name((env, w, sp, unknown_reason))
-    }
+    Some(sn) => resolve_row_tail_name((env, sn, unknown_reason))
 }
 
-resolve_row_tail_name : (E.ResolveEnv, String, ByteSpan, String) -> (Option<ID.TypeVariableId>, List<ID.TypeVariableId>, E.ResolveEnv)
-resolve_row_tail_name (env, w, sp, unknown_reason) = match E.lookup_type((env, w)) {
-    None => (None, Nil, E.add_diag((env, R.ResolveDiagnostic(unknown_reason, sp, Nil, w))))
-    Some(entry) => {
-        let E.TypeEntry(_, target, _, _) = entry
-        match target {
-            E.TTypeVar(tvid, kind) => match is_effect_row_kind(kind) {
-                true => (Some(tvid), Cons(tvid, Nil), env)
-                false => (Some(tvid), Cons(tvid, Nil), E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, w))))
+resolve_row_tail_name : (E.ResolveEnv, A.SpannedName, String) -> (Option<ID.TypeVariableId>, List<ID.TypeVariableId>, E.ResolveEnv)
+resolve_row_tail_name (env, lookup_name, unknown_reason) = {
+    let A.SpannedName(w, sp, _) = lookup_name
+    match E.lookup_named_type((env, lookup_name)) {
+        None => (None, Nil, E.add_diag((env, R.ResolveDiagnostic(unknown_reason, sp, Nil, w))))
+        Some(entry) => {
+            let E.TypeEntry(_, target, _, _, _) = entry
+            match target {
+                E.TTypeVar(tvid, kind) => match is_effect_row_kind(kind) {
+                    true => (Some(tvid), Cons(tvid, Nil), env)
+                    false => (Some(tvid), Cons(tvid, Nil), E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, w))))
+                }
+                _ => (None, Nil, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, w))))
             }
-            _ => (None, Nil, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, w))))
         }
     }
 }
@@ -648,10 +645,7 @@ resolve_support_bounds : (E.ResolveEnv, List<A.SupportBound>, List<R.ResolvedSup
 resolve_support_bounds (env, bounds, acc, used) = match bounds {
     Nil => (acc, used, env)
     Cons(b, rest) => match b {
-        A.SupportProjection(sn, sp) => {
-            let A.SpannedName(w, nsp, _) = sn
-            resolve_support_proj((env, w, nsp, sp, rest, acc, used))
-        }
+        A.SupportProjection(sn, sp) => resolve_support_proj((env, sn, sp, rest, acc, used))
         A.SupportScope(ref, sp) => {
             let (rhead, u1, env1) = resolve_type_head((env, ref, sp, "resolve.unknown-type"))
             let next_acc = match rhead {
@@ -663,12 +657,15 @@ resolve_support_bounds (env, bounds, acc, used) = match bounds {
     }
 }
 
-resolve_support_proj : (E.ResolveEnv, String, ByteSpan, ByteSpan, List<A.SupportBound>, List<R.ResolvedSupportBound>, List<ID.TypeVariableId>) -> (List<R.ResolvedSupportBound>, List<ID.TypeVariableId>, E.ResolveEnv)
-resolve_support_proj (env, w, nsp, sp, rest, acc, used) = match E.lookup_type((env, w)) {
-    None => resolve_support_bounds((E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", nsp, Nil, w))), rest, acc, used))
-    Some(entry) => {
-        let E.TypeEntry(_, target, _, _) = entry
-        resolve_support_proj_target((env, target, w, nsp, sp, rest, acc, used))
+resolve_support_proj : (E.ResolveEnv, A.SpannedName, ByteSpan, List<A.SupportBound>, List<R.ResolvedSupportBound>, List<ID.TypeVariableId>) -> (List<R.ResolvedSupportBound>, List<ID.TypeVariableId>, E.ResolveEnv)
+resolve_support_proj (env, lookup_name, sp, rest, acc, used) = {
+    let A.SpannedName(w, nsp, _) = lookup_name
+    match E.lookup_named_type((env, lookup_name)) {
+        None => resolve_support_bounds((E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", nsp, Nil, w))), rest, acc, used))
+        Some(entry) => {
+            let E.TypeEntry(_, target, _, _, _) = entry
+            resolve_support_proj_target((env, target, w, nsp, sp, rest, acc, used))
+        }
     }
 }
 
@@ -702,41 +699,41 @@ pub resolve_interface_ref : (E.ResolveEnv, A.NameRef, ByteSpan) -> (ID.Interface
 resolve_interface_ref (env, ref, sp) = {
     let fallback = ID.InterfaceId(E.env_module_id(env), 0)
     match ref {
-        A.Unqualified(sn) => {
-            let A.SpannedName(w, nsp, _) = sn
-            resolve_unqualified_interface((env, fallback, w, nsp))
-        }
-        A.Qualified(al_sn, mem_sn, _) => {
-            let A.SpannedName(al, asp, _) = al_sn
-            let A.SpannedName(mem, msp, _) = mem_sn
-            resolve_qualified_interface((env, fallback, al, asp, mem, msp))
-        }
+        A.Unqualified(sn) => resolve_unqualified_interface((env, fallback, sn))
+        A.Qualified(al_sn, mem_sn, _) => resolve_qualified_interface((env, fallback, al_sn, mem_sn))
     }
 }
 
-resolve_unqualified_interface : (E.ResolveEnv, ID.InterfaceId, String, ByteSpan) -> (ID.InterfaceId, E.ResolveEnv)
-resolve_unqualified_interface (env, fallback, w, nsp) = match E.lookup_type((env, w)) {
-    None => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", nsp, Nil, w))))
-    Some(entry) => {
-        let E.TypeEntry(_, target, _, _) = entry
-        match target {
-            E.TInterface(iid) => (iid, env)
-            _ => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.interface-kind", nsp, Nil, w))))
-        }
-    }
-}
-
-resolve_qualified_interface : (E.ResolveEnv, ID.InterfaceId, String, ByteSpan, String, ByteSpan) -> (ID.InterfaceId, E.ResolveEnv)
-resolve_qualified_interface (env, fallback, al, asp, mem, msp) = match E.lookup_alias((env, al)) {
-    None => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", asp, Nil, al))))
-    Some(al_entry) => {
-        let E.AliasEntry(_, summary, _) = al_entry
-        match E.summary_find_interface((summary, mem)) {
-            Some(if_exp) => {
-                let ID.InterfaceExport(_, iid, _, _, _) = if_exp
-                (iid, env)
+resolve_unqualified_interface : (E.ResolveEnv, ID.InterfaceId, A.SpannedName) -> (ID.InterfaceId, E.ResolveEnv)
+resolve_unqualified_interface (env, fallback, lookup_name) = {
+    let A.SpannedName(w, nsp, _) = lookup_name
+    match E.lookup_named_type((env, lookup_name)) {
+        None => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", nsp, Nil, w))))
+        Some(entry) => {
+            let E.TypeEntry(_, target, _, _, _) = entry
+            match target {
+                E.TInterface(iid) => (iid, env)
+                _ => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.interface-kind", nsp, Nil, w))))
             }
-            None => resolve_qualified_non_interface((env, fallback, summary, mem, msp))
+        }
+    }
+}
+
+resolve_qualified_interface : (E.ResolveEnv, ID.InterfaceId, A.SpannedName, A.SpannedName) -> (ID.InterfaceId, E.ResolveEnv)
+resolve_qualified_interface (env, fallback, lookup_name, member_name) = {
+    let A.SpannedName(al, asp, _) = lookup_name
+    let A.SpannedName(mem, msp, _) = member_name
+    match E.lookup_named_alias((env, lookup_name)) {
+        None => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", asp, Nil, al))))
+        Some(al_entry) => {
+            let E.AliasEntry(_, summary, _) = al_entry
+            match E.summary_find_interface((summary, mem)) {
+                Some(if_exp) => {
+                    let ID.InterfaceExport(_, iid, _, _, _) = if_exp
+                    (iid, env)
+                }
+                None => resolve_qualified_non_interface((env, fallback, summary, mem, msp))
+            }
         }
     }
 }
@@ -771,12 +768,12 @@ is_effect_row_kind k = match k {
     _ => false
 }
 
-contains_str : (List<String>, String) -> Bool
-contains_str (list, target) = match list {
+contains_param : (List<A.TypeParam>, A.SpannedName) -> Bool
+contains_param (list, target) = match list {
     Nil => false
-    Cons(s, rest) => match S.equal((s, target)) {
+    Cons(A.TypeParam(name, _, _), rest) => match E.same_name((name, target)) {
         true => true
-        false => contains_str((rest, target))
+        false => contains_param((rest, target))
     }
 }
 

@@ -126,7 +126,10 @@ pub type SyntaxArg =
     | SyntaxArgIdent(SpannedName)
     | SyntaxArgType(TypeExpr, ByteSpan)
     | SyntaxArgPattern(Pattern, ByteSpan)
+    | SyntaxArgDecl(List<SurfaceToken>, ByteSpan)
     | SyntaxArgTokens(List<SurfaceToken>, ByteSpan)
+    | SyntaxArgCaptured(SyntaxArg, List<SurfaceToken>, ByteSpan)
+    | SyntaxArgRepeated(List<SyntaxArg>, ByteSpan)
 
 /// One arm of a `match` expression.
 pub type MatchArm = MatchArm(Pattern, Expr, ByteSpan)
@@ -146,6 +149,10 @@ pub type BlockItem =
     | BlockAssume(Proposition, ByteSpan)
 
 /// Surface expressions.
+pub type QuotePart =
+    QuoteLiteral(List<SurfaceToken>)
+    | QuoteSplice(Expr)
+
 pub type Expr =
     ExprInt(String, ByteSpan)
     | ExprFloat(String, ByteSpan)
@@ -158,13 +165,14 @@ pub type Expr =
     | ExprParen(Expr, ByteSpan)
     | ExprApp(Expr, Expr, ByteSpan)
     | ExprInfix(InfixOp, Expr, Expr, ByteSpan, SyntaxContext)
+    | ExprSyntaxInfix(InfixOp, SyntaxArg, SyntaxArg, ByteSpan, SyntaxContext)
     | ExprLambda(List<Pattern>, Option<TypeExpr>, Expr, ByteSpan)
     | ExprBlock(List<BlockItem>, Expr, ByteSpan)
     | ExprMatch(Expr, List<MatchArm>, ByteSpan)
     | ExprScope(SpannedName, Expr, ByteSpan)
     | ExprEffectRequest(EffectInstance, SpannedName, Option<Expr>, ByteSpan)
     | ExprEffectHandler(List<EffectInstance>, List<EffectMatchPred>, Bool, Expr, Expr, ByteSpan)
-    | ExprSyntaxQuote(List<SurfaceToken>, ByteSpan)
+    | ExprSyntaxQuote(List<QuotePart>, ByteSpan)
     | ExprSyntaxInvocation(SpannedName, List<SyntaxArg>, ByteSpan)
 
 /// A typed logical binder `(x : T)`.
@@ -240,6 +248,7 @@ pub type SyntaxMatcherPart =
     | MatcherCapture(SpannedName, SyntaxCaptureCategory, ByteSpan)
     | MatcherGroup(List<SyntaxMatcherPart>, ByteSpan)
     | MatcherRepeat(List<SyntaxMatcherPart>, Option<TokenKind>, Bool, ByteSpan)
+    | MatcherOptional(List<SyntaxMatcherPart>, ByteSpan)
 
 /// Right-hand side of a `syntax` declaration.
 pub type SyntaxRhs =
@@ -250,6 +259,7 @@ pub type SyntaxRhs =
 pub type Decl =
     DeclType(Visibility, SpannedName, List<TypeParam>, List<ConstructorDecl>, List<SpannedName>, ByteSpan)
     | DeclNewtype(Visibility, SpannedName, List<TypeParam>, SpannedName, TypeExpr, List<SpannedName>, ByteSpan)
+    | DeclDeriving(Decl, List<SurfaceToken>, List<SpannedName>, ByteSpan)
     | DeclInterface(Visibility, SpannedName, List<TypeParam>, Option<(List<SpannedName>, List<SpannedName>)>, List<InterfaceApp>, List<InterfaceMethod>, List<LawInstance>, ByteSpan)
     | DeclEffect(Visibility, SpannedName, List<TypeParam>, List<EffectOperation>, Option<EffectHandlerSpec>, ByteSpan)
     | DeclImpl(Visibility, List<TypeParam>, Bool, InterfaceApp, List<InterfaceApp>, List<Equation>, List<LawInstance>, ByteSpan)

@@ -336,7 +336,8 @@ synth_block_item (env, st, item, rest, final_e, sp, exp_opt) = match item {
         let res_ty = T.TyNominal(nid, tvs_to_ty_vars(tvs))
         let env1 = E.env_add_nominal((env, E.NominalInfo(nid, true, tvs, Cons(cid, Nil))))
         let env2 = E.env_add_ctor((env1, E.CtorInfo(cid, nid, tvs, Some(inner_ty), res_ty)))
-        synth_block((env2, st, rest, final_e, sp, exp_opt))
+        let st1 = E.record_lexical_ctor((st, C.CoreCtorSig(cid, nid, Some(inner_ty), res_ty)))
+        synth_block((env2, st1, rest, final_e, sp, exp_opt))
     }
     R.RBlockLexicalEvidence(_, iface_app, _, _) => {
         let R.ResolvedInterfaceApp(iid, arg_rtys, _) = iface_app
@@ -393,18 +394,21 @@ synth_match (env, st, scrut, arms, sp, exp_opt) = {
         None => E.fresh_meta(st1)
         Some(exp) => (exp, st1)
     }
-    let (c_arms, rows, st3) = check_match_arms((env, st2, arms, scrut_ty, res_ty, Nil, P.start_coverage ()))
+    let C.CoreProvenance(value_span, _) = C.core_expr_prov(c_scrut)
+    let (c_arms, rows, st3) = check_match_arms((env, st2, arms, scrut_ty, res_ty, Nil, P.start_coverage (), (value_span, sp)))
     let st4 = P.finish_coverage((env, st3, rows, scrut_ty, sp))
     let final_ty = U.apply_subst_ty((E.state_subst(st4), res_ty))
     (C.CExprMatch(c_scrut, c_arms, final_ty, C.CoreProvenance(sp, C.OriginMatchArm)), st4)
 }
 
-check_match_arms : (E.TypeEnv, E.CheckState, List<R.ResolvedMatchArm>, T.Ty, T.Ty, List<C.CoreMatchArm>, P.CoverageRows) -> (List<C.CoreMatchArm>, P.CoverageRows, E.CheckState)
-check_match_arms (env, st, arms, scrut_ty, res_ty, acc_a, rows) = match arms {
+check_match_arms : (E.TypeEnv, E.CheckState, List<R.ResolvedMatchArm>, T.Ty, T.Ty, List<C.CoreMatchArm>, P.CoverageRows, (ByteSpan, ByteSpan)) -> (List<C.CoreMatchArm>, P.CoverageRows, E.CheckState)
+check_match_arms (env, st, arms, scrut_ty, res_ty, acc_a, rows, sites) = match arms {
     Nil => (reverse(acc_a), rows, st)
     Cons(arm, rest) => {
         let R.ResolvedMatchArm(pat, body, arm_sp) = arm
-        let (c_pat, binds, st1) = P.check_pattern((env, st, pat, scrut_ty, C.OriginMatchArm))
+        let (c_pat, binds, patterned) = P.check_pattern((env, st, pat, scrut_ty, C.OriginMatchArm))
+        let (value_span, whole_span) = sites
+        let st1 = E.label_match_pattern_mismatch((patterned, value_span, whole_span))
         let env2 = E.env_bind_many((env, binds))
         let (covered, next) = P.add_coverage((env, st1, rows, c_pat, scrut_ty, arm_sp))
         match E.state_diags(covered) {
@@ -412,7 +416,7 @@ check_match_arms (env, st, arms, scrut_ty, res_ty, acc_a, rows) = match arms {
             Nil => {
                 let (c_body, st2) = check_expr((env2, covered, body, res_ty))
                 let c_arm = C.CoreMatchArm(c_pat, c_body, C.CoreProvenance(arm_sp, C.OriginMatchArm))
-                check_match_arms((env, st2, rest, scrut_ty, res_ty, Cons(c_arm, acc_a), next))
+                check_match_arms((env, st2, rest, scrut_ty, res_ty, Cons(c_arm, acc_a), next, sites))
             }
         }
     }
@@ -1459,7 +1463,8 @@ cps_block_item (env, st, item, rest, final_e, exp_ty, ctx, k, sp) = {
             let res_ty = T.TyNominal(nid, tvs_to_ty_vars(tvs))
             let env1 = E.env_add_nominal((env, E.NominalInfo(nid, true, tvs, Cons(cid, Nil))))
             let env2 = E.env_add_ctor((env1, E.CtorInfo(cid, nid, tvs, Some(inner_ty), res_ty)))
-            cps_block((env2, st, rest, final_e, exp_ty, ctx, k, sp))
+            let st1 = E.record_lexical_ctor((st, C.CoreCtorSig(cid, nid, Some(inner_ty), res_ty)))
+            cps_block((env2, st1, rest, final_e, exp_ty, ctx, k, sp))
         }
         R.RBlockLexicalEvidence(_, iface_app, _, _) => {
             let R.ResolvedInterfaceApp(iid, arg_rtys, _) = iface_app

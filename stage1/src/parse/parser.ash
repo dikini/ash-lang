@@ -5,16 +5,48 @@ import @builtin.string as S
 import @std.core.ord (Ordering, Lt, Gt, compare_int, sub_int)
 import @std.core.option (Option, None, Some)
 import @std.data.list (List, Nil, Cons)
+import @stage1.expand.syntax_env as SE
+import @stage1.surface.ast as A
+import @stage1.parse.state as PS
 import @stage1.source (ByteSpan)
 import @stage1.lex.token as T
 import @stage1.parse.cst as C
 import @stage1.parse.limits (check_quotes)
 import @stage1.parse.matcher as M
+import @stage1.parse.imported_matcher as IM
 import @stage1.parse.state (State, initial, position, mark, depth, mode, set_mode, stop_depth, set_stop_depth, failed, nth, span, at, nth_at, word, nth_word, name, either, both, not, start, finish, bump, optional, expect, report, report_at, error, lower, upper, expect_word, line_boundary, consume_line, rest_error, enter, leave, wrap, result, recovered_group, set_recovered_group, fail_depth, diagnostic_count, pending, related_current, resolve_pending, reset_matcher, remember_capture, matcher_summary, set_summary, remaining_tokens, clear_recovered_group, has_captures, register_capture)
 
 /// Parses the standalone source grammar; dependency selection and expansion are later stages.
 pub parse : T.Lexed -> C.Parsed
 parse (T.Lexed(tokens, diags)) = check_quotes(result((module_body(module_header(start((initial(tokens), C.Module)))), tokens, diags)))
+
+/// Parses a module body against syntax already selected from its imports.
+pub parse_with_matchers : (T.Lexed, SE.MatcherEnv) -> C.Parsed
+parse_with_matchers (T.Lexed(tokens, diags), env) = check_quotes(result((module_body(module_header(start((PS.initial_with_matchers((tokens, env)), C.Module)))), tokens, diags)))
+
+pub parse_expression_fragment : (T.Lexed, SE.MatcherEnv) -> C.Parsed
+parse_expression_fragment (lexed, env) = parse_fragment((lexed, env, expression))
+
+pub parse_type_fragment : (T.Lexed, SE.MatcherEnv) -> C.Parsed
+parse_type_fragment (lexed, env) = parse_fragment((lexed, env, type_expr))
+
+pub parse_pattern_fragment : (T.Lexed, SE.MatcherEnv) -> C.Parsed
+parse_pattern_fragment (lexed, env) = parse_fragment((lexed, env, pattern))
+
+pub parse_declaration_fragment : (T.Lexed, SE.MatcherEnv) -> C.Parsed
+parse_declaration_fragment (lexed, env) = parse_fragment((lexed, env, declaration))
+
+parse_fragment : (T.Lexed, SE.MatcherEnv, State -> State) -> C.Parsed
+parse_fragment (T.Lexed(tokens, diags), env, category) = {
+    let s = start((PS.initial_with_matchers((tokens, env)), C.Module))
+    let s = category(s)
+    let s = optional((s, "LineEnd"))
+    let s = match remaining_tokens(s) {
+        Cons(_, Nil) => module_end(s)
+        _ => finish(rest_error(report((s, C.ExpectEndOfFile))))
+    }
+    check_quotes(result((s, tokens, diags)))
+}
 
 module_header : State -> State
 module_header s = {
@@ -168,20 +200,45 @@ syntax_name s = match at((s, "With")) {
 }
 
 starts_declaration : State -> Bool
-starts_declaration s = {
-    let public = at((s, "Pub"))
-    let s = optional((s, "Pub"))
-    either((both((public, either((at((s, "SyntaxKeyword")), at((s, "Opaque")))))), either((starts_global(s), starts_other_declaration(s)))))
+starts_declaration s = match IM.declaration_matcher(s) {
+    Some(_) => true
+    None => starts_plain_declaration(s)
+}
+starts_plain_declaration : State -> Bool
+starts_plain_declaration s = match PS.current_kind(s) {
+    T.Pub => {
+        let s = bump(s)
+        match PS.current_kind(s) {
+            T.SyntaxKeyword => true
+            T.Opaque => true
+            _ => starts_declaration_token(s)
+        }
+    }
+    _ => starts_declaration_token(s)
+}
+starts_declaration_token : State -> Bool
+starts_declaration_token s = match starts_global(s) {
+    true => true
+    false => starts_other_declaration(s)
 }
 starts_global : State -> Bool
-starts_global s = either((both((at((s, "Identifier")), either((nth_at((s, 1, "Colon")), nth_at((s, 1, "Less")))))), both((at((s, "Fn")), nth_at((s, 1, "Identifier"))))))
+starts_global s = match PS.current_kind(s) {
+    T.Identifier(_) => match nth((s, 1)) {
+        T.Colon => true
+        T.Less => true
+        _ => false
+    }
+    T.Fn => nth_at((s, 1, "Identifier"))
+    _ => false
+}
 starts_other_declaration : State -> Bool
-starts_other_declaration s = match nth((s, 0)) {
+starts_other_declaration s = match PS.current_kind(s) {
     T.Type => true
     T.Newtype => true
     T.Interface => true
     T.Impl => true
     T.SyntaxKeyword => false
+    T.ProtectedDeclarationStart => true
     T.Identifier(_) => starts_contextual_declaration(s)
     _ => false
 }
@@ -211,18 +268,34 @@ optional_pub_opaque s = match at((s, "Pub")) {
     false => s
 }
 declaration : State -> State
-declaration s = {
+declaration s = match IM.declaration_matcher(s) {
+    Some(parts) => IM.match_invocation((s, parts, C.DeclarationSyntaxInvocation, matcher_categories ()))
+    None => plain_declaration(s)
+}
+plain_declaration : State -> State
+plain_declaration s = {
     let look = consume_usage(optional_pub_opaque(s))
-    match nth((look, 0)) {
+    match PS.current_kind(look) {
         T.Type => nominal((s, false, true))
         T.Newtype => nominal((s, true, true))
         T.Interface => interface_declaration(s)
         T.Impl => implementation(s)
         T.Fn => operational(s)
         T.SyntaxKeyword => syntax_declaration(s)
+        T.ProtectedDeclarationStart => protected_declaration(s)
         _ => contextual_declaration((s, look))
     }
 }
+protected_declaration : State -> State
+protected_declaration s = {
+    let s = enter((bump(s), 1))
+    let s = declaration(s)
+    close_protected_fragment((s, C.ExpectIdentifier))
+}
+
+close_protected_fragment : (State, C.ExpectedForm) -> State
+close_protected_fragment (s, expected) = leave((expect((optional((s, "LineEnd")), "ProtectedEnd", expected)), 1))
+
 contextual_declaration : (State, State) -> State
 contextual_declaration (s, look) = match starts_effect(look) {
     true => effect_declaration(s)
@@ -266,10 +339,13 @@ qualified (s, uppercase) = {
     finish(s)
 }
 upper_reference : State -> State
-upper_reference s = match nth_at((s, 1, "Dot")) {
+upper_reference s = match starts_qualification(s) {
     true => qualified((s, true))
     false => upper(s)
 }
+starts_qualification : State -> Bool
+starts_qualification s = both((nth_at((s, 1, "Dot")), not(IM.capture_stop((s, T.Dot)))))
+
 reject_lower : State -> State
 reject_lower s = finish(optional_name(bump(bump(error((start((s, C.Error)), "parse.unexpected-token"))))))
 optional_name : State -> State
@@ -435,14 +511,21 @@ index_tail s = match index_operator(s) {
     false => s
 }
 arrow_tail : State -> State
-arrow_tail s = match at((s, "Arrow")) {
-    true => authority(row_annotation(leave((type_expr(enter((bump(s), 1))), 1))))
+arrow_tail s = match both((at((s, "Arrow")), not(IM.capture_stop((s, T.Arrow))))) {
+    true => authority(row_annotation(arrow_result(bump(s))))
     false => s
 }
+arrow_result : State -> State
+arrow_result s = {
+    let stops = PS.capture_stops(s)
+    let nested = IM.enter_with_stops(s)
+    PS.set_capture_stops((leave((type_expr(nested), 1)), stops))
+}
+
 computation_type : State -> State
 computation_type s = authority(row_annotation(type_expr(s)))
 row_annotation : State -> State
-row_annotation s = match at((s, "Bang")) {
+row_annotation s = match both((at((s, "Bang")), not(IM.capture_stop((s, T.Bang))))) {
     true => effect_row(bump(s))
     false => s
 }
@@ -455,7 +538,7 @@ qualified_type (s, indexed) = {
         false => s
     }
     let s = atomic_type((s, indexed))
-    let s = match at((s, "At")) {
+    let s = match both((at((s, "At")), not(IM.capture_stop((s, T.At))))) {
         true => finish(support(match qualified_usage {
             true => s
             false => wrap((s, before, C.QualifiedType))
@@ -473,8 +556,9 @@ qualified_type (s, indexed) = {
 atomic_type : (State, Bool) -> State
 atomic_type (s, indexed) = {
     let s = start((s, C.AtomicType))
-    let s = match nth((s, 0)) {
+    let s = match PS.current_kind(s) {
         T.LeftParen => parenthesized_type((s, indexed))
+        T.ProtectedTypeStart => protected_type(s)
         T.UpperIdentifier(_) => arguments(upper_reference(s))
         T.IntType => builtin_type(s)
         T.BytesType => builtin_type(s)
@@ -497,10 +581,16 @@ atomic_type (s, indexed) = {
     }
     finish(s)
 }
+protected_type : State -> State
+protected_type s = {
+    let s = enter((bump(start((s, C.ParenthesizedType))), 1))
+    finish(close_protected_fragment((type_expr(s), C.ExpectType)))
+}
+
 builtin_type : State -> State
 builtin_type s = {
     let s = bump(s)
-    match at((s, "Less")) {
+    match both((at((s, "Less")), not(IM.capture_stop((s, T.Less))))) {
         true => arguments(error((s, "parse.unexpected-token")))
         false => s
     }
@@ -523,7 +613,7 @@ type_list s = match at((s, "Comma")) {
     false => s
 }
 arguments : State -> State
-arguments s = match at((s, "Less")) {
+arguments s = match both((at((s, "Less")), not(IM.capture_stop((s, T.Less))))) {
     true => expect((argument_tail(argument(bump(s))), "Greater", C.ExpectType))
     false => s
 }
@@ -570,7 +660,20 @@ effect_instances s = match at((s, "Comma")) {
     false => s
 }
 effect_instance : State -> State
-effect_instance s = finish(arguments(effect_reference(start((s, C.EffectInstance)))))
+effect_instance s = {
+    let s = start((s, C.EffectInstance))
+    match PS.current_kind(s) {
+        T.ProtectedTypeStart => protected_effect_instance(s)
+        _ => finish(arguments(effect_reference(s)))
+    }
+}
+
+protected_effect_instance : State -> State
+protected_effect_instance s = {
+    let s = enter((bump(s), 1))
+    let s = arguments(effect_reference(s))
+    finish(close_protected_fragment((s, C.ExpectType)))
+}
 support : State -> State
 support s = {
     let s = expect((bump(start((s, C.ScopeSupport))), "LeftBrace", C.ExpectLeftBrace))
@@ -622,13 +725,14 @@ starts_pattern s = match failed(s) {
     false => pattern_token_start(s)
 }
 pattern_token_start : State -> Bool
-pattern_token_start s = match nth((s, 0)) {
+pattern_token_start s = match PS.current_kind(s) {
     T.Identifier(_) => true
     T.UpperIdentifier(_) => true
     T.Wildcard => true
     T.True => true
     T.False => true
     T.LeftParen => true
+    T.ProtectedPatternStart => true
     _ => false
 }
 pattern : State -> State
@@ -649,7 +753,7 @@ pattern_mode (s, juxtaposed) = {
     finish(s)
 }
 pattern_form : (State, Bool) -> State
-pattern_form (s, juxtaposed) = match nth((s, 0)) {
+pattern_form (s, juxtaposed) = match PS.current_kind(s) {
     T.Identifier(_) => match nth_at((s, 1, "Dot")) {
         true => reject_lower(s)
         false => binder(s)
@@ -659,8 +763,15 @@ pattern_form (s, juxtaposed) = match nth((s, 0)) {
     T.False => finish(bump(start((s, C.BooleanPattern))))
     T.UpperIdentifier(_) => constructor_pattern((s, juxtaposed))
     T.LeftParen => parenthesized_pattern(s)
+    T.ProtectedPatternStart => protected_pattern(s)
     _ => report((s, C.ExpectPattern))
 }
+protected_pattern : State -> State
+protected_pattern s = {
+    let s = enter((bump(s), 1))
+    close_protected_fragment((pattern(s), C.ExpectPattern))
+}
+
 constructor_pattern : (State, Bool) -> State
 constructor_pattern (s, juxtaposed) = {
     let s = upper_reference(start((s, C.ConstructorPattern)))
@@ -707,17 +818,75 @@ pattern_list s = match at((s, "Comma")) {
 typed_pattern : State -> State
 typed_pattern s = finish(type_expr(expect((pattern(start((s, C.TypedPattern))), "Colon", C.ExpectColon))))
 
+matcher_categories : Unit -> IM.Categories
+matcher_categories () = IM.Categories(capture_category, starts_capture)
+
+capture_category : (State, A.SyntaxCaptureCategory, Bool) -> State
+capture_category (s, category, allow_suffix) = match category {
+    A.CaptureExpr => expression_with_suffix((s, allow_suffix))
+    A.CaptureType => match IM.at_capture_stop(s) {
+        true => report((s, C.ExpectType))
+        false => type_expr(s)
+    }
+    A.CaptureBlock => block(s)
+    A.CapturePattern => match IM.at_capture_stop(s) {
+        true => report((s, C.ExpectPattern))
+        false => pattern(s)
+    }
+    A.CaptureDeclaration => finish(declaration(start((s, C.DeclarationFragment))))
+    A.CaptureIdent => match at((s, "UpperIdentifier")) {
+        true => upper(s)
+        false => lower(s)
+    }
+}
+
+starts_capture : (State, A.SyntaxCaptureCategory) -> Bool
+starts_capture (s, category) = match category {
+    A.CaptureExpr => starts_expression(s)
+    A.CaptureType => starts_type(s)
+    A.CaptureBlock => at((s, "LeftBrace"))
+    A.CapturePattern => starts_pattern(s)
+    A.CaptureDeclaration => starts_declaration(s)
+    A.CaptureIdent => either((at((s, "Identifier")), at((s, "UpperIdentifier"))))
+}
+
 starts_expression : State -> Bool
-starts_expression s = both((not(failed(s)), expression_token_start(s)))
+starts_expression s = match PS.selected_matchers(s) {
+    None => both((not(failed(s)), expression_token_start(s)))
+    Some(_) => starts_matched_expression(s)
+}
+
+starts_matched_expression : State -> Bool
+starts_matched_expression s = match either((failed(s), IM.at_capture_stop(s))) {
+    true => false
+    false => match IM.prefix_matcher(s) {
+        Some(_) => true
+        None => expression_token_start(s)
+    }
+}
 expression_token_start : State -> Bool
-expression_token_start s = either((starts_primary(s), either((at((s, "LeftBrace")), either((at((s, "Fn")), at((s, "Match"))))))))
+expression_token_start s = match starts_primary(s) {
+    true => true
+    false => match PS.current_kind(s) {
+        T.LeftBrace => true
+        T.Fn => true
+        T.Match => true
+        _ => false
+    }
+}
 starts_primary : State -> Bool
 starts_primary s = match either((failed(s), logical_stop(s))) {
     true => false
-    false => primary_token(s)
+    false => match primary_token(s) {
+        true => match PS.selected_matchers(s) {
+            None => true
+            Some(_) => not(either((IM.at_capture_stop(s), IM.reserved_expression_head(s))))
+        }
+        false => false
+    }
 }
 primary_token : State -> Bool
-primary_token s = match nth((s, 0)) {
+primary_token s = match PS.current_kind(s) {
     T.Identifier(_) => true
     T.UpperIdentifier(_) => true
     T.Integer(_) => true
@@ -726,6 +895,7 @@ primary_token s = match nth((s, 0)) {
     T.True => true
     T.False => true
     T.LeftParen => true
+    T.ProtectedExpressionStart => true
     T.SyntaxKeyword => true
     T.Question => both((I.equal((mode(s), 0)), nth_at((s, 1, "Identifier"))))
     T.Dollar => not(I.equal((mode(s), 0)))
@@ -733,18 +903,87 @@ primary_token s = match nth((s, 0)) {
 }
 logical_stop : State -> Bool
 logical_stop s = match I.equal((depth(s), stop_depth(s))) {
-    true => either((both((I.equal((mode(s), 6)), word((s, "step")))), logical_stop_proposition(s)))
+    true => {
+        let current_mode = mode(s)
+        match I.equal((current_mode, 1)) {
+            true => logical_stop_proposition(s)
+            false => match I.equal((current_mode, 6)) {
+                true => word((s, "step"))
+                false => false
+            }
+        }
+    }
     false => false
 }
 logical_stop_proposition : State -> Bool
-logical_stop_proposition s = both((I.equal((mode(s), 1)), either((word((s, "ensures")), either((word((s, "or")), either((word((s, "implies")), word((s, "by"))))))))))
-expression : State -> State
-expression s = match failed(s) {
-    true => s
-    false => expression_form(s)
+logical_stop_proposition s = match PS.current_kind(s) {
+    T.Identifier(name) => either((S.equal((name, "ensures")), either((S.equal((name, "or")), either((S.equal((name, "implies")), S.equal((name, "by"))))))))
+    _ => false
 }
+
+expression : State -> State
+expression s = match PS.selected_matchers(s) {
+    None => match failed(s) {
+        true => s
+        false => expression_form(s)
+    }
+    Some(_) => expression_with_suffix((s, true))
+}
+
+expression_with_suffix : (State, Bool) -> State
+expression_with_suffix (s, allow_suffix) = match failed(s) {
+    true => s
+    false => match IM.at_capture_stop(s) {
+        true => report((s, C.ExpectExpression))
+        false => {
+            let before = mark(s)
+            let s = match IM.prefix_matcher(s) {
+                Some(parts) => IM.match_invocation((s, parts, C.SyntaxInvocation, matcher_categories ()))
+                None => expression_form(s)
+            }
+            match allow_suffix {
+                true => suffix_tail((s, before, 0))
+                false => s
+            }
+        }
+    }
+}
+
+suffix_tail : (State, Int, Int) -> State
+suffix_tail (s, before, chain_depth) = match either((failed(s), IM.at_capture_stop(s))) {
+    true => s
+    false => match IM.selected_head(s) {
+        Some((A.SyntaxSuffix, Cons(_, parts))) => match_suffix((s, before, parts, C.SyntaxCapturedArgument, chain_depth))
+        Some((A.SyntaxOperandFirst, parts)) => match_suffix((s, before, drop_last_matcher(parts), C.SyntaxLastOperand, chain_depth))
+        _ => s
+    }
+}
+
+match_suffix : (State, Int, List<A.SyntaxMatcherPart>, C.NodeKind, Int) -> State
+match_suffix (s, before, parts, operand, chain_depth) = {
+    let next_depth = I.add((chain_depth, 1))
+    let s = expression_limit((s, next_depth))
+    let s = PS.charge((s, sub_int((mark(s), before))))
+    match failed(s) {
+        true => s
+        false => match_suffix_inner((s, before, parts, operand, next_depth))
+    }
+}
+match_suffix_inner : (State, Int, List<A.SyntaxMatcherPart>, C.NodeKind, Int) -> State
+match_suffix_inner (s, before, parts, operand, next_depth) = {
+    let s = finish(wrap((wrap((s, before, C.SyntaxInvocation)), I.add((before, 1)), operand)))
+    let s = finish(IM.match_invocation_tail((s, parts, false, matcher_categories ())))
+    suffix_tail((s, before, next_depth))
+}
+
+drop_last_matcher : List<A.SyntaxMatcherPart> -> List<A.SyntaxMatcherPart>
+drop_last_matcher parts = match parts {
+    Cons(part, Cons(next, rest)) => Cons(part, drop_last_matcher(Cons(next, rest)))
+    _ => Nil
+}
+
 expression_form : State -> State
-expression_form s = match nth((s, 0)) {
+expression_form s = match PS.current_kind(s) {
     T.LeftBrace => block(s)
     T.Fn => function(s)
     T.Match => match_expression(s)
@@ -765,7 +1004,7 @@ precedence_depth (s, minimum) = {
 }
 /// Binding powers: application 40, multiplication 30, addition 20, equality 10, loose 5.
 binding_power : State -> Int
-binding_power s = match nth((s, 0)) {
+binding_power s = match PS.current_kind(s) {
     T.Star => 30
     T.Slash => 30
     T.Plus => 20
@@ -775,7 +1014,7 @@ binding_power s = match nth((s, 0)) {
     _ => 0
 }
 operator_kind : State -> C.NodeKind
-operator_kind s = match nth((s, 0)) {
+operator_kind s = match PS.current_kind(s) {
     T.Star => C.MultiplicativeExpression
     T.Plus => C.AdditiveExpression
     T.EqualEqual => C.EqualityExpression
@@ -815,7 +1054,7 @@ expression_limit (s, expression_depth) = match is_less((128, I.add((depth(s), ex
 infix_tail : (State, Int, Int, Int, Int) -> (State, Int)
 infix_tail (s, before, minimum, nonassoc, left_depth) = {
     let power = binding_power(s)
-    match either((I.equal((power, 0)), is_less((power, minimum)))) {
+    match either((IM.at_capture_stop(s), either((I.equal((power, 0)), is_less((power, minimum)))))) {
         true => (s, left_depth)
         false => match I.equal((nonassoc, power)) {
             true => {
@@ -834,16 +1073,24 @@ infix_tail (s, before, minimum, nonassoc, left_depth) = {
 }
 infix_operand : (State, Int, Int, Int, Int) -> (State, Int)
 infix_operand (s, before, minimum, power, left_depth) = {
-    let kind = operator_kind(s)
+    let selected = IM.selected_infix(s)
+    let kind = match selected {
+        true => C.SyntaxInfixInvocation
+        false => operator_kind(s)
+    }
+    let arg_kind = match selected {
+        true => C.SyntaxCapturedArgument
+        false => C.SyntaxArgument
+    }
     let opening = span(s)
-    let unresolved = either((I.equal((power, 5)), at((s, "Slash"))))
+    let unresolved = either((selected, either((I.equal((power, 5)), at((s, "Slash"))))))
     let s = match unresolved {
-        true => finish(wrap((wrap((s, before, C.UnresolvedInfixExpression)), I.add((before, 1)), C.SyntaxArgument)))
+        true => finish(wrap((wrap((s, before, kind)), I.add((before, 1)), arg_kind)))
         false => s
     }
     let s = bump(s)
     let s = match unresolved {
-        true => start((s, C.SyntaxArgument))
+        true => start((s, arg_kind))
         false => s
     }
     let (s, right_depth) = right_operand((s, I.add((power, 1)), opening))
@@ -873,15 +1120,16 @@ right_operand (s, power, opening) = match starts_primary(s) {
 primary : State -> State
 primary s = finish(primary_form(start((s, C.PrimaryExpression))))
 primary_form : State -> State
-primary_form s = match nth((s, 0)) {
+primary_form s = match PS.current_kind(s) {
     T.LeftParen => parenthesized_expression(s)
+    T.ProtectedExpressionStart => protected_expression(s)
     T.SyntaxKeyword => syntax_quote(s)
     T.Question => match both((I.equal((mode(s), 0)), nth_at((s, 1, "Identifier")))) {
         true => bump(bump(s))
         false => report_at((s, "parse.expected-operand", C.ExpectOperand, span(s)))
     }
     T.Identifier(_) => identifier_expression(s)
-    T.UpperIdentifier(_) => match nth_at((s, 1, "Dot")) {
+    T.UpperIdentifier(_) => match starts_qualification(s) {
         true => qualified((s, false))
         false => bump(s)
     }
@@ -894,7 +1142,7 @@ primary_form s = match nth((s, 0)) {
     _ => report_at((s, "parse.expected-operand", C.ExpectOperand, span(s)))
 }
 identifier_expression : State -> State
-identifier_expression s = match nth_at((s, 1, "Dot")) {
+identifier_expression s = match starts_qualification(s) {
     true => reject_lower(s)
     false => contextual_expression(s)
 }
@@ -906,6 +1154,12 @@ contextual_expression s = match starts_request(s) {
         false => bump(s)
     }
 }
+protected_expression : State -> State
+protected_expression s = {
+    let s = enter((bump(start((s, C.ParenthesizedExpression))), 1))
+    finish(close_protected_fragment((expression(s), C.ExpectExpression)))
+}
+
 parenthesized_expression : State -> State
 parenthesized_expression s = {
     let opening = span(s)
@@ -965,7 +1219,7 @@ locals s = match failed(s) {
     false => locals_active(s)
 }
 locals_active : State -> State
-locals_active s = match nth((s, 0)) {
+locals_active s = match PS.current_kind(s) {
     T.Let => {
         let s = match nth_at((s, 1, "Rec")) {
             true => recursive_group(s)
@@ -974,13 +1228,41 @@ locals_active s = match nth((s, 0)) {
         locals(expect((s, "LineEnd", C.ExpectLineEnd)))
     }
     T.Newtype => locals(expect((nominal((s, true, false)), "LineEnd", C.ExpectLineEnd)))
-    T.With => locals(expect((lexical_evidence(s), "LineEnd", C.ExpectLineEnd)))
+    T.With => match starts_selected_with(s) {
+        true => s
+        false => locals(expect((lexical_evidence(s), "LineEnd", C.ExpectLineEnd)))
+    }
     T.And => locals(optional((finish(consume_line(error((start((s, C.Error)), "parse.unexpected-and")))), "LineEnd")))
     _ => match both((word((s, "unsafe")), nth_word((s, 1, "assume")))) {
         true => locals(expect((finish(proposition(bump(bump(start((s, C.BlockAssumption)))))), "LineEnd", C.ExpectLineEnd)))
         false => s
     }
 }
+starts_selected_with : State -> Bool
+starts_selected_with s = match IM.prefix_matcher(s) {
+    None => false
+    Some(_) => match remaining_tokens(s) {
+        Nil => false
+        Cons(_, rest) => has_using_separator(rest)
+    }
+}
+
+has_using_separator : List<T.Token> -> Bool
+has_using_separator tokens = match tokens {
+    Nil => false
+    Cons(token, rest) => {
+        let (kind, _) = T.token_parts(token)
+        match kind {
+            T.Using => true
+            T.LeftBrace => false
+            T.LineEnd => false
+            T.EndOfFile => false
+            _ => has_using_separator(rest)
+        }
+    }
+}
+
+
 local_binding : State -> State
 local_binding s = {
     let since = diagnostic_count(s)
@@ -1048,7 +1330,14 @@ scope_expression s = {
     finish(leave((block(enter((s, 1))), 1)))
 }
 starts_request : State -> Bool
-starts_request s = both((word((s, "perform")), both((nth_at((s, 1, "UpperIdentifier")), either((nth_at((s, 2, "Dot")), nth_at((s, 2, "Less"))))))))
+starts_request s = match word((s, "perform")) {
+    true => match nth((s, 1)) {
+        T.ProtectedTypeStart => true
+        T.UpperIdentifier(_) => either((nth_at((s, 2, "Dot")), nth_at((s, 2, "Less"))))
+        _ => false
+    }
+    false => false
+}
 effect_request : State -> State
 effect_request s = {
     let s = lower(expect((effect_instance(bump(start((s, C.EffectRequest)))), "Dot", C.ExpectIdentifier)))
@@ -1066,7 +1355,13 @@ starts_handler s = match word((s, "handle")) {
             true => 2
             false => 1
         }
-        let head = both((nth_at((s, opening, "LeftParen")), nth_at((s, I.add((opening, 1)), "UpperIdentifier"))))
+        let next = nth((s, I.add((opening, 1))))
+        let starts_instance = match next {
+            T.UpperIdentifier(_) => true
+            T.ProtectedTypeStart => not(predicates)
+            _ => false
+        }
+        let head = both((nth_at((s, opening, "LeftParen")), starts_instance))
         match head {
             true => handler_tokens((skip_tokens((remaining_tokens(s), I.add((opening, 1)))), 1, predicates))
             false => false
@@ -1078,7 +1373,7 @@ handler_tokens : (List<T.Token>, Int, Bool) -> Bool
 handler_tokens (tokens, nesting, predicates) = match tokens {
     Nil => false
     Cons(token, rest) => {
-        let T.Token(kind, _) = token
+        let (kind, _) = T.token_parts(token)
         match kind {
             T.EndOfFile => false
             T.LeftParen => handler_tokens((rest, I.add((nesting, 1)), predicates))
@@ -1094,7 +1389,7 @@ handler_follow : (List<T.Token>, Bool) -> Bool
 handler_follow (tokens, predicates) = match tokens {
     Nil => false
     Cons(token, rest) => {
-        let T.Token(kind, _) = token
+        let (kind, _) = T.token_parts(token)
         match kind {
             T.LineEnd => handler_follow((rest, predicates))
             T.Using => true
@@ -1235,7 +1530,7 @@ interface_method_end s = match line_boundary(s) {
 starts_type : State -> Bool
 starts_type s = either((usage(s), either((at((s, "Identifier")), starts_atomic_type(s)))))
 starts_atomic_type : State -> Bool
-starts_atomic_type s = match nth((s, 0)) {
+starts_atomic_type s = match PS.current_kind(s) {
     T.UpperIdentifier(_) => true
     T.IntType => true
     T.BytesType => true
@@ -1243,6 +1538,7 @@ starts_atomic_type s = match nth((s, 0)) {
     T.BoolType => true
     T.UnitType => true
     T.LeftParen => true
+    T.ProtectedTypeStart => true
     _ => false
 }
 
@@ -1289,7 +1585,7 @@ assumption_no_equal : (List<T.Token>, Int) -> Bool
 assumption_no_equal (tokens, nesting) = match tokens {
     Nil => true
     Cons(token, rest) => {
-        let T.Token(kind, _) = token
+        let (kind, _) = T.token_parts(token)
         assumption_no_equal_kind((kind, rest, nesting))
     }
 }
@@ -1364,7 +1660,7 @@ equation_tokens : (List<T.Token>, Int) -> Bool
 equation_tokens (tokens, nesting) = match tokens {
     Nil => false
     Cons(token, rest) => {
-        let T.Token(kind, _) = token
+        let (kind, _) = T.token_parts(token)
         match kind {
             T.EndOfFile => false
             T.LineEnd => false
@@ -1874,7 +2170,7 @@ matcher_sequence (s, closing, braces, declaration, summary) = match matcher_sequ
 matcher_sequence_end : (State, String, Bool) -> Bool
 matcher_sequence_end (s, closing, braces) = either((failed(s), either((at((s, closing)), either((at((s, "FatArrow")), either((at((s, "EndOfFile")), both((not(braces), at((s, "LineEnd"))))))))))))
 matcher_part : (State, Bool) -> (State, M.Summary)
-matcher_part (s, declaration) = match nth((s, 0)) {
+matcher_part (s, declaration) = match PS.current_kind(s) {
     T.LeftParen => matcher_group((s, "RightParen", false, declaration))
     T.LeftBrace => matcher_group((s, "RightBrace", true, declaration))
     T.Dollar => match nth_at((s, 1, "LeftParen")) {
@@ -1910,7 +2206,7 @@ capture_kind_word_other text = match S.equal((text, "pattern")) {
 }
 matcher_group : (State, String, Bool, Bool) -> (State, M.Summary)
 matcher_group (s, closing, braces, declaration) = {
-    let opening = nth((s, 0))
+    let opening = PS.current_kind(s)
     let s = enter((bump(start((s, C.SyntaxMatcherGroup))), 1))
     let (s, _) = matcher_sequence((s, closing, braces, declaration, M.empty ()))
     let expected = match braces {
@@ -1950,9 +2246,9 @@ matcher_repeat (s, declaration) = {
 matcher_separator : State -> (State, Option<T.TokenKind>)
 matcher_separator s = match repetition_operator(s) {
     true => (s, None)
-    false => match separator_forbidden(nth((s, 0))) {
+    false => match separator_forbidden(PS.current_kind(s)) {
         true => (report((s, C.ExpectIdentifier)), None)
-        false => (bump(s), Some(nth((s, 0))))
+        false => (bump(s), Some(PS.current_kind(s)))
     }
 }
 separator_forbidden : T.TokenKind -> Bool
@@ -1997,7 +2293,7 @@ template_tokens (s, closing) = match either((failed(s), at((s, closing)))) {
     }
 }
 template_token : (State, String) -> State
-template_token (s, closing) = match nth((s, 0)) {
+template_token (s, closing) = match PS.current_kind(s) {
     T.RightParen => template_missing_close((s, closing))
     T.RightBrace => template_missing_close((s, closing))
     T.LeftBrace => template_tokens((template_group((s, "RightBrace", "LeftBrace")), closing))
@@ -2175,7 +2471,7 @@ resolve_line (s, since) = match at((s, "LineEnd")) {
 }
 
 valid_syntax_name : State -> Bool
-valid_syntax_name s = match nth((s, 0)) {
+valid_syntax_name s = match PS.current_kind(s) {
     T.Identifier(text) => match B.at((S.to_utf8(text), 0)) {
         B.ByteAt(byte) => both((not(is_less((byte, 97))), not(is_less((122, byte)))))
         _ => false
@@ -2191,7 +2487,7 @@ builtin_syntax_path s = {
 }
 
 metaname : State -> String
-metaname s = match nth((s, 0)) {
+metaname s = match PS.current_kind(s) {
     T.Identifier(text) => text
     T.UpperIdentifier(text) => text
     k => {
@@ -2223,7 +2519,7 @@ template_missing_close (s, closing) = match S.equal((closing, "RightParen")) {
 }
 
 recover_parameter_name : State -> State
-recover_parameter_name s = match nth((s, 0)) {
+recover_parameter_name s = match PS.current_kind(s) {
     T.Colon => s
     T.Comma => s
     T.Greater => s
@@ -2263,7 +2559,7 @@ operand_matcher_end s = {
     }
 }
 declaration_metaname : State -> State
-declaration_metaname s = match valid_metaname(nth((s, 0))) {
+declaration_metaname s = match valid_metaname(PS.current_kind(s)) {
     true => bump(s)
     false => report((s, C.ExpectIdentifier))
 }

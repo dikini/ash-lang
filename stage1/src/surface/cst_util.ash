@@ -2,7 +2,7 @@
 import @builtin.integer as I
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
-import @std.core.ord (sub_int)
+import @std.core.ord (Ordering, Gt, compare_int, sub_int)
 import @std.data.list (List, Nil, Cons, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.lex.token as T
@@ -48,7 +48,7 @@ token_at (tokens, idx) = match tokens {
 pub token_kind_at : (List<T.Token>, Int) -> T.TokenKind
 token_kind_at (tokens, idx) = match token_at((tokens, idx)) {
     Some(tok) => {
-        let T.Token(kind, _) = tok
+        let (kind, _) = T.token_parts(tok)
         kind
     }
     None => T.EndOfFile
@@ -57,7 +57,7 @@ token_kind_at (tokens, idx) = match token_at((tokens, idx)) {
 pub token_span_at : (List<T.Token>, Int) -> ByteSpan
 token_span_at (tokens, idx) = match token_at((tokens, idx)) {
     Some(tok) => {
-        let T.Token(_, sp) = tok
+        let (_, sp) = T.token_parts(tok)
         sp
     }
     None => ByteSpan(0, 0)
@@ -67,7 +67,10 @@ pub span_merge : (ByteSpan, ByteSpan) -> ByteSpan
 span_merge (a, b) = {
     let ByteSpan(start, _) = a
     let ByteSpan(_, end) = b
-    ByteSpan(start, end)
+    match compare_int((start, end)) {
+        Gt => a
+        _ => ByteSpan(start, end)
+    }
 }
 
 pub node_span : (List<T.Token>, C.ConcreteNode) -> ByteSpan
@@ -240,7 +243,7 @@ collect_name_tokens_acc : (List<T.Token>, List<Int>, List<A.SpannedName>) -> Lis
 collect_name_tokens_acc (tokens, idxs, acc) = match idxs {
     Nil => acc
     Cons(i, rest) => match token_text((tokens, i)) {
-        Some(w) => collect_name_tokens_acc((tokens, rest, Cons(A.SpannedName(w, token_span_at((tokens, i)), A.SourceContext), acc)))
+        Some(w) => collect_name_tokens_acc((tokens, rest, Cons(token_name((tokens, i, w)), acc)))
         None => collect_name_tokens_acc((tokens, rest, acc))
     }
 }
@@ -254,7 +257,7 @@ collect_upper_tokens_acc (tokens, idxs, acc) = match idxs {
     Cons(i, rest) => {
         let (tag, payload) = T.kind_tag_and_payload(token_kind_at((tokens, i)))
         match S.equal((tag, "UpperIdentifier")) {
-            true => collect_upper_tokens_acc((tokens, rest, cons_payload_name((payload, token_span_at((tokens, i)), acc))))
+            true => collect_upper_tokens_acc((tokens, rest, cons_payload_name((tokens, i, payload, acc))))
             false => collect_upper_tokens_acc((tokens, rest, acc))
         }
     }
@@ -269,15 +272,15 @@ collect_lower_tokens_acc (tokens, idxs, acc) = match idxs {
     Cons(i, rest) => {
         let (tag, payload) = T.kind_tag_and_payload(token_kind_at((tokens, i)))
         match S.equal((tag, "Identifier")) {
-            true => collect_lower_tokens_acc((tokens, rest, cons_payload_name((payload, token_span_at((tokens, i)), acc))))
+            true => collect_lower_tokens_acc((tokens, rest, cons_payload_name((tokens, i, payload, acc))))
             false => collect_lower_tokens_acc((tokens, rest, acc))
         }
     }
 }
 
-cons_payload_name : (Option<String>, ByteSpan, List<A.SpannedName>) -> List<A.SpannedName>
-cons_payload_name (payload, sp, acc) = match payload {
-    Some(w) => Cons(A.SpannedName(w, sp, A.SourceContext), acc)
+cons_payload_name : (List<T.Token>, Int, Option<String>, List<A.SpannedName>) -> List<A.SpannedName>
+cons_payload_name (tokens, i, payload, acc) = match payload {
+    Some(w) => Cons(token_name((tokens, i, w)), acc)
     None => acc
 }
 
@@ -353,6 +356,15 @@ find_infix_op (tokens, idxs) = match idxs {
     }
 }
 
+pub infix_context : (List<T.Token>, List<Int>) -> A.SyntaxContext
+infix_context (tokens, idxs) = match idxs {
+    Nil => A.SourceContext
+    Cons(i, rest) => match token_to_infix_op(token_kind_at((tokens, i))) {
+        Some(_) => token_context_at((tokens, i))
+        None => infix_context((tokens, rest))
+    }
+}
+
 pub token_to_infix_op : T.TokenKind -> Option<A.InfixOp>
 token_to_infix_op kind = {
     let (tag, _) = T.kind_tag_and_payload(kind)
@@ -397,7 +409,7 @@ collect_elems_surface_tokens_acc (tokens, elems, acc) = match elems {
     Nil => acc
     Cons(elem, rest) => match elem {
         C.TokenIndex(i) => {
-            let st = A.SurfaceToken(token_kind_at((tokens, i)), token_span_at((tokens, i)), A.SourceContext)
+            let st = A.SurfaceToken(token_kind_at((tokens, i)), token_span_at((tokens, i)), token_context_at((tokens, i)))
             collect_elems_surface_tokens_acc((tokens, rest, Cons(st, acc)))
         }
         C.Node(n) => collect_elems_surface_tokens_acc((tokens, rest, collect_node_surface_tokens_acc((tokens, n, acc))))
@@ -428,4 +440,26 @@ usage_qualifier_span (tokens, indices) = match indices {
             false => usage_qualifier_span((tokens, rest))
         }
     }
+}
+
+pub token_context_at : (List<T.Token>, Int) -> A.SyntaxContext
+token_context_at pair = match token_at(pair) {
+    Some(tok) => match T.token_context(tok) {
+        T.PlainContext => A.SourceContext
+        T.DefinitionTokenContext(m, expansion) => A.DefinitionContext(m, expansion)
+        T.FreshTokenContext(id) => A.FreshContext(id)
+    }
+    None => A.SourceContext
+}
+
+pub token_name : (List<T.Token>, Int, String) -> A.SpannedName
+token_name (tokens, i, text) = A.SpannedName(text, token_span_at((tokens, i)), token_context_at((tokens, i)))
+
+pub fragment_root : C.Parsed -> Option<(List<T.Token>, C.ConcreteNode)>
+fragment_root parsed = match parsed {
+    C.Parsed(tokens, Nil, Nil, None, Some(root)) => match scan_recovery_node((tokens, root)) {
+        None => Some((tokens, root))
+        Some(_) => None
+    }
+    _ => None
 }

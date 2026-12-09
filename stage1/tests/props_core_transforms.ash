@@ -8,6 +8,7 @@ import @stage1.types.ty as T
 import @stage1.core.core as C
 import @stage1.core.validate as V
 import @stage1.core.transform as TR
+import @stage1.expand.transformer_core as TC
 
 both : (Bool, Bool) -> Bool
 both (true, true) = true
@@ -87,12 +88,58 @@ check_case seed = {
     (both((both((ok0, ok1)), both((ok2, ok3)))), s1)
 }
 
+
+selected_binders : C.CoreProgram -> List<ID.BinderId>
+selected_binders program = {
+    let C.CoreProgram(_, _, globals, _) = program
+    global_binders(globals)
+}
+
+global_binders : List<C.CoreGlobal> -> List<ID.BinderId>
+global_binders globals = match globals {
+    Nil => Nil
+    Cons(global, rest) => {
+        let C.GlobalFields(binder, _, _, _, _, _) = C.global_fields(global)
+        Cons(binder, global_binders(rest))
+    }
+}
+
+binders_equal : (List<ID.BinderId>, List<ID.BinderId>) -> Bool
+binders_equal (Nil, Nil) = true
+binders_equal (Cons(first, rest), Cons(other, more)) = both((ID.binder_id_equal((first, other)), binders_equal((rest, more))))
+binders_equal _ = false
+
+check_closure : Int -> Bool
+check_closure seed = {
+    let prov = C.CoreProvenance(ByteSpan(0, 4), C.OriginExpr)
+    let ty = T.ty_int ()
+    let scheme = T.mono_scheme(ty)
+    let caller = ID.ModuleId(1)
+    let provider = ID.ModuleId(2)
+    let root = ID.BinderId(caller, seed)
+    let helper = ID.BinderId(provider, seed)
+    let leaf = ID.BinderId(provider, I.add((seed, 1)))
+    let unused = C.CoreGlobal(ID.BinderId(caller, I.add((seed, 1))), "unused", scheme, C.CExprAssume(ty, prov), true, prov)
+    let leaf_def = C.CoreGlobal(leaf, "leaf", scheme, C.CExprVal(C.CValInt("42", ty, prov)), false, prov)
+    let helper_def = C.CoreGlobal(helper, "helper", scheme, C.CExprVal(C.CValVar(leaf, ty, prov)), false, prov)
+    let root_def = C.CoreGlobal(root, "root", scheme, C.CExprVal(C.CValVar(helper, ty, prov)), false, prov)
+    let globals = Cons(leaf_def, Cons(helper_def, Cons(unused, Cons(root_def, Nil))))
+    let full = C.CoreProgram(C.DialectPure, Nil, globals, true)
+    let expected = Cons(leaf, Cons(helper, Cons(root, Nil)))
+    let selected = TC.select((full, root))
+    let selected_twice = TC.select((selected, root))
+    let ok = is_valid(V.validate_program((selected, true)))
+    let ordered = binders_equal((expected, selected_binders(selected)))
+    let stable = binders_equal((expected, selected_binders(selected_twice)))
+    both((ok, both((ordered, stable))))
+}
+
 run_trials : (Int, Int) -> Bool
 run_trials (remaining, seed) = match I.equal((remaining, 0)) {
     true => true
     false => {
         let (ok, s1) = check_case(seed)
-        match ok {
+        match both((ok, check_closure(s1))) {
             true => run_trials((sub_int((remaining, 1)), next_seed(s1)))
             false => false
         }

@@ -1,7 +1,8 @@
 //! Recovery-rejecting CST-to-surface projection (AD-0005, AD-0006).
 import @builtin.string as S
+import @builtin.integer as I
 import @std.core.option (Option, None, Some)
-import @std.data.list (List, Nil, Cons, reverse)
+import @std.data.list (List, Nil, Cons, reverse, append)
 import @stage1.source (ByteSpan)
 import @stage1.lex.token as T
 import @stage1.parse.cst as C
@@ -296,7 +297,13 @@ project_type_decl (tokens, node) = {
     let (params, _) = PT.project_type_params_opt((tokens, nodes))
     let ctors = project_constructors((tokens, U.filter_child_kind((nodes, "ConstructorDeclaration"))))
     let derives = project_deriving((tokens, nodes))
-    A.DeclType(vis, name, params, ctors, derives, sp)
+    retain_deriving((tokens, node, A.DeclType(vis, name, params, ctors, Nil, sp), derives, sp))
+}
+
+retain_deriving : (List<T.Token>, C.ConcreteNode, A.Decl, List<A.SpannedName>, ByteSpan) -> A.Decl
+retain_deriving (tokens, node, declaration, derives, sp) = match derives {
+    Nil => declaration
+    Cons(_, _) => A.DeclDeriving(declaration, U.collect_all_surface_tokens((tokens, node)), derives, sp)
 }
 
 project_constructors : (List<T.Token>, List<C.ConcreteNode>) -> List<A.ConstructorDecl>
@@ -341,7 +348,7 @@ project_newtype_decl (tokens, node) = {
         None => (name, A.TypePrimitive(A.PrimUnit, sp))
     }
     let derives = project_deriving((tokens, nodes))
-    A.DeclNewtype(vis, name, params, ctor_name, repr, derives, sp)
+    retain_deriving((tokens, node, A.DeclNewtype(vis, name, params, ctor_name, repr, Nil, sp), derives, sp))
 }
 
 project_interface_decl : (List<T.Token>, C.ConcreteNode) -> A.Decl
@@ -695,10 +702,9 @@ project_syntax_decl (tokens, node) = {
     let sp = U.node_span((tokens, node))
     let vis = visibility_of((tokens, idxs))
     let (style, name) = project_syntax_header((tokens, idxs, sp))
-    let matcher = match U.find_child_kind((nodes, "SyntaxMatcherSequence")) {
-        Some(ms) => project_matcher_parts((tokens, ms))
-        None => Nil
-    }
+    let A.SpannedName(_, head_span, _) = name
+    let parts = syntax_matcher_elements((tokens, elems, head_span, style))
+    let matcher = reverse(project_matcher_elems_acc((tokens, parts, Nil)))
     let rhs = match U.find_child_kind((nodes, "TemplateBody")) {
         Some(tb) => A.SyntaxTemplate(U.collect_all_surface_tokens((tokens, tb)), U.node_span((tokens, tb)))
         None => A.SyntaxTransformer(U.last_lower_spanned((tokens, idxs, sp)), sp)
@@ -751,6 +757,51 @@ drop_leading_syntax_keywords (tokens, idxs) = match idxs {
     }
 }
 
+syntax_matcher_elements : (List<T.Token>, List<C.ConcreteElement>, ByteSpan, A.SyntaxStyle) -> List<C.ConcreteElement>
+syntax_matcher_elements (tokens, elems, head_span, style) = match style {
+    A.SyntaxPrefix => take_matcher_elements((tokens, after_syntax_head((tokens, elems, head_span)), Nil))
+    _ => {
+        let after_head = after_syntax_head((tokens, elems, head_span))
+        take_matcher_elements((tokens, drop_direct_token((tokens, after_head, "RightParen")), Nil))
+    }
+}
+
+after_syntax_head : (List<T.Token>, List<C.ConcreteElement>, ByteSpan) -> List<C.ConcreteElement>
+after_syntax_head (tokens, elems, head_span) = match elems {
+    Nil => Nil
+    Cons(C.TokenIndex(i), rest) => {
+        let ByteSpan(head, _) = head_span
+        let ByteSpan(found, _) = U.token_span_at((tokens, i))
+        match I.equal((head, found)) {
+            true => rest
+            false => after_syntax_head((tokens, rest, head_span))
+        }
+    }
+    Cons(_, rest) => after_syntax_head((tokens, rest, head_span))
+}
+
+drop_direct_token : (List<T.Token>, List<C.ConcreteElement>, String) -> List<C.ConcreteElement>
+drop_direct_token (tokens, elems, tag) = match elems {
+    Cons(C.TokenIndex(i), rest) => match U.token_is_tag((tokens, i, tag)) {
+        true => rest
+        false => elems
+    }
+    _ => elems
+}
+
+take_matcher_elements : (List<T.Token>, List<C.ConcreteElement>, List<C.ConcreteElement>) -> List<C.ConcreteElement>
+take_matcher_elements (tokens, elems, acc) = match elems {
+    Nil => reverse(acc)
+    Cons(elem, rest) => match elem {
+        C.TokenIndex(i) => match U.token_is_tag((tokens, i, "FatArrow")) {
+            true => reverse(acc)
+            false => take_matcher_elements((tokens, rest, Cons(elem, acc)))
+        }
+        C.Node(C.ConcreteNode(C.SyntaxMatcherSequence, body)) => take_matcher_elements((tokens, append((body, rest)), acc))
+        _ => take_matcher_elements((tokens, rest, Cons(elem, acc)))
+    }
+}
+
 project_matcher_parts : (List<T.Token>, C.ConcreteNode) -> List<A.SyntaxMatcherPart>
 project_matcher_parts (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
@@ -776,18 +827,46 @@ project_matcher_node (tokens, node) = {
         true => {
             let names = U.collect_name_tokens((tokens, U.child_tokens(elems)))
             let cap_name = U.first_spanned((names, sp))
-            let cat = capture_category_of(U.second_spanned((names, sp)))
+            let cat = match U.has_token_tag((tokens, U.child_tokens(elems), "Type")) {
+                true => A.CaptureType
+                false => capture_category_of(U.second_spanned((names, sp)))
+            }
             A.MatcherCapture(cap_name, cat, sp)
         }
         false => match S.equal((k, "SyntaxMatcherRepeat")) {
             true => {
-                let idxs = U.child_tokens(elems)
-                let required = U.has_token_tag((tokens, idxs, "Plus"))
-                A.MatcherRepeat(project_matcher_parts((tokens, node)), None, required, sp)
+                let body = drop_direct_token((tokens, drop_direct_token((tokens, elems, "Dollar")), "LeftParen"))
+                project_matcher_repeat((tokens, body, Nil, sp))
             }
             false => A.MatcherGroup(project_matcher_parts((tokens, node)), sp)
         }
     }
+}
+
+project_matcher_repeat : (List<T.Token>, List<C.ConcreteElement>, List<C.ConcreteElement>, ByteSpan) -> A.SyntaxMatcherPart
+project_matcher_repeat (tokens, elems, acc, sp) = match elems {
+    Nil => A.MatcherRepeat(Nil, None, false, sp)
+    Cons(elem, rest) => match elem {
+        C.TokenIndex(i) => match U.token_is_tag((tokens, i, "RightParen")) {
+            true => {
+                let body = project_matcher_elems_acc((tokens, reverse(acc), Nil))
+                project_matcher_quantifier((tokens, reverse(body), U.child_tokens(rest), sp))
+            }
+            false => project_matcher_repeat((tokens, rest, Cons(elem, acc), sp))
+        }
+        _ => project_matcher_repeat((tokens, rest, Cons(elem, acc), sp))
+    }
+}
+
+project_matcher_quantifier : (List<T.Token>, List<A.SyntaxMatcherPart>, List<Int>, ByteSpan) -> A.SyntaxMatcherPart
+project_matcher_quantifier (tokens, body, idxs, sp) = match idxs {
+    Cons(i, Cons(q, _)) => A.MatcherRepeat(body, Some(U.token_kind_at((tokens, i))), U.token_is_tag((tokens, q, "Plus")), sp)
+    Cons(q, Nil) => match U.token_kind_at((tokens, q)) {
+        T.Question => A.MatcherOptional(body, sp)
+        T.Plus => A.MatcherRepeat(body, None, true, sp)
+        _ => A.MatcherRepeat(body, None, false, sp)
+    }
+    Nil => A.MatcherRepeat(body, None, false, sp)
 }
 
 capture_category_of : A.SpannedName -> A.SyntaxCaptureCategory
@@ -819,6 +898,19 @@ project_decl_syntax_invocation (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
     let head = U.first_spanned((U.collect_name_tokens((tokens, U.child_tokens(elems))), sp))
-    let args = PE.project_syntax_args((tokens, U.filter_child_kind((U.child_nodes(elems), "SyntaxArgument"))))
+    let args = PE.project_matched_arguments((tokens, U.child_nodes(elems)))
     A.DeclSyntaxInvocation(head, args, sp)
 }
+
+pub project_declaration_fragment : C.Parsed -> Option<A.Decl>
+project_declaration_fragment parsed = match project(parsed) {
+    Projected(m) => single_projected_declaration(m)
+    ProjectionFailed(_) => None
+}
+
+single_projected_declaration : A.SurfaceModule -> Option<A.Decl>
+single_projected_declaration (A.SurfaceModule(A.ModuleHeader(None, Nil), declarations, _)) = match declarations {
+    Cons(decl, Nil) => Some(decl)
+    _ => None
+}
+single_projected_declaration _ = None

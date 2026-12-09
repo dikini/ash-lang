@@ -4,7 +4,7 @@ import @std.core.option (Option, None, Some)
 import @std.data.list (List)
 import @stage1.source (ByteSpan)
 
-/// Complete Stage-1 lexical token kind family matching `spec/lexical-structure.md`.
+/// Stage-1 lexical token kinds and delimiters for compiler-generated fragments.
 pub type TokenKind =
     Identifier(String)
     | UpperIdentifier(String)
@@ -65,9 +65,28 @@ pub type TokenKind =
     | Question
     | LineEnd
     | EndOfFile
+    | ProtectedExpressionStart
+    | ProtectedTypeStart
+    | ProtectedPatternStart
+    | ProtectedDeclarationStart
+    | ProtectedEnd
+
+/// Context attached only when reparsing compiler-generated tokens.
+pub type TokenContext = PlainContext
+    | DefinitionTokenContext(Int, Int)
+    | FreshTokenContext(Int)
 
 /// One lexical token and its exact half-open byte span.
 pub type Token = Token(TokenKind, ByteSpan)
+    | ContextToken(TokenKind, ByteSpan, TokenContext)
+
+pub token_parts : Token -> (TokenKind, ByteSpan)
+token_parts (Token(kind, span)) = (kind, span)
+token_parts (ContextToken(kind, span, _)) = (kind, span)
+
+pub token_context : Token -> TokenContext
+token_context (Token(_, _)) = PlainContext
+token_context (ContextToken(_, _, context)) = context
 
 /// Stable lexical diagnostic reason codes.
 pub type LexReason =
@@ -107,66 +126,85 @@ reason_code reason = match reason {
     UnknownCharacter => "lex.unknown-character"
 }
 
+/// Returns the canonical token tag, without allocating a payload.
+pub kind_tag : TokenKind -> String
+kind_tag kind = match kind {
+    Identifier(_) => "Identifier"
+    UpperIdentifier(_) => "UpperIdentifier"
+    Wildcard => "Wildcard"
+    Integer(_) => "Integer"
+    FloatLiteral(_) => "FloatLiteral"
+    StringLiteral(_) => "StringLiteral"
+    True => "True"
+    False => "False"
+    Fn => "Fn"
+    Let => "Let"
+    Rec => "Rec"
+    And => "And"
+    Type => "Type"
+    Newtype => "Newtype"
+    Match => "Match"
+    With => "With"
+    Using => "Using"
+    Import => "Import"
+    SyntaxKeyword => "SyntaxKeyword"
+    As => "As"
+    Pub => "Pub"
+    Opaque => "Opaque"
+    Interface => "Interface"
+    Impl => "Impl"
+    Where => "Where"
+    IntType => "IntType"
+    BytesType => "BytesType"
+    StringType => "StringType"
+    BoolType => "BoolType"
+    UnitType => "UnitType"
+    LeftParen => "LeftParen"
+    RightParen => "RightParen"
+    LeftBrace => "LeftBrace"
+    RightBrace => "RightBrace"
+    LeftBracket => "LeftBracket"
+    RightBracket => "RightBracket"
+    At => "At"
+    Dollar => "Dollar"
+    Dot => "Dot"
+    Colon => "Colon"
+    Equal => "Equal"
+    EqualEqual => "EqualEqual"
+    Plus => "Plus"
+    PlusPlus => "PlusPlus"
+    Star => "Star"
+    Slash => "Slash"
+    Arrow => "Arrow"
+    FatArrow => "FatArrow"
+    Pipe => "Pipe"
+    Bang => "Bang"
+    TripleBang => "TripleBang"
+    PipeForward => "PipeForward"
+    Comma => "Comma"
+    Less => "Less"
+    Greater => "Greater"
+    Semicolon => "Semicolon"
+    Question => "Question"
+    LineEnd => "LineEnd"
+    EndOfFile => "EndOfFile"
+    ProtectedExpressionStart => "ProtectedExpressionStart"
+    ProtectedTypeStart => "ProtectedTypeStart"
+    ProtectedPatternStart => "ProtectedPatternStart"
+    ProtectedDeclarationStart => "ProtectedDeclarationStart"
+    ProtectedEnd => "ProtectedEnd"
+}
+
 /// Returns the canonical `ash-diff` schema v1 `(tag, optional_payload)` for a `TokenKind`.
 pub kind_tag_and_payload : TokenKind -> (String, Option<String>)
-kind_tag_and_payload kind = match kind {
-    Identifier(name) => ("Identifier", Some(name))
-    UpperIdentifier(name) => ("UpperIdentifier", Some(name))
-    Wildcard => ("Wildcard", None)
-    Integer(digits) => ("Integer", Some(digits))
-    FloatLiteral(raw) => ("FloatLiteral", Some(raw))
-    StringLiteral(decoded) => ("StringLiteral", Some(decoded))
-    True => ("True", None)
-    False => ("False", None)
-    Fn => ("Fn", None)
-    Let => ("Let", None)
-    Rec => ("Rec", None)
-    And => ("And", None)
-    Type => ("Type", None)
-    Newtype => ("Newtype", None)
-    Match => ("Match", None)
-    With => ("With", None)
-    Using => ("Using", None)
-    Import => ("Import", None)
-    SyntaxKeyword => ("SyntaxKeyword", None)
-    As => ("As", None)
-    Pub => ("Pub", None)
-    Opaque => ("Opaque", None)
-    Interface => ("Interface", None)
-    Impl => ("Impl", None)
-    Where => ("Where", None)
-    IntType => ("IntType", None)
-    BytesType => ("BytesType", None)
-    StringType => ("StringType", None)
-    BoolType => ("BoolType", None)
-    UnitType => ("UnitType", None)
-    LeftParen => ("LeftParen", None)
-    RightParen => ("RightParen", None)
-    LeftBrace => ("LeftBrace", None)
-    RightBrace => ("RightBrace", None)
-    LeftBracket => ("LeftBracket", None)
-    RightBracket => ("RightBracket", None)
-    At => ("At", None)
-    Dollar => ("Dollar", None)
-    Dot => ("Dot", None)
-    Colon => ("Colon", None)
-    Equal => ("Equal", None)
-    EqualEqual => ("EqualEqual", None)
-    Plus => ("Plus", None)
-    PlusPlus => ("PlusPlus", None)
-    Star => ("Star", None)
-    Slash => ("Slash", None)
-    Arrow => ("Arrow", None)
-    FatArrow => ("FatArrow", None)
-    Pipe => ("Pipe", None)
-    Bang => ("Bang", None)
-    TripleBang => ("TripleBang", None)
-    PipeForward => ("PipeForward", None)
-    Comma => ("Comma", None)
-    Less => ("Less", None)
-    Greater => ("Greater", None)
-    Semicolon => ("Semicolon", None)
-    Question => ("Question", None)
-    LineEnd => ("LineEnd", None)
-    EndOfFile => ("EndOfFile", None)
+kind_tag_and_payload kind = (kind_tag(kind), kind_payload(kind))
+
+kind_payload : TokenKind -> Option<String>
+kind_payload kind = match kind {
+    Identifier(value) => Some(value)
+    UpperIdentifier(value) => Some(value)
+    Integer(value) => Some(value)
+    FloatLiteral(value) => Some(value)
+    StringLiteral(value) => Some(value)
+    _ => None
 }

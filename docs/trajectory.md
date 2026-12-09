@@ -68,9 +68,9 @@ The [TASK-0108 checkpoint](tasks/TASK-0108-stage-1-u32-for-sha256.md#progress)
 adds the Stage-1 `U32` conversions, division, and remainder that
 [`@std.crypto.sha256`](../libraries/std/crypto/sha256.ash) uses in
 `std-tier3/entry`. That case now matches exactly, bringing the curated
-run corpus to 18 of 23. The five remaining divergences require procedural
-syntax execution, a separate slice that checks and runs transformers during
-expansion. The
+run corpus to 18 of 23. [TASK-0109](tasks/TASK-0109-stage-1-procedural-syntax.md)
+tracks the five remaining divergences, which require checking and running
+procedural transformers during expansion. The
 [differential testing guide](tools/differential-testing.md#same-spelled-trace-events)
 records the intentional diagnostic differences.
 

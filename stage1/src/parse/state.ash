@@ -8,17 +8,27 @@ import @std.data.list (List, Nil, Cons, reverse, length)
 import @stage1.source (ByteSpan)
 import @stage1.lex.token as T
 import @stage1.parse.cst as C
+import @stage1.expand.syntax_env as SE
 
 type PendingDiagnostic = PendingDiagnostic(C.ParseDiagnostic, Bool)
 
 type MatcherInfo = MatcherInfo(List<String>, Bool, Bool, Bool)
 
+pub type CaptureStop = CaptureStop(Int, List<T.TokenKind>)
+
 type ParseMode = ParseMode(Int, Int)
+    | ImportedParseMode(Int, Int, SE.MatcherEnv, List<CaptureStop>)
 
 pub type State = State(List<T.Token>, Int, ByteSpan, List<C.Event>, Int, List<PendingDiagnostic>, Int, Option<C.ResourceFailure>, ParseMode, Bool, MatcherInfo, Int)
 
 pub initial : List<T.Token> -> State
 initial tokens = State(tokens, 0, ByteSpan(0, 0), Nil, 0, Nil, 0, None, ParseMode(0, 0), false, MatcherInfo(Nil, false, false, false), 1500000)
+
+pub initial_with_matchers : (List<T.Token>, SE.MatcherEnv) -> State
+initial_with_matchers (tokens, env) = initial_mode((tokens, ImportedParseMode(0, 0, env, Nil)))
+
+initial_mode : (List<T.Token>, ParseMode) -> State
+initial_mode (tokens, parser_mode) = State(tokens, 0, ByteSpan(0, 0), Nil, 0, Nil, 0, None, parser_mode, false, MatcherInfo(Nil, false, false, false), 1500000)
 
 pub position : State -> Int
 position (State(_, p, _, _, _, _, _, _, _, _, _, work)) = p
@@ -27,62 +37,114 @@ mark (State(_, _, _, _, n, _, _, _, _, _, _, work)) = n
 pub depth : State -> Int
 depth (State(_, _, _, _, _, _, d, _, _, _, _, work)) = d
 pub mode : State -> Int
-mode (State(_, _, _, _, _, _, _, _, ParseMode(m, _), _, matcher, work)) = m
+mode (State(_, _, _, _, _, _, _, _, parser_mode, _, _, _)) = match parser_mode {
+    ParseMode(m, _) => m
+    ImportedParseMode(m, _, _, _) => m
+}
 pub set_mode : (State, Int) -> State
-set_mode (State(ts, p, last, es, n, ds, d, f, ParseMode(_, sd), group, matcher, work), m) = State(ts, p, last, es, n, ds, d, f, ParseMode(m, sd), group, matcher, work)
+set_mode (State(ts, p, last, es, n, ds, d, f, parser_mode, group, matcher, work), m) = {
+    let next = match parser_mode {
+        ParseMode(_, sd) => ParseMode(m, sd)
+        ImportedParseMode(_, sd, imported, stops) => ImportedParseMode(m, sd, imported, stops)
+    }
+    State(ts, p, last, es, n, ds, d, f, next, group, matcher, work)
+}
 pub stop_depth : State -> Int
-stop_depth (State(_, _, _, _, _, _, _, _, ParseMode(_, sd), _, matcher, work)) = sd
+stop_depth (State(_, _, _, _, _, _, _, _, parser_mode, _, _, _)) = match parser_mode {
+    ParseMode(_, sd) => sd
+    ImportedParseMode(_, sd, _, _) => sd
+}
 pub set_stop_depth : (State, Int) -> State
-set_stop_depth (State(ts, p, last, es, n, ds, d, f, ParseMode(m, _), group, matcher, work), sd) = State(ts, p, last, es, n, ds, d, f, ParseMode(m, sd), group, matcher, work)
+set_stop_depth (State(ts, p, last, es, n, ds, d, f, parser_mode, group, matcher, work), sd) = {
+    let next = match parser_mode {
+        ParseMode(m, _) => ParseMode(m, sd)
+        ImportedParseMode(m, _, imported, stops) => ImportedParseMode(m, sd, imported, stops)
+    }
+    State(ts, p, last, es, n, ds, d, f, next, group, matcher, work)
+}
+pub selected_matchers : State -> Option<SE.MatcherEnv>
+selected_matchers (State(_, _, _, _, _, _, _, _, parser_mode, _, _, _)) = match parser_mode {
+    ParseMode(_, _) => None
+    ImportedParseMode(_, _, env, _) => Some(env)
+}
+
+pub capture_stops : State -> List<CaptureStop>
+capture_stops (State(_, _, _, _, _, _, _, _, parser_mode, _, _, _)) = match parser_mode {
+    ParseMode(_, _) => Nil
+    ImportedParseMode(_, _, _, stops) => stops
+}
+
+pub set_capture_stops : (State, List<CaptureStop>) -> State
+set_capture_stops (s, stops) = {
+    let State(ts, p, last, es, n, ds, d, f, parser_mode, group, matcher, work) = s
+    match parser_mode {
+        ParseMode(_, _) => s
+        ImportedParseMode(m, sd, env, _) => State(ts, p, last, es, n, ds, d, f, ImportedParseMode(m, sd, env, stops), group, matcher, work)
+    }
+}
+
 pub failed : State -> Bool
 failed (State(_, _, _, _, _, _, _, f, _, group, matcher, work)) = match f {
     Some(_) => true
     None => false
 }
 
-nth_token : (List<T.Token>, Int) -> T.Token
-nth_token (ts, n) = match ts {
-    Nil => T.Token(T.EndOfFile, ByteSpan(0, 0))
-    Cons(t, rest) => match I.equal((n, 0)) {
-        true => t
-        false => nth_token((rest, sub_int((n, 1))))
+kind_of_token : T.Token -> T.TokenKind
+kind_of_token token = match token {
+    T.Token(kind, _) => kind
+    T.ContextToken(kind, _, _) => kind
+}
+
+pub current_kind : State -> T.TokenKind
+current_kind (State(tokens, _, _, _, _, _, _, _, _, _, _, _)) = head_kind(tokens)
+
+head_kind : List<T.Token> -> T.TokenKind
+head_kind tokens = match tokens {
+    Nil => T.EndOfFile
+    Cons(token, _) => kind_of_token(token)
+}
+
+nth_kind : (List<T.Token>, Int) -> T.TokenKind
+nth_kind (ts, n) = match ts {
+    Nil => T.EndOfFile
+    Cons(token, rest) => match I.equal((n, 0)) {
+        true => kind_of_token(token)
+        false => nth_kind((rest, sub_int((n, 1))))
     }
 }
 pub nth : (State, Int) -> T.TokenKind
-nth (State(ts, _, _, _, _, _, _, _, _, _, _, work), n) = {
-    let T.Token(k, _) = nth_token((ts, n))
-    k
+nth (State(ts, _, _, _, _, _, _, _, _, _, _, _), n) = nth_kind((ts, n))
+
+pub current_context : State -> T.TokenContext
+current_context (State(ts, _, _, _, _, _, _, _, _, _, _, _)) = match ts {
+    Nil => T.PlainContext
+    Cons(token, _) => T.token_context(token)
 }
+
 pub span : State -> ByteSpan
-span (State(ts, _, last, _, _, _, _, _, _, _, _, work)) = match ts {
+span (State(ts, _, last, _, _, _, _, _, _, _, _, _)) = match ts {
     Nil => last
-    Cons(t, _) => {
-        let T.Token(_, sp) = t
-        sp
+    Cons(token, _) => match token {
+        T.Token(_, sp) => sp
+        T.ContextToken(_, sp, _) => sp
     }
 }
 pub at : (State, String) -> Bool
-at (s, tag) = {
-    let (found, _) = T.kind_tag_and_payload(nth((s, 0)))
-    S.equal((found, tag))
-}
+at (State(tokens, _, _, _, _, _, _, _, _, _, _, _), tag) = S.equal((T.kind_tag(head_kind(tokens)), tag))
 pub nth_at : (State, Int, String) -> Bool
-nth_at (s, n, tag) = {
-    let (found, _) = T.kind_tag_and_payload(nth((s, n)))
-    S.equal((found, tag))
-}
+nth_at (State(tokens, _, _, _, _, _, _, _, _, _, _, _), n, tag) = S.equal((T.kind_tag(nth_kind((tokens, n))), tag))
 pub word : (State, String) -> Bool
-word (s, text) = match nth((s, 0)) {
+word (State(tokens, _, _, _, _, _, _, _, _, _, _, _), text) = match head_kind(tokens) {
     T.Identifier(found) => S.equal((found, text))
     _ => false
 }
 pub nth_word : (State, Int, String) -> Bool
-nth_word (s, n, text) = match nth((s, n)) {
+nth_word (State(tokens, _, _, _, _, _, _, _, _, _, _, _), n, text) = match nth_kind((tokens, n)) {
     T.Identifier(found) => S.equal((found, text))
     _ => false
 }
 pub name : State -> String
-name s = match nth((s, 0)) {
+name (State(tokens, _, _, _, _, _, _, _, _, _, _, _)) = match head_kind(tokens) {
     T.Identifier(text) => text
     T.UpperIdentifier(text) => text
     _ => ""
@@ -112,7 +174,10 @@ bump s = {
     match ts {
         Nil => s
         Cons(t, rest) => {
-            let T.Token(_, sp) = t
+            let sp = match t {
+                T.Token(_, sp) => sp
+                T.ContextToken(_, sp, _) => sp
+            }
             emit((State(rest, I.add((p, 1)), sp, es, n, ds, d, f, m, group, matcher, work), C.Retain(p)))
         }
     }
@@ -133,7 +198,10 @@ retain_diagnostic : (State, String, ByteSpan, Option<C.ExpectedForm>) -> State
 retain_diagnostic (State(ts, p, last, es, n, ds, d, f, m, group, matcher, work), reason, primary, expected) = {
     let found = match ts {
         Nil => None
-        Cons(T.Token(k, _), _) => Some(k)
+        Cons(token, _) => {
+            let (kind, _) = T.token_parts(token)
+            Some(kind)
+        }
     }
     let diag = C.ParseDiagnostic(reason, primary, expected, found, Nil, Nil)
     State(ts, p, last, es, n, Cons(PendingDiagnostic(diag, false), ds), d, f, m, group, matcher, work)
@@ -173,11 +241,17 @@ expect_word (s, text) = match word((s, text)) {
     false => report((s, C.ExpectIdentifier))
 }
 pub line_boundary : State -> Bool
-line_boundary s = either((at((s, "LineEnd")), either((at((s, "RightBrace")), at((s, "EndOfFile"))))))
+line_boundary s = match current_kind(s) {
+    T.LineEnd => true
+    T.RightBrace => true
+    T.EndOfFile => true
+    T.ProtectedEnd => true
+    _ => false
+}
 pub consume_line : State -> State
 consume_line s = consume_balanced_line((s, 0))
 consume_balanced_line : (State, Int) -> State
-consume_balanced_line (s, nesting) = match nth((s, 0)) {
+consume_balanced_line (s, nesting) = match current_kind(s) {
     T.LeftBrace => consume_balanced_line((bump(s), I.add((nesting, 1))))
     T.RightBrace => match I.equal((nesting, 0)) {
         true => s

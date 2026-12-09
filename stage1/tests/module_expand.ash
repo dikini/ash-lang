@@ -75,7 +75,7 @@ test_matcher_env_and_expansion () = {
                 _ => false
             }
             let no_fallback = match parse_and_expand((lex_string("f : Int -> Int\nf y = wrap\n"), env)) {
-                ParseExpandSyntaxFailed(Cons(SyntaxDiagnostic(r, _, _), _)) => S.equal((r, "syntax.invocation-mismatch"))
+                ParseExpandProjectionFailed(_) => true
                 _ => false
             }
             let recovery_blocked = match parse_and_expand((lex_string("f : Int\nf =\n"), env)) {
@@ -88,7 +88,7 @@ test_matcher_env_and_expansion () = {
     let imp_proc = A.ImportDecl(false, A.RelativePath(Cons(A.SpannedName("forms", sp, A.SourceContext), Nil), sp), A.TargetedImport(Cons(A.ImportSyntax(A.SpannedName("proc", sp, A.SourceContext), None, sp), Nil)), sp)
     let proc_gated = match build_matcher_env((Cons(imp_proc, Nil), Nil, Nil, dep_tables)) {
         MatcherEnvOk(env) => match parse_and_expand((lex_string("f : Int -> Int\nf y = proc y\n"), env)) {
-            ParseExpandSyntaxFailed(Cons(SyntaxDiagnostic(r, _, _), _)) => S.equal((r, "syntax.procedural-transformer-unsupported"))
+            ParseExpandSyntaxFailed(Cons(SyntaxDiagnostic(r, _, _), _)) => S.equal((r, "syntax.invalid-transformer"))
             _ => false
         }
         MatcherEnvFailed(_) => false

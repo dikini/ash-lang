@@ -12,7 +12,7 @@ import @std.text.format (int_to_bytes, bool_to_string)
 import @stage1.source (ByteSpan)
 import @stage1.module.diag as LD
 import @stage1.lex.token (
-    Token,
+    Token, token_parts,
     LexDiagnostic,
     Lexed,
     kind_tag_and_payload,
@@ -97,7 +97,7 @@ push_json_string (bb, text) = {
 
 push_token : (BB.BytesBuilder, Token) -> BB.BytesBuilder
 push_token (bb, tok) = {
-    let Token(kind, span) = tok
+    let (kind, span) = token_parts(tok)
     let ByteSpan(start, end) = span
     let (tag, payload) = kind_tag_and_payload(kind)
     let bb1 = push_str((bb, "{\"kind\":"))

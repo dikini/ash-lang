@@ -9,6 +9,7 @@ import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
+import @stage1.types.compiler_syntax as Syntax
 import @stage1.types.machine_u32 as U32
 import @stage1.types.unify as U
 import @stage1.core.core as C
@@ -27,25 +28,47 @@ pub type ValidationOutcome =
 type ValEnv = ValEnv(C.CoreDialect, Bool, List<C.CoreCtorSig>, List<(ID.BinderId, T.Scheme)>, List<(ID.BinderId, ID.ImplMethodId)>)
 
 lookup_binder : (ID.BinderId, List<(ID.BinderId, T.Scheme)>) -> Option<T.Scheme>
-lookup_binder (bid, xs) = match xs {
+lookup_binder (bid, xs) = {
+    let ID.BinderId(mid, ordinal) = bid
+    match ID.module_id_equal((mid, ID.syntax_module_id ())) {
+        true => Syntax.scheme(ordinal)
+        false => lookup_regular_binder((bid, xs))
+    }
+}
+
+lookup_regular_binder : (ID.BinderId, List<(ID.BinderId, T.Scheme)>) -> Option<T.Scheme>
+lookup_regular_binder (bid, xs) = match xs {
     Nil => None
     Cons(pair, rest) => {
         let (k, sch) = pair
         match ID.binder_id_equal((k, bid)) {
             true => Some(sch)
-            false => lookup_binder((bid, rest))
+            false => lookup_regular_binder((bid, rest))
         }
     }
 }
 
 lookup_ctor : (ID.ConstructorId, List<C.CoreCtorSig>) -> Option<C.CoreCtorSig>
-lookup_ctor (cid, xs) = match xs {
+lookup_ctor (cid, xs) = {
+    let ID.ConstructorId(owner, ordinal) = cid
+    let ID.NominalId(mid, owner_num, lexical) = owner
+    match ID.module_id_equal((mid, ID.syntax_module_id ())) {
+        true => match lexical {
+            false => Syntax.constructor((owner_num, ordinal))
+            true => None
+        }
+        false => lookup_regular_ctor((cid, xs))
+    }
+}
+
+lookup_regular_ctor : (ID.ConstructorId, List<C.CoreCtorSig>) -> Option<C.CoreCtorSig>
+lookup_regular_ctor (cid, xs) = match xs {
     Nil => None
     Cons(sig, rest) => {
         let C.CoreCtorSig(other, _, _, _) = sig
         match ID.constructor_id_equal((other, cid)) {
             true => Some(sig)
-            false => lookup_ctor((cid, rest))
+            false => lookup_regular_ctor((cid, rest))
         }
     }
 }
@@ -174,7 +197,8 @@ collect_pat_binders (env, pat, expected_ty, binds, errs) = {
                 Some(sig) => {
                     let C.CoreCtorSig(_, _, payload_opt, res_ty) = sig
                     let inst_payload = instantiate_ctor_payload((res_ty, payload_opt, pty))
-                    validate_ctor_subpats((env, subpats, inst_payload, sp, binds, errs2))
+                    let errs3 = check_syntax_ctor_type((cid, None, res_ty, pty, sp, errs2))
+                    validate_ctor_subpats((env, subpats, inst_payload, sp, binds, errs3))
                 }
             }
         }
@@ -303,14 +327,29 @@ validate_val (env, v, errs) = {
                 Some(sch) => check_scheme_instance((sch, ty, sp, errs1))
             }
         }
-        C.CValConstructor(cid, _, _) => {
+        C.CValConstructor(cid, ty, _) => {
             let ValEnv(_, _, ctors, _, _) = env
             match lookup_ctor((cid, ctors)) {
                 None => Cons(CoreValidationError("core.unknown-constructor", sp, "Reference to unregistered constructor"), errs1)
-                Some(_) => errs1
+                Some(C.CoreCtorSig(_, _, payload, result)) => check_syntax_ctor_type((cid, payload, result, ty, sp, errs1))
             }
         }
         C.CValLambda(param_bid, param_name, param_ty, body, lam_ty, _) => validate_lambda((env, param_bid, param_name, param_ty, body, lam_ty, sp, errs1))
+    }
+}
+
+check_syntax_ctor_type : (ID.ConstructorId, Option<T.Ty>, T.Ty, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+check_syntax_ctor_type (cid, payload, result, actual, sp, errs) = {
+    let ID.ConstructorId(ID.NominalId(mid, _, _), _) = cid
+    match ID.module_id_equal((mid, ID.syntax_module_id ())) {
+        true => {
+            let expected = match payload {
+                None => result
+                Some(arg) => T.ty_fun_pure((arg, result))
+            }
+            check_ty_eq((expected, actual, sp, "core.type-mismatch", "Syntax constructor type disagrees with its canonical signature", errs))
+        }
+        false => errs
     }
 }
 

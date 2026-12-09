@@ -186,7 +186,7 @@ project_trace_events (tokens, elems) = match elems {
         C.Node(node) => Cons(U.project_qualified_name((tokens, node)), project_trace_events((tokens, rest)))
         C.TokenIndex(i) => match U.token_kind_at((tokens, i)) {
             T.UpperIdentifier(name) => {
-                let sn = A.SpannedName(name, U.token_span_at((tokens, i)), A.SourceContext)
+                let sn = U.token_name((tokens, i, name))
                 Cons(A.Unqualified(sn), project_trace_events((tokens, rest)))
             }
             _ => project_trace_events((tokens, rest))
@@ -426,7 +426,7 @@ project_support_token (tokens, i, acc) = {
         true => match payload {
             Some(w) => {
                 let sp = U.token_span_at((tokens, i))
-                Cons(A.SupportScope(A.Unqualified(A.SpannedName(w, sp, A.SourceContext)), sp), acc)
+                Cons(A.SupportScope(A.Unqualified(U.token_name((tokens, i, w))), sp), acc)
             }
             None => acc
         }
@@ -571,4 +571,22 @@ project_typed_binders_acc (tokens, nodes, acc) = match nodes {
         }
         project_typed_binders_acc((tokens, rest, Cons(A.TypedBinder(name, ty, sp), acc)))
     }
+}
+
+pub project_type_fragment : C.Parsed -> Option<A.TypeExpr>
+project_type_fragment parsed = match U.fragment_root(parsed) {
+    Some((tokens, C.ConcreteNode(_, elems))) => match U.find_child_kind((U.child_nodes(elems), "Type")) {
+        Some(node) => Some(project_type((tokens, node)))
+        None => None
+    }
+    None => None
+}
+
+pub project_pattern_fragment : C.Parsed -> Option<A.Pattern>
+project_pattern_fragment parsed = match U.fragment_root(parsed) {
+    Some((tokens, C.ConcreteNode(_, elems))) => match U.find_child_kind((U.child_nodes(elems), "Pattern")) {
+        Some(node) => Some(project_pattern((tokens, node)))
+        None => None
+    }
+    None => None
 }

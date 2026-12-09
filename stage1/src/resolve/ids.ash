@@ -310,14 +310,155 @@ builtin_machine_summary () = {
     ModuleSummary(mid, BuiltinModule(Cons("machine", Nil)), append((noms, u32_noms)), append((all_ctors, u32_ctors)), Nil, Nil, effs, append((globs, u32_globals)), Nil, Nil)
 }
 
-/// Compiler-owned `@builtin.compiler.syntax` summary (opaque handles and structural types).
+// Canonical syntax ABI declarations. Resolution consumes the names and
+// independent Core validation consumes types derived from the same shapes.
+pub type SyntaxField = SyntaxInt
+    | SyntaxString
+    | SyntaxNominal(Int)
+
+pub type SyntaxCtorDecl = SyntaxCtorDecl(String, List<SyntaxField>)
+pub type SyntaxTypeDecl = SyntaxTypeDecl(Int, String, List<SyntaxCtorDecl>)
+pub type SyntaxFunctionDecl = SyntaxFunctionDecl(Int, String, List<SyntaxField>, SyntaxField)
+
+pub syntax_module_id : Unit -> ModuleId
+syntax_module_id () = ModuleId(105)
+
+pub syntax_nominal : Int -> NominalId
+syntax_nominal ordinal = NominalId(syntax_module_id (), ordinal, false)
+
+pub syntax_constructor : (Int, Int) -> ConstructorId
+syntax_constructor (nominal, ordinal) = ConstructorId(syntax_nominal(nominal), ordinal)
+
+pub syntax_binder : Int -> BinderId
+syntax_binder ordinal = BinderId(syntax_module_id (), ordinal)
+
+pub syntax_ops : Unit -> EffectId
+syntax_ops () = EffectId(syntax_module_id (), 1)
+
+pub syntax_builtin_path : Unit -> CanonicalModulePath
+syntax_builtin_path () = BuiltinModule(Cons("compiler", Cons("syntax", Nil)))
+
+syntax_token_kinds : Unit -> List<SyntaxCtorDecl>
+syntax_token_kinds () = {
+    let rows1 = Cons(SyntaxCtorDecl("FloatLiteral", Nil), Cons(SyntaxCtorDecl("Slash", Nil), Nil))
+    let rows2 = Cons(SyntaxCtorDecl("RightBracket", Nil), Cons(SyntaxCtorDecl("PlusPlus", Nil), Cons(SyntaxCtorDecl("TripleBang", Nil), Cons(SyntaxCtorDecl("PipeForward", Nil), rows1))))
+    let rows3 = Cons(SyntaxCtorDecl("LineEnd", Nil), Cons(SyntaxCtorDecl("SyntaxKeyword", Nil), Cons(SyntaxCtorDecl("Dollar", Nil), Cons(SyntaxCtorDecl("LeftBracket", Nil), rows2))))
+    let rows4 = Cons(SyntaxCtorDecl("Bang", Nil), Cons(SyntaxCtorDecl("Comma", Nil), Cons(SyntaxCtorDecl("Less", Nil), Cons(SyntaxCtorDecl("Greater", Nil), rows3))))
+    let rows5 = Cons(SyntaxCtorDecl("Star", Nil), Cons(SyntaxCtorDecl("Arrow", Nil), Cons(SyntaxCtorDecl("FatArrow", Nil), Cons(SyntaxCtorDecl("Pipe", Nil), rows4))))
+    let rows6 = Cons(SyntaxCtorDecl("Colon", Nil), Cons(SyntaxCtorDecl("Equal", Nil), Cons(SyntaxCtorDecl("EqualEqual", Nil), Cons(SyntaxCtorDecl("Plus", Nil), rows5))))
+    let rows7 = Cons(SyntaxCtorDecl("BoolType", Nil), Cons(SyntaxCtorDecl("UnitType", Nil), Cons(SyntaxCtorDecl("At", Nil), Cons(SyntaxCtorDecl("Dot", Nil), rows6))))
+    let rows8 = Cons(SyntaxCtorDecl("Where", Nil), Cons(SyntaxCtorDecl("IntType", Nil), Cons(SyntaxCtorDecl("BytesType", Nil), Cons(SyntaxCtorDecl("StringType", Nil), rows7))))
+    let rows9 = Cons(SyntaxCtorDecl("Pub", Nil), Cons(SyntaxCtorDecl("Opaque", Nil), Cons(SyntaxCtorDecl("Interface", Nil), Cons(SyntaxCtorDecl("Impl", Nil), rows8))))
+    let rows10 = Cons(SyntaxCtorDecl("With", Nil), Cons(SyntaxCtorDecl("Using", Nil), Cons(SyntaxCtorDecl("Import", Nil), Cons(SyntaxCtorDecl("As", Nil), rows9))))
+    let rows11 = Cons(SyntaxCtorDecl("And", Nil), Cons(SyntaxCtorDecl("Type", Nil), Cons(SyntaxCtorDecl("Newtype", Nil), Cons(SyntaxCtorDecl("Match", Nil), rows10))))
+    let rows12 = Cons(SyntaxCtorDecl("False", Nil), Cons(SyntaxCtorDecl("Fn", Nil), Cons(SyntaxCtorDecl("Let", Nil), Cons(SyntaxCtorDecl("Rec", Nil), rows11))))
+    let rows13 = Cons(SyntaxCtorDecl("Wildcard", Nil), Cons(SyntaxCtorDecl("IntegerLiteral", Nil), Cons(SyntaxCtorDecl("StringLiteral", Nil), Cons(SyntaxCtorDecl("True", Nil), rows12))))
+    rows13
+}
+
+syntax_nodes : Unit -> List<SyntaxCtorDecl>
+syntax_nodes () = {
+    let rows1 = Cons(SyntaxCtorDecl("DeclarationNode", Cons(SyntaxNominal(6), Cons(SyntaxNominal(8), Nil))), Nil)
+    let rows2 = Cons(SyntaxCtorDecl("TypeNode", Cons(SyntaxNominal(4), Cons(SyntaxNominal(8), Nil))), Cons(SyntaxCtorDecl("PatternNode", Cons(SyntaxNominal(5), Cons(SyntaxNominal(8), Nil))), rows1))
+    let rows3 = Cons(SyntaxCtorDecl("GroupNode", Cons(SyntaxNominal(13), Cons(SyntaxNominal(10), Cons(SyntaxNominal(8), Nil)))), Cons(SyntaxCtorDecl("ExpressionNode", Cons(SyntaxNominal(3), Cons(SyntaxNominal(8), Nil))), rows2))
+    let rows4 = Cons(SyntaxCtorDecl("TokenNode", Cons(SyntaxNominal(1), Cons(SyntaxNominal(8), Nil))), Cons(SyntaxCtorDecl("IdentifierNode", Cons(SyntaxNominal(2), Cons(SyntaxNominal(8), Nil))), rows3))
+    rows4
+}
+
+syntax_captures : Unit -> List<SyntaxCtorDecl>
+syntax_captures () = {
+    let rows1 = Cons(SyntaxCtorDecl("DeclarationCapture", Cons(SyntaxNominal(6), Nil)), Cons(SyntaxCtorDecl("RepeatedCapture", Cons(SyntaxNominal(24), Nil)), Nil))
+    let rows2 = Cons(SyntaxCtorDecl("TypeCapture", Cons(SyntaxNominal(4), Nil)), Cons(SyntaxCtorDecl("PatternCapture", Cons(SyntaxNominal(5), Nil)), rows1))
+    let rows3 = Cons(SyntaxCtorDecl("ExpressionCapture", Cons(SyntaxNominal(3), Nil)), Cons(SyntaxCtorDecl("IdentifierCapture", Cons(SyntaxNominal(2), Cons(SyntaxNominal(8), Nil))), rows2))
+    rows3
+}
+
+syntax_parse_results : Unit -> List<SyntaxCtorDecl>
+syntax_parse_results () = {
+    let rows1 = Cons(SyntaxCtorDecl("ParsedDeclaration", Cons(SyntaxNominal(6), Nil)), Nil)
+    let rows2 = Cons(SyntaxCtorDecl("ParsedType", Cons(SyntaxNominal(4), Nil)), Cons(SyntaxCtorDecl("ParsedPattern", Cons(SyntaxNominal(5), Nil)), rows1))
+    let rows3 = Cons(SyntaxCtorDecl("Parsed", Cons(SyntaxNominal(3), Nil)), Cons(SyntaxCtorDecl("ParseRejected", Cons(SyntaxNominal(9), Nil)), rows2))
+    rows3
+}
+
+pub syntax_types : Unit -> List<SyntaxTypeDecl>
+syntax_types () = {
+    let rows1 = Cons(SyntaxTypeDecl(23, "MacroResult", Cons(SyntaxCtorDecl("Expanded", Cons(SyntaxNominal(10), Nil)), Cons(SyntaxCtorDecl("Rejected", Cons(SyntaxNominal(22), Nil)), Nil))), Cons(SyntaxTypeDecl(24, "Captures", Cons(SyntaxCtorDecl("NoCaptures", Nil), Cons(SyntaxCtorDecl("MoreCaptures", Cons(SyntaxNominal(15), Cons(SyntaxNominal(24), Nil))), Nil))), Nil))
+    let rows2 = Cons(SyntaxTypeDecl(21, "ParseResult", syntax_parse_results ()), Cons(SyntaxTypeDecl(22, "MacroDiagnostic", Cons(SyntaxCtorDecl("MacroDiagnostic", Cons(SyntaxString, Cons(SyntaxNominal(8), Cons(SyntaxNominal(14), Nil)))), Cons(SyntaxCtorDecl("SyntaxDiagnostic", Cons(SyntaxNominal(9), Nil)), Nil))), rows1))
+    let rows3 = Cons(SyntaxTypeDecl(19, "TokenKind", syntax_token_kinds ()), Cons(SyntaxTypeDecl(20, "TokenResult", Cons(SyntaxCtorDecl("MadeToken", Cons(SyntaxNominal(1), Nil)), Cons(SyntaxCtorDecl("InvalidToken", Nil), Nil))), rows2))
+    let rows4 = Cons(SyntaxTypeDecl(17, "OriginsResult", Cons(SyntaxCtorDecl("Combined", Cons(SyntaxNominal(8), Nil)), Cons(SyntaxCtorDecl("MissingOrigins", Nil), Nil))), Cons(SyntaxTypeDecl(18, "IdentifierResult", Cons(SyntaxCtorDecl("MadeIdentifier", Cons(SyntaxNominal(2), Nil)), Cons(SyntaxCtorDecl("InvalidIdentifier", Nil), Nil))), rows3))
+    let rows5 = Cons(SyntaxTypeDecl(15, "Capture", syntax_captures ()), Cons(SyntaxTypeDecl(16, "CaptureResult", Cons(SyntaxCtorDecl("Captured", Cons(SyntaxNominal(15), Nil)), Cons(SyntaxCtorDecl("MissingCapture", Nil), Nil))), rows4))
+    let rows6 = Cons(SyntaxTypeDecl(13, "Delimiter", Cons(SyntaxCtorDecl("Parentheses", Nil), Cons(SyntaxCtorDecl("Braces", Nil), Nil))), Cons(SyntaxTypeDecl(14, "Origins", Cons(SyntaxCtorDecl("NoOrigins", Nil), Cons(SyntaxCtorDecl("MoreOrigins", Cons(SyntaxNominal(8), Cons(SyntaxNominal(14), Nil))), Nil))), rows5))
+    let rows7 = Cons(SyntaxTypeDecl(11, "Nodes", Cons(SyntaxCtorDecl("NoNodes", Nil), Cons(SyntaxCtorDecl("MoreNodes", Cons(SyntaxNominal(12), Cons(SyntaxNominal(11), Nil))), Nil))), Cons(SyntaxTypeDecl(12, "Node", syntax_nodes ()), rows6))
+    let rows8 = Cons(SyntaxTypeDecl(9, "ParseFailure", Nil), Cons(SyntaxTypeDecl(10, "Syntax", Cons(SyntaxCtorDecl("Syntax", Cons(SyntaxNominal(11), Nil)), Nil)), rows7))
+    let rows9 = Cons(SyntaxTypeDecl(7, "Input", Nil), Cons(SyntaxTypeDecl(8, "Origin", Nil), rows8))
+    let rows10 = Cons(SyntaxTypeDecl(5, "PatternFragment", Nil), Cons(SyntaxTypeDecl(6, "DeclarationFragment", Nil), rows9))
+    let rows11 = Cons(SyntaxTypeDecl(3, "ExpressionFragment", Nil), Cons(SyntaxTypeDecl(4, "TypeFragment", Nil), rows10))
+    let rows12 = Cons(SyntaxTypeDecl(1, "Token", Nil), Cons(SyntaxTypeDecl(2, "Identifier", Nil), rows11))
+    rows12
+}
+
+pub syntax_functions : Unit -> List<SyntaxFunctionDecl>
+syntax_functions () = {
+    let rows1 = Cons(SyntaxFunctionDecl(19, "combine_origins", Cons(SyntaxNominal(7), Cons(SyntaxNominal(14), Nil)), SyntaxNominal(17)), Nil)
+    let rows2 = Cons(SyntaxFunctionDecl(17, "definition_identifier", Cons(SyntaxNominal(7), Cons(SyntaxString, Cons(SyntaxNominal(8), Nil))), SyntaxNominal(18)), Cons(SyntaxFunctionDecl(18, "caller_identifier", Cons(SyntaxNominal(7), Cons(SyntaxString, Cons(SyntaxNominal(8), Nil))), SyntaxNominal(18)), rows1))
+    let rows3 = Cons(SyntaxFunctionDecl(15, "parse_declaration", Cons(SyntaxNominal(7), Cons(SyntaxNominal(10), Nil)), SyntaxNominal(21)), Cons(SyntaxFunctionDecl(16, "fresh_identifier", Cons(SyntaxNominal(7), Cons(SyntaxString, Cons(SyntaxNominal(8), Nil))), SyntaxNominal(18)), rows2))
+    let rows4 = Cons(SyntaxFunctionDecl(13, "parse_type", Cons(SyntaxNominal(7), Cons(SyntaxNominal(10), Nil)), SyntaxNominal(21)), Cons(SyntaxFunctionDecl(14, "parse_pattern", Cons(SyntaxNominal(7), Cons(SyntaxNominal(10), Nil)), SyntaxNominal(21)), rows3))
+    let rows5 = Cons(SyntaxFunctionDecl(11, "make_token", Cons(SyntaxNominal(19), Cons(SyntaxString, Nil)), SyntaxNominal(20)), Cons(SyntaxFunctionDecl(12, "parse_expression", Cons(SyntaxNominal(7), Cons(SyntaxNominal(10), Nil)), SyntaxNominal(21)), rows4))
+    let rows6 = Cons(SyntaxFunctionDecl(9, "pattern_syntax", Cons(SyntaxNominal(5), Nil), SyntaxNominal(10)), Cons(SyntaxFunctionDecl(10, "declaration_syntax", Cons(SyntaxNominal(6), Nil), SyntaxNominal(10)), rows5))
+    let rows7 = Cons(SyntaxFunctionDecl(7, "expression_syntax", Cons(SyntaxNominal(3), Nil), SyntaxNominal(10)), Cons(SyntaxFunctionDecl(8, "type_syntax", Cons(SyntaxNominal(4), Nil), SyntaxNominal(10)), rows6))
+    let rows8 = Cons(SyntaxFunctionDecl(5, "token_spelling", Cons(SyntaxNominal(1), Nil), SyntaxString), Cons(SyntaxFunctionDecl(6, "identifier_spelling", Cons(SyntaxNominal(2), Nil), SyntaxString), rows7))
+    let rows9 = Cons(SyntaxFunctionDecl(3, "definition_origin", Cons(SyntaxNominal(7), Nil), SyntaxNominal(8)), Cons(SyntaxFunctionDecl(4, "token_kind", Cons(SyntaxNominal(1), Nil), SyntaxNominal(19)), rows8))
+    let rows10 = Cons(SyntaxFunctionDecl(1, "capture", Cons(SyntaxNominal(7), Cons(SyntaxInt, Nil)), SyntaxNominal(16)), Cons(SyntaxFunctionDecl(2, "invocation_origin", Cons(SyntaxNominal(7), Nil), SyntaxNominal(8)), rows9))
+    rows10
+}
+
+syntax_ctor_exports : (Int, Int, List<SyntaxCtorDecl>) -> List<ConstructorExport>
+syntax_ctor_exports (owner_num, ordinal, decls) = match decls {
+    Nil => Nil
+    Cons(SyntaxCtorDecl(name, _), rest) => {
+        let owner = syntax_nominal(owner_num)
+        let cid = syntax_constructor((owner_num, ordinal))
+        Cons(ConstructorExport(name, cid, owner, true, z ()), syntax_ctor_exports((owner_num, I.add((ordinal, 1)), rest)))
+    }
+}
+
+syntax_type_exports : (List<SyntaxTypeDecl>, List<ConstructorExport>) -> (List<NominalExport>, List<ConstructorExport>)
+syntax_type_exports (decls, acc) = match decls {
+    Nil => (Nil, acc)
+    Cons(decl, rest) => {
+        let SyntaxTypeDecl(num, name, ctors) = decl
+        let ctor_view = syntax_ctor_exports((num, 0, ctors))
+        let is_opaque = match ctors {
+            Nil => true
+            _ => false
+        }
+        let nominal = NominalExport(name, syntax_nominal(num), is_opaque, Nil, ctor_view, false, z ())
+        let (more, all_ctors) = syntax_type_exports((rest, append((ctor_view, acc))))
+        (Cons(nominal, more), all_ctors)
+    }
+}
+
+syntax_function_exports : List<SyntaxFunctionDecl> -> (List<GlobalExport>, List<OperationExport>)
+syntax_function_exports decls = match decls {
+    Nil => (Nil, Nil)
+    Cons(decl, rest) => {
+        let SyntaxFunctionDecl(num, name, _, _) = decl
+        let effect = syntax_ops ()
+        let glob = GlobalExport(name, syntax_binder(num), z ())
+        let op = OperationExport(name, OperationId(effect, num), effect, z ())
+        let (globs, ops) = syntax_function_exports(rest)
+        (Cons(glob, globs), Cons(op, ops))
+    }
+}
+
+/// Compiler-owned syntax summary. Opaque handle constructors remain absent.
 pub builtin_syntax_summary : Unit -> ModuleSummary
 builtin_syntax_summary () = {
-    let mid = ModuleId(105)
-    let n1 = Cons(mk_opaque_nom((mid, 1, "Token")), Cons(mk_opaque_nom((mid, 2, "Identifier")), Cons(mk_opaque_nom((mid, 3, "ExpressionFragment")), Nil)))
-    let n2 = Cons(mk_opaque_nom((mid, 4, "TypeFragment")), Cons(mk_opaque_nom((mid, 5, "PatternFragment")), Cons(mk_opaque_nom((mid, 6, "DeclarationFragment")), n1)))
-    let noms = Cons(mk_opaque_nom((mid, 7, "Input")), Cons(mk_opaque_nom((mid, 8, "Origin")), Cons(mk_opaque_nom((mid, 9, "ParseFailure")), n2)))
-    ModuleSummary(mid, BuiltinModule(Cons("compiler", Cons("syntax", Nil))), noms, Nil, Nil, Nil, Nil, Nil, Nil, Nil)
+    let (nominals, ctors) = syntax_type_exports((syntax_types (), Nil))
+    let (globals, operations) = syntax_function_exports(syntax_functions ())
+    let effect = EffectExport("Ops", syntax_ops (), Nil, operations, z ())
+    ModuleSummary(syntax_module_id (), syntax_builtin_path (), nominals, ctors, Nil, Nil, Cons(effect, Nil), globals, Nil, Nil)
 }
 
 /// Standard library `@ash.prelude` summary (`Add`, `Mul`, `Equal` interfaces and `Int` impls).
@@ -337,6 +478,7 @@ ash_prelude_summary () = {
     ModuleSummary(mid, AshPreludeModule, Nil, Nil, ifs, meths, Nil, Nil, Nil, impls)
 }
 
-/// Complete list of compiler-owned `@builtin.*` and `@ash.prelude` summaries.
+/// Small compiler-owned summaries installed for ordinary resolution.
+/// The syntax summary is built only when that module is imported.
 pub builtin_summaries : Unit -> List<ModuleSummary>
-builtin_summaries () = Cons(builtin_integer_summary (), Cons(builtin_bytes_summary (), Cons(builtin_string_summary (), Cons(builtin_foreign_summary (), Cons(builtin_machine_summary (), Cons(builtin_syntax_summary (), Cons(ash_prelude_summary (), Nil)))))))
+builtin_summaries () = Cons(builtin_integer_summary (), Cons(builtin_bytes_summary (), Cons(builtin_string_summary (), Cons(builtin_foreign_summary (), Cons(builtin_machine_summary (), Cons(ash_prelude_summary (), Nil))))))

@@ -1,7 +1,9 @@
 //! CST projection for expressions, blocks, equations, propositions, and contracts.
 import @builtin.string as S
+import @builtin.integer as I
+import @std.core.ord (sub_int)
 import @std.core.option (Option, None, Some)
-import @std.data.list (List, Nil, Cons, reverse)
+import @std.data.list (List, Nil, Cons, reverse, append)
 import @stage1.source (ByteSpan)
 import @stage1.lex.token as T
 import @stage1.parse.cst as C
@@ -78,7 +80,10 @@ is_expr_kind_name_6 k = match S.equal((k, "EffectRequest")) {
 is_expr_kind_name_7 : String -> Bool
 is_expr_kind_name_7 k = match S.equal((k, "SyntaxQuote")) {
     true => true
-    false => S.equal((k, "SyntaxInvocation"))
+    false => match S.equal((k, "SyntaxInvocation")) {
+        true => true
+        false => S.equal((k, "SyntaxInfixInvocation"))
+    }
 }
 
 pub find_first_expr_node : List<C.ConcreteNode> -> Option<C.ConcreteNode>
@@ -191,11 +196,87 @@ project_expr_7 : (List<T.Token>, C.ConcreteNode, String) -> A.Expr
 project_expr_7 (tokens, node, k) = match S.equal((k, "EffectHandler")) {
     true => project_effect_handler((tokens, node))
     false => match S.equal((k, "SyntaxQuote")) {
-        true => A.ExprSyntaxQuote(U.collect_all_surface_tokens((tokens, node)), U.node_span((tokens, node)))
-        false => match S.equal((k, "SyntaxInvocation")) {
-            true => project_expr_syntax_invocation((tokens, node))
-            false => A.ExprUnit(U.node_span((tokens, node)))
+        true => project_quote((tokens, node))
+        false => project_expr_syntax_kind((tokens, node, k))
+    }
+}
+
+project_expr_syntax_kind : (List<T.Token>, C.ConcreteNode, String) -> A.Expr
+project_expr_syntax_kind (tokens, node, k) = match S.equal((k, "SyntaxInvocation")) {
+    true => project_expr_syntax_invocation((tokens, node))
+    false => match S.equal((k, "SyntaxInfixInvocation")) {
+        true => project_syntax_infix((tokens, node))
+        false => A.ExprUnit(U.node_span((tokens, node)))
+    }
+}
+
+project_quote : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_quote (tokens, node) = {
+    let C.ConcreteNode(_, elems) = node
+    let body = quote_body((tokens, elems))
+    let parts = reverse(project_quote_elements((tokens, body, Nil, Nil)))
+    A.ExprSyntaxQuote(parts, U.node_span((tokens, node)))
+}
+
+quote_body : (List<T.Token>, List<C.ConcreteElement>) -> List<C.ConcreteElement>
+quote_body (tokens, elems) = match elems {
+    Cons(_, Cons(_, rest)) => match reverse(rest) {
+        Cons(_, body) => {
+            let body = reverse(drop_quote_line_end((tokens, body)))
+            drop_quote_line_end((tokens, body))
         }
+        Nil => Nil
+    }
+    _ => Nil
+}
+
+drop_quote_line_end : (List<T.Token>, List<C.ConcreteElement>) -> List<C.ConcreteElement>
+drop_quote_line_end (tokens, elems) = match elems {
+    Cons(C.TokenIndex(i), rest) => match U.token_is_tag((tokens, i, "LineEnd")) {
+        true => rest
+        false => elems
+    }
+    _ => elems
+}
+
+push_quote_literal : (List<A.SurfaceToken>, List<A.QuotePart>) -> List<A.QuotePart>
+push_quote_literal (literal, parts) = match literal {
+    Nil => parts
+    Cons(_, _) => Cons(A.QuoteLiteral(reverse(literal)), parts)
+}
+
+project_quote_elements : (List<T.Token>, List<C.ConcreteElement>, List<A.SurfaceToken>, List<A.QuotePart>) -> List<A.QuotePart>
+project_quote_elements (tokens, elems, literal, parts) = match elems {
+    Nil => push_quote_literal((literal, parts))
+    Cons(elem, rest) => match elem {
+        C.TokenIndex(i) => {
+            let token = A.SurfaceToken(U.token_kind_at((tokens, i)), U.token_span_at((tokens, i)), U.token_context_at((tokens, i)))
+            project_quote_elements((tokens, rest, Cons(token, literal), parts))
+        }
+        C.Node(node) => project_quote_node((tokens, node, rest, literal, parts))
+        _ => project_quote_elements((tokens, rest, literal, parts))
+    }
+}
+
+project_quote_node : (List<T.Token>, C.ConcreteNode, List<C.ConcreteElement>, List<A.SurfaceToken>, List<A.QuotePart>) -> List<A.QuotePart>
+project_quote_node (tokens, node, rest, literal, parts) = {
+    let C.ConcreteNode(kind, children) = node
+    match kind {
+        C.SyntaxQuote => {
+            let nested = reverse(U.collect_all_surface_tokens((tokens, node)))
+            project_quote_elements((tokens, rest, append((nested, literal)), parts))
+        }
+        C.QuoteHole => {
+            let sp = U.node_span((tokens, node))
+            let name = U.first_spanned((U.collect_name_tokens((tokens, U.child_tokens(children))), sp))
+            let expr = A.ExprVar(A.Unqualified(name))
+            project_quote_elements((tokens, rest, Nil, Cons(A.QuoteSplice(expr), push_quote_literal((literal, parts)))))
+        }
+        C.SyntaxEscape => {
+            let expr = project_first_expr((tokens, U.child_nodes(children), U.node_span((tokens, node))))
+            project_quote_elements((tokens, rest, Nil, Cons(A.QuoteSplice(expr), push_quote_literal((literal, parts)))))
+        }
+        _ => project_quote_elements((tokens, append((children, rest)), literal, parts))
     }
 }
 
@@ -252,9 +333,9 @@ project_primary_tag_2 (tokens, i, rest, tag, payload, sp) = match S.equal((tag, 
 
 project_primary_tag_3 : (List<T.Token>, Int, String, Option<String>, ByteSpan) -> A.Expr
 project_primary_tag_3 (tokens, i, tag, payload, sp) = match S.equal((tag, "Identifier")) {
-    true => A.ExprVar(A.Unqualified(A.SpannedName(U.opt_str(payload), U.token_span_at((tokens, i)), A.SourceContext)))
+    true => A.ExprVar(A.Unqualified(U.token_name((tokens, i, U.opt_str(payload)))))
     false => match S.equal((tag, "UpperIdentifier")) {
-        true => A.ExprVar(A.Unqualified(A.SpannedName(U.opt_str(payload), U.token_span_at((tokens, i)), A.SourceContext)))
+        true => A.ExprVar(A.Unqualified(U.token_name((tokens, i, U.opt_str(payload)))))
         false => A.ExprUnit(sp)
     }
 }
@@ -291,26 +372,28 @@ project_infix_expr : (List<T.Token>, C.ConcreteNode) -> A.Expr
 project_infix_expr (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
-    let op = U.find_infix_op((tokens, U.child_tokens(elems)))
+    let idxs = U.child_tokens(elems)
+    let op = U.find_infix_op((tokens, idxs))
     let exprs = project_exprs((tokens, filter_expr_nodes(U.child_nodes(elems))))
-    build_infix_expr((op, exprs, sp))
+    build_infix_expr((op, exprs, sp, U.infix_context((tokens, idxs))))
 }
 
 project_unresolved_infix : (List<T.Token>, C.ConcreteNode) -> A.Expr
 project_unresolved_infix (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
-    let op = U.find_infix_op((tokens, U.child_tokens(elems)))
+    let idxs = U.child_tokens(elems)
+    let op = U.find_infix_op((tokens, idxs))
     let arg_nodes = U.filter_child_kind((U.child_nodes(elems), "SyntaxArgument"))
     let exprs = project_syntax_arg_exprs((tokens, arg_nodes, sp))
-    build_infix_expr((op, exprs, sp))
+    build_infix_expr((op, exprs, sp, U.infix_context((tokens, idxs))))
 }
 
-build_infix_expr : (A.InfixOp, List<A.Expr>, ByteSpan) -> A.Expr
-build_infix_expr (op, exprs, sp) = match exprs {
+build_infix_expr : (A.InfixOp, List<A.Expr>, ByteSpan, A.SyntaxContext) -> A.Expr
+build_infix_expr (op, exprs, sp, context) = match exprs {
     Nil => A.ExprUnit(sp)
     Cons(l, rest) => match rest {
-        Cons(r, _) => A.ExprInfix(op, l, r, sp, A.SourceContext)
+        Cons(r, _) => A.ExprInfix(op, l, r, sp, context)
         Nil => l
     }
 }
@@ -608,22 +691,101 @@ project_handler_matches_acc (tokens, nodes, acc) = match nodes {
     }
 }
 
+project_syntax_infix : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_syntax_infix (tokens, node) = {
+    let C.ConcreteNode(_, elems) = node
+    let idxs = U.child_tokens(elems)
+    let sp = U.node_span((tokens, node))
+    let operands = project_matched_arguments((tokens, U.child_nodes(elems)))
+    match operands {
+        Cons(lhs, Cons(rhs, Nil)) => A.ExprSyntaxInfix(U.find_infix_op((tokens, idxs)), lhs, rhs, sp, U.infix_context((tokens, idxs)))
+        _ => A.ExprUnit(sp)
+    }
+}
+
 project_expr_syntax_invocation : (List<T.Token>, C.ConcreteNode) -> A.Expr
 project_expr_syntax_invocation (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
     let head = U.first_spanned((U.collect_name_tokens((tokens, U.child_tokens(elems))), sp))
-    let args = project_syntax_args((tokens, U.filter_child_kind((U.child_nodes(elems), "SyntaxArgument"))))
+    let nodes = U.child_nodes(elems)
+    let args = project_matched_arguments((tokens, nodes))
+    let operands = project_last_operand((tokens, nodes))
+    let args = append((args, operands))
     A.ExprSyntaxInvocation(head, args, sp)
 }
 
-pub project_syntax_args : (List<T.Token>, List<C.ConcreteNode>) -> List<A.SyntaxArg>
-project_syntax_args (tokens, nodes) = reverse(project_syntax_args_acc((tokens, nodes, Nil)))
+pub project_matched_arguments : (List<T.Token>, List<C.ConcreteNode>) -> List<A.SyntaxArg>
+project_matched_arguments (tokens, nodes) = match nodes {
+    Nil => Nil
+    Cons(node, rest) => append((project_matched_argument((tokens, node)), project_matched_arguments((tokens, rest))))
+}
 
-project_syntax_args_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.SyntaxArg>) -> List<A.SyntaxArg>
-project_syntax_args_acc (tokens, nodes, acc) = match nodes {
-    Nil => acc
-    Cons(n, rest) => project_syntax_args_acc((tokens, rest, Cons(project_syntax_arg((tokens, n)), acc)))
+project_matched_argument : (List<T.Token>, C.ConcreteNode) -> List<A.SyntaxArg>
+project_matched_argument (tokens, node) = {
+    let C.ConcreteNode(kind, elems) = node
+    match kind {
+        C.SyntaxArgument => Cons(project_syntax_arg((tokens, node)), Nil)
+        C.SyntaxCapturedArgument => Cons(project_protected_arg((tokens, node)), Nil)
+        C.SyntaxMatchedGroup => project_matched_arguments((tokens, U.child_nodes(elems)))
+        C.SyntaxMatchedRepeat => project_repeated_args((tokens, node, U.child_nodes(elems)))
+        _ => Nil
+    }
+}
+
+project_last_operand : (List<T.Token>, List<C.ConcreteNode>) -> List<A.SyntaxArg>
+project_last_operand (tokens, nodes) = match U.find_child_kind((nodes, "SyntaxLastOperand")) {
+    Some(node) => Cons(project_protected_arg((tokens, node)), Nil)
+    None => Nil
+}
+
+project_protected_arg : (List<T.Token>, C.ConcreteNode) -> A.SyntaxArg
+project_protected_arg (tokens, node) = {
+    let raw = U.collect_all_surface_tokens((tokens, node))
+    let sp = U.node_span((tokens, node))
+    let arg = project_syntax_arg((tokens, node))
+    let typed = match (arg, raw) {
+        (A.SyntaxArgTokens(_, _), Cons(A.SurfaceToken(T.Identifier(name), name_sp, context), Nil)) => A.SyntaxArgIdent(A.SpannedName(name, name_sp, context))
+        (A.SyntaxArgTokens(_, _), Cons(A.SurfaceToken(T.UpperIdentifier(name), name_sp, context), Nil)) => A.SyntaxArgIdent(A.SpannedName(name, name_sp, context))
+        _ => arg
+    }
+    A.SyntaxArgCaptured(typed, raw, sp)
+}
+
+project_repeated_args : (List<T.Token>, C.ConcreteNode, List<C.ConcreteNode>) -> List<A.SyntaxArg>
+project_repeated_args (tokens, node, children) = match children {
+    Cons(C.ConcreteNode(C.SyntaxCaptureArity(arity), _), iterations) => {
+        let rows = project_repeat_rows((tokens, iterations))
+        repeat_columns((arity, rows, U.node_span((tokens, node))))
+    }
+    _ => Nil
+}
+
+project_repeat_rows : (List<T.Token>, List<C.ConcreteNode>) -> List<List<A.SyntaxArg>>
+project_repeat_rows (tokens, iterations) = match iterations {
+    Nil => Nil
+    Cons(C.ConcreteNode(C.SyntaxMatchedIteration, elems), rest) => Cons(project_matched_arguments((tokens, U.child_nodes(elems))), project_repeat_rows((tokens, rest)))
+    Cons(_, rest) => project_repeat_rows((tokens, rest))
+}
+
+/// Transpose matcher iterations into one argument per capture, including empty lanes.
+repeat_columns : (Int, List<List<A.SyntaxArg>>, ByteSpan) -> List<A.SyntaxArg>
+repeat_columns (arity, rows, sp) = match I.equal((arity, 0)) {
+    true => Nil
+    false => {
+        let (values, remaining) = repeat_column(rows)
+        Cons(A.SyntaxArgRepeated(values, sp), repeat_columns((sub_int((arity, 1)), remaining, sp)))
+    }
+}
+
+repeat_column : List<List<A.SyntaxArg>> -> (List<A.SyntaxArg>, List<List<A.SyntaxArg>>)
+repeat_column rows = match rows {
+    Nil => (Nil, Nil)
+    Cons(Nil, rest) => repeat_column(rest)
+    Cons(Cons(arg, tail), rest) => {
+        let (values, remaining) = repeat_column(rest)
+        (Cons(arg, values), Cons(tail, remaining))
+    }
 }
 
 project_syntax_arg : (List<T.Token>, C.ConcreteNode) -> A.SyntaxArg
@@ -642,7 +804,10 @@ project_syntax_arg_rest (tokens, node, nodes, sp) = match U.find_child_kind((nod
     Some(pn) => A.SyntaxArgPattern(PT.project_pattern((tokens, pn)), sp)
     None => match find_first_expr_node(nodes) {
         Some(en) => A.SyntaxArgExpr(project_expr((tokens, en)), sp)
-        None => A.SyntaxArgTokens(U.collect_all_surface_tokens((tokens, node)), sp)
+        None => match U.find_child_kind((nodes, "DeclarationFragment")) {
+            Some(decl) => A.SyntaxArgDecl(U.collect_all_surface_tokens((tokens, decl)), sp)
+            None => A.SyntaxArgTokens(U.collect_all_surface_tokens((tokens, node)), sp)
+        }
     }
 }
 
@@ -869,4 +1034,13 @@ project_law_instance (tokens, node) = {
     let tys = PT.project_types((tokens, U.filter_child_kind((nodes, "Type"))))
     let args = project_exprs((tokens, filter_expr_nodes(nodes)))
     A.LawInstance(target, tys, args, sp)
+}
+
+pub project_expression_fragment : C.Parsed -> Option<A.Expr>
+project_expression_fragment parsed = match U.fragment_root(parsed) {
+    Some((tokens, C.ConcreteNode(_, elems))) => match find_first_expr_node(U.child_nodes(elems)) {
+        Some(node) => Some(project_expr((tokens, node)))
+        None => None
+    }
+    None => None
 }
