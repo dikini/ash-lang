@@ -383,8 +383,26 @@ matrix_covers (env, sub, rows, tys, sp, fuel) = match rows {
     }
 }
 
+col0_all_wild : List<List<C.CorePattern>> -> Bool
+col0_all_wild rows = match rows {
+    Nil => true
+    Cons(row, rest) => match row {
+        Nil => col0_all_wild(rest)
+        Cons(p0, _) => match is_wild_or_var(p0) {
+            true => col0_all_wild(rest)
+            false => false
+        }
+    }
+}
+
 matrix_covers_head : (E.TypeEnv, U.Subst, T.Ty, List<List<C.CorePattern>>, List<T.Ty>, ByteSpan, Int) -> Bool
-matrix_covers_head (env, sub, t0, rows, trest, sp, fuel) = match t0 {
+matrix_covers_head (env, sub, t0, rows, trest, sp, fuel) = match col0_all_wild(rows) {
+    true => matrix_covers((env, sub, drop_col0_rows(rows), trest, sp, sub_int((fuel, 1))))
+    false => matrix_covers_split((env, sub, t0, rows, trest, sp, fuel))
+}
+
+matrix_covers_split : (E.TypeEnv, U.Subst, T.Ty, List<List<C.CorePattern>>, List<T.Ty>, ByteSpan, Int) -> Bool
+matrix_covers_split (env, sub, t0, rows, trest, sp, fuel) = match t0 {
     T.TyError => true
     T.TyTuple(elem_tys) => {
         let exp_rows = specialize_tuple_rows((rows, elem_tys, sp))

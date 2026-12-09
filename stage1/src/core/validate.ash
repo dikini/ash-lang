@@ -1,5 +1,6 @@
 //! Independent typed Core validator, identity traversal, and validated local transform (AD-0007).
 import @builtin.integer as I
+import @builtin.string as S
 import @std.core.option (Option, None, Some)
 import @std.core.ord (Ordering, Lt, compare_int)
 import @std.data.list (List, Nil, Cons, append, reverse)
@@ -182,6 +183,10 @@ ty_has_error_or_meta ty = match ty {
     T.TyError => true
     T.TyMeta(_) => true
     T.TyNominal(_, args) => ty_list_has_error_or_meta(args)
+    T.TyApp(f, args) => match ty_has_error_or_meta(f) {
+        true => true
+        false => ty_list_has_error_or_meta(args)
+    }
     T.TyTuple(elems) => ty_list_has_error_or_meta(elems)
     T.TyFun(dom, cod, eff) => match ty_has_error_or_meta(dom) {
         true => true
@@ -237,14 +242,35 @@ validate_val (env, v, errs) = {
                 Some(_) => errs1
             }
         }
-        C.CValLambda(param_bid, _, param_ty, body, lam_ty, _) => validate_lambda((env, param_bid, param_ty, body, lam_ty, sp, errs1))
+        C.CValLambda(param_bid, param_name, param_ty, body, lam_ty, _) => validate_lambda((env, param_bid, param_name, param_ty, body, lam_ty, sp, errs1))
     }
 }
 
-validate_lambda : (ValEnv, ID.BinderId, T.Ty, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
-validate_lambda (env, param_bid, param_ty, body, lam_ty, sp, errs) = {
+collect_ev_tvs : (T.Ty, List<ID.TypeVarRecord>) -> List<ID.TypeVarRecord>
+collect_ev_tvs (ty, acc) = match ty {
+    T.TyVar(tv) => Cons(ID.TypeVarRecord(tv, "", ID.RKindType, ByteSpan(0, 0)), acc)
+    T.TyNominal(_, args) => collect_ev_tvs_list((args, acc))
+    T.TyApp(f, args) => collect_ev_tvs_list((args, collect_ev_tvs((f, acc))))
+    T.TyTuple(xs) => collect_ev_tvs_list((xs, acc))
+    T.TyFun(d, c, _) => collect_ev_tvs((c, collect_ev_tvs((d, acc))))
+    T.TySupport(_, inner) => collect_ev_tvs((inner, acc))
+    _ => acc
+}
+
+collect_ev_tvs_list : (List<T.Ty>, List<ID.TypeVarRecord>) -> List<ID.TypeVarRecord>
+collect_ev_tvs_list (xs, acc) = match xs {
+    Nil => acc
+    Cons(x, rest) => collect_ev_tvs_list((rest, collect_ev_tvs((x, acc))))
+}
+
+validate_lambda : (ValEnv, ID.BinderId, String, T.Ty, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+validate_lambda (env, param_bid, param_name, param_ty, body, lam_ty, sp, errs) = {
     let ValEnv(d, da, ctors, binds) = env
-    let env2 = ValEnv(d, da, ctors, Cons((param_bid, T.mono_scheme(param_ty)), binds))
+    let param_sch = match S.equal((param_name, "$ev")) {
+        true => T.Scheme(collect_ev_tvs((param_ty, Nil)), Nil, param_ty)
+        false => T.mono_scheme(param_ty)
+    }
+    let env2 = ValEnv(d, da, ctors, Cons((param_bid, param_sch), binds))
     let errs1 = validate_expr((env2, body, errs))
     let body_ty = C.core_expr_ty(body)
     match lam_ty {

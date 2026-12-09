@@ -55,8 +55,8 @@ stage1/
 │   │   ├── env.ash          # Typing env, `CheckedModuleExport`, and `@builtin.*` signatures
 │   │   ├── pattern.ash      # Shared pattern typing and exhaustiveness/redundancy coverage
 │   │   ├── elaborate.ash    # Bidirectional typed Core elaborator and presentation convergence
-│   │   ├── solve.ash        # Deterministic interface constraint satisfaction and ranking
-│   │   └── module_check.ash # Dependency-ordered checking, zonking, and live `ModuleSummary`
+│   │   ├── solve.ash        # Deterministic interface constraint solving, `implies` expansion, and evidence terms
+│   │   └── module_check.ash # Dependency-ordered checking, `$ev` evidence lowering, zonking, and live `ModuleSummary`
 │   ├── core/
 │   │   ├── core.ash         # Closed typed Core dialect with value/computation boundary
 │   │   ├── validate.ash     # Independent Core validator (`ValidatedCore`)

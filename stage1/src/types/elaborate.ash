@@ -101,6 +101,15 @@ check_expr (env, st, expr, expected_ty) = {
     }
 }
 
+stamp_constraints : (List<T.ConstraintTy>, ByteSpan) -> List<T.ConstraintTy>
+stamp_constraints (cs, sp) = match cs {
+    Nil => Nil
+    Cons(c, rest) => {
+        let T.ConstraintTy(iid, args, _) = c
+        Cons(T.ConstraintTy(iid, args, sp), stamp_constraints((rest, sp)))
+    }
+}
+
 synth_term_ref : (E.TypeEnv, E.CheckState, R.ResolvedTermRef) -> (C.CoreExpr, E.CheckState)
 synth_term_ref (env, st, tref) = match tref {
     R.RefBinder(bid, _, sp) => match E.lookup_binder((env, bid)) {
@@ -111,7 +120,7 @@ synth_term_ref (env, st, tref) = match tref {
         Some(sch) => {
             let (ty, cs, nm2) = U.instantiate_scheme((sch, E.state_next_meta(st)))
             let st1 = E.set_next_meta((st, nm2))
-            let st2 = E.add_wanted_list((st1, cs))
+            let st2 = E.add_wanted_list((st1, stamp_constraints((cs, sp))))
             (C.CExprVal(C.CValVar(bid, ty, C.CoreProvenance(sp, C.OriginExpr))), st2)
         }
     }

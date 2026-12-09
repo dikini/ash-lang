@@ -155,6 +155,10 @@ format_ty (nt, ty) = match ty {
             Cons(_, _) => concat((base, concat(("<", concat((join((", ", format_ty_list((nt, args)))), ">"))))))
         }
     }
+    T.TyApp(f, args) => match args {
+        Nil => format_ty((nt, f))
+        Cons(_, _) => concat((format_ty((nt, f)), concat(("<", concat((join((", ", format_ty_list((nt, args)))), ">"))))))
+    }
     T.TyVar(_) => "_"
     T.TyMeta(_) => "_"
     T.TyTuple(xs) => concat(("(", concat((join((", ", format_ty_list((nt, xs)))), ")"))))

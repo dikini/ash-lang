@@ -564,3 +564,117 @@ either_bool : (Bool, Bool) -> Bool
 either_bool (true, _) = true
 either_bool (_, true) = true
 either_bool _ = false
+
+// --- Public import name re-export collection ---
+
+type ReexportAcc = ReexportAcc(List<ID.NominalExport>, List<ID.ConstructorExport>, List<ID.InterfaceExport>, List<ID.MethodExport>, List<ID.EffectExport>, List<ID.GlobalExport>)
+
+is_empty_reexports : ReexportAcc -> Bool
+is_empty_reexports (ReexportAcc(Nil, Nil, Nil, Nil, Nil, Nil)) = true
+is_empty_reexports _ = false
+
+/// Collects `pub import` targeted name re-exports into `RDeclReexport` declarations for `ModuleSummary` publication.
+pub collect_header_reexports : (A.ModuleHeader, List<String>, List<ID.ModuleSummary>) -> List<R.ResolvedDecl>
+collect_header_reexports (header, current_dir, summaries) = {
+    let A.ModuleHeader(_, imports) = header
+    let acc = collect_reexports_loop((imports, current_dir, summaries, ReexportAcc(Nil, Nil, Nil, Nil, Nil, Nil)))
+    match is_empty_reexports(acc) {
+        true => Nil
+        false => {
+            let ReexportAcc(ns, cs, ifs, ms, es, gs) = acc
+            Cons(R.RDeclReexport(reverse(ns), reverse(cs), reverse(ifs), reverse(ms), reverse(es), reverse(gs)), Nil)
+        }
+    }
+}
+
+collect_reexports_loop : (List<A.ImportDecl>, List<String>, List<ID.ModuleSummary>, ReexportAcc) -> ReexportAcc
+collect_reexports_loop (imports, current_dir, summaries, acc) = match imports {
+    Nil => acc
+    Cons(imp, rest) => {
+        let acc1 = collect_one_reexport_import((imp, current_dir, summaries, acc))
+        collect_reexports_loop((rest, current_dir, summaries, acc1))
+    }
+}
+
+collect_one_reexport_import : (A.ImportDecl, List<String>, List<ID.ModuleSummary>, ReexportAcc) -> ReexportAcc
+collect_one_reexport_import (imp, current_dir, summaries, acc) = {
+    let A.ImportDecl(is_pub, mp, form, _) = imp
+    match is_pub {
+        false => acc
+        true => match form {
+            A.CompleteImport(_) => acc
+            A.TargetedImport(items) => collect_reexport_by_path((mp, current_dir, summaries, items, acc))
+        }
+    }
+}
+
+collect_reexport_by_path : (A.ModulePath, List<String>, List<ID.ModuleSummary>, List<A.ImportItem>, ReexportAcc) -> ReexportAcc
+collect_reexport_by_path (mp, current_dir, summaries, items, acc) = match canonicalize_module_path((mp, current_dir)) {
+    PathErr(_) => acc
+    PathOk(cp) => match find_summary((summaries, cp)) {
+        None => acc
+        Some(summary) => collect_reexport_items((summary, items, acc))
+    }
+}
+
+collect_reexport_items : (ID.ModuleSummary, List<A.ImportItem>, ReexportAcc) -> ReexportAcc
+collect_reexport_items (summary, items, acc) = match items {
+    Nil => acc
+    Cons(item, rest) => {
+        let acc1 = match item {
+            A.ImportName(target, alias_opt, sp) => collect_one_reexport_name((summary, target, alias_opt, sp, acc))
+            _ => acc
+        }
+        collect_reexport_items((summary, rest, acc1))
+    }
+}
+
+collect_one_reexport_name : (ID.ModuleSummary, A.SpannedName, Option<A.SpannedName>, ByteSpan, ReexportAcc) -> ReexportAcc
+collect_one_reexport_name (summary, target, alias_opt, sp, acc) = {
+    let A.SpannedName(src_name, _, _) = target
+    let local_name = match alias_opt {
+        Some(al) => {
+            let A.SpannedName(w, _, _) = al
+            w
+        }
+        None => src_name
+    }
+    let acc1 = reexport_type_channels((summary, src_name, local_name, sp, acc))
+    reexport_term_channels((summary, src_name, local_name, sp, acc1))
+}
+
+reexport_type_channels : (ID.ModuleSummary, String, String, ByteSpan, ReexportAcc) -> ReexportAcc
+reexport_type_channels (summary, src_name, local_name, sp, acc) = {
+    let ReexportAcc(ns, cs, ifs, ms, es, gs) = acc
+    let ns1 = match summary_find_nominal((summary, src_name)) {
+        Some(ID.NominalExport(_, nid, opq, tvs, ncs, _)) => Cons(ID.NominalExport(local_name, nid, opq, tvs, ncs, sp), ns)
+        None => ns
+    }
+    let ifs1 = match summary_find_interface((summary, src_name)) {
+        Some(ID.InterfaceExport(_, iid, tvs, ims, _)) => Cons(ID.InterfaceExport(local_name, iid, tvs, ims, sp), ifs)
+        None => ifs
+    }
+    let es1 = match summary_find_effect((summary, src_name)) {
+        Some(ID.EffectExport(_, eid, tvs, ops, _)) => Cons(ID.EffectExport(local_name, eid, tvs, ops, sp), es)
+        None => es
+    }
+    ReexportAcc(ns1, cs, ifs1, ms, es1, gs)
+}
+
+reexport_term_channels : (ID.ModuleSummary, String, String, ByteSpan, ReexportAcc) -> ReexportAcc
+reexport_term_channels (summary, src_name, local_name, sp, acc) = {
+    let ReexportAcc(ns, cs, ifs, ms, es, gs) = acc
+    let cs1 = match summary_find_ctor((summary, src_name)) {
+        Some(ID.ConstructorExport(_, cid, nid, true, _)) => Cons(ID.ConstructorExport(local_name, cid, nid, true, sp), cs)
+        _ => cs
+    }
+    let ms1 = match summary_find_method((summary, src_name)) {
+        Some(ID.MethodExport(_, mid, iid, _)) => Cons(ID.MethodExport(local_name, mid, iid, sp), ms)
+        None => ms
+    }
+    let gs1 = match summary_find_global((summary, src_name)) {
+        Some(ID.GlobalExport(_, bid, _)) => Cons(ID.GlobalExport(local_name, bid, sp), gs)
+        None => gs
+    }
+    ReexportAcc(ns, cs1, ifs, ms1, es, gs1)
+}

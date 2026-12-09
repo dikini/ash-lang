@@ -51,12 +51,24 @@ bind_row_meta (sub, id, row) = {
     Subst(ts, Cons((id, row), rs))
 }
 
+/// Constructs a normalized type-constructor application, beta-reducing partial nominal heads.
+pub make_ty_app : (T.Ty, List<T.Ty>) -> T.Ty
+make_ty_app (head, args) = match args {
+    Nil => head
+    Cons(_, _) => match head {
+        T.TyNominal(nid, prefix) => T.TyNominal(nid, append((prefix, args)))
+        T.TyApp(inner, prefix) => T.TyApp(inner, append((prefix, args)))
+        _ => T.TyApp(head, args)
+    }
+}
+
 // --- Substitution application ---
 
 pub apply_subst_ty : (Subst, T.Ty) -> T.Ty
 apply_subst_ty (sub, ty) = match ty {
     T.TyPrim(p) => T.TyPrim(p)
     T.TyNominal(nid, args) => T.TyNominal(nid, apply_subst_ty_list((sub, args)))
+    T.TyApp(f, args) => make_ty_app((apply_subst_ty((sub, f)), apply_subst_ty_list((sub, args))))
     T.TyVar(tv) => T.TyVar(tv)
     T.TyMeta(id) => {
         let Subst(ts, _) = sub
@@ -127,6 +139,10 @@ pub occurs_in_ty : (Int, T.Ty) -> Bool
 occurs_in_ty (id, ty) = match ty {
     T.TyPrim(_) => false
     T.TyNominal(_, args) => occurs_in_ty_list((id, args))
+    T.TyApp(f, args) => match occurs_in_ty((id, f)) {
+        true => true
+        false => occurs_in_ty_list((id, args))
+    }
     T.TyVar(_) => false
     T.TyMeta(other) => I.equal((id, other))
     T.TyTuple(elems) => occurs_in_ty_list((id, elems))
@@ -290,6 +306,7 @@ pub ty_equal : (T.Ty, T.Ty) -> Bool
 ty_equal (a, b) = match a {
     T.TyPrim(pa) => ty_eq_prim((pa, b))
     T.TyNominal(na, aa) => ty_eq_nominal((na, aa, b))
+    T.TyApp(fa, aa) => ty_eq_app((fa, aa, b))
     T.TyVar(va) => ty_eq_var((va, b))
     T.TyMeta(ma) => ty_eq_meta((ma, b))
     T.TyTuple(ea) => ty_eq_tuple((ea, b))
@@ -308,6 +325,12 @@ ty_eq_prim (pa, b) = match b {
 ty_eq_nominal : (ID.NominalId, List<T.Ty>, T.Ty) -> Bool
 ty_eq_nominal (na, aa, b) = match b {
     T.TyNominal(nb, ab) => and_bool((ID.nominal_id_equal((na, nb)), ty_list_equal((aa, ab))))
+    _ => false
+}
+
+ty_eq_app : (T.Ty, List<T.Ty>, T.Ty) -> Bool
+ty_eq_app (fa, aa, b) = match b {
+    T.TyApp(fb, ab) => and_bool((ty_equal((fa, fb)), ty_list_equal((aa, ab))))
     _ => false
 }
 
@@ -517,11 +540,46 @@ unify_concrete : (Subst, T.Ty, T.Ty) -> UnifyResult
 unify_concrete (sub, ta, tb) = match ta {
     T.TyPrim(pa) => unify_prim((sub, pa, ta, tb))
     T.TyNominal(na, aa) => unify_nominal((sub, na, aa, ta, tb))
+    T.TyApp(fa, aa) => unify_app((sub, fa, aa, ta, tb))
     T.TyVar(va) => unify_var((sub, va, ta, tb))
     T.TyTuple(ea) => unify_tuple((sub, ea, ta, tb))
     T.TyFun(da, ca, ra) => unify_fun_rhs((sub, da, ca, ra, ta, tb))
     T.TySupport(sa, ia) => unify_support((sub, sa, ia, ta, tb))
     T.TyTrace(xa) => unify_trace((sub, xa, ta, tb))
+    _ => UnifyMismatch(ta, tb)
+}
+
+peel_suffix : (List<T.Ty>, List<T.Ty>, List<T.Ty>) -> Option<(List<T.Ty>, List<T.Ty>)>
+peel_suffix (rfull, pat, acc) = match pat {
+    Nil => Some((reverse(rfull), acc))
+    Cons(_, prest) => match rfull {
+        Nil => None
+        Cons(x, rrest) => peel_suffix((rrest, prest, Cons(x, acc)))
+    }
+}
+
+split_suffix_by_shape : (List<T.Ty>, List<T.Ty>) -> Option<(List<T.Ty>, List<T.Ty>)>
+split_suffix_by_shape (full, pat) = peel_suffix((reverse(full), pat, Nil))
+
+unify_app_with_nominal : (Subst, T.Ty, List<T.Ty>, ID.NominalId, List<T.Ty>, T.Ty, T.Ty) -> UnifyResult
+unify_app_with_nominal (sub, fa, aa, nb, ab, ta, tb) = match split_suffix_by_shape((ab, aa)) {
+    None => UnifyMismatch(ta, tb)
+    Some(pair) => {
+        let (prefix, suffix) = pair
+        match unify((sub, fa, T.TyNominal(nb, prefix))) {
+            UnifyOk(sub1) => unify_list((sub1, aa, suffix, ta, tb))
+            err => err
+        }
+    }
+}
+
+unify_app : (Subst, T.Ty, List<T.Ty>, T.Ty, T.Ty) -> UnifyResult
+unify_app (sub, fa, aa, ta, tb) = match tb {
+    T.TyApp(fb, ab) => match unify((sub, fa, fb)) {
+        UnifyOk(sub1) => unify_list((sub1, aa, ab, ta, tb))
+        err => err
+    }
+    T.TyNominal(nb, ab) => unify_app_with_nominal((sub, fa, aa, nb, ab, ta, tb))
     _ => UnifyMismatch(ta, tb)
 }
 
@@ -540,6 +598,7 @@ unify_nominal (sub, na, aa, ta, tb) = match tb {
         true => unify_list((sub, aa, ab, ta, tb))
         false => UnifyMismatch(ta, tb)
     }
+    T.TyApp(fb, ab) => unify_app_with_nominal((sub, fb, ab, na, aa, ta, tb))
     _ => UnifyMismatch(ta, tb)
 }
 
@@ -630,6 +689,7 @@ pub subst_tv_ty : (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.E
 subst_tv_ty (tsub, rsub, ty) = match ty {
     T.TyPrim(p) => T.TyPrim(p)
     T.TyNominal(nid, args) => T.TyNominal(nid, subst_tv_ty_list((tsub, rsub, args)))
+    T.TyApp(f, args) => make_ty_app((subst_tv_ty((tsub, rsub, f)), subst_tv_ty_list((tsub, rsub, args))))
     T.TyVar(tv) => match lookup_tv_sub((tv, tsub)) {
         None => T.TyVar(tv)
         Some(rep) => rep
@@ -642,7 +702,7 @@ subst_tv_ty (tsub, rsub, ty) = match ty {
     T.TyError => T.TyError
 }
 
-subst_tv_ty_list : (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, List<T.Ty>) -> List<T.Ty>
+pub subst_tv_ty_list : (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, List<T.Ty>) -> List<T.Ty>
 subst_tv_ty_list (tsub, rsub, xs) = match xs {
     Nil => Nil
     Cons(x, rest) => Cons(subst_tv_ty((tsub, rsub, x)), subst_tv_ty_list((tsub, rsub, rest)))
@@ -736,7 +796,7 @@ resolved_head_to_ty : (R.ResolvedTypeRef, List<T.Ty>) -> T.Ty
 resolved_head_to_ty (href, args) = match href {
     R.RefPrimitive(p, _) => T.TyPrim(p)
     R.RefNominal(nid, _) => T.TyNominal(nid, args)
-    R.RefTypeVar(tv, _) => T.TyVar(tv)
+    R.RefTypeVar(tv, _) => make_ty_app((T.TyVar(tv), args))
 }
 
 collect_app_args : (R.ResolvedType, List<T.Ty>) -> (Option<R.ResolvedTypeRef>, List<T.Ty>)

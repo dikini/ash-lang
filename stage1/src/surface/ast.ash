@@ -250,7 +250,7 @@ pub type SyntaxRhs =
 pub type Decl =
     DeclType(Visibility, SpannedName, List<TypeParam>, List<ConstructorDecl>, List<SpannedName>, ByteSpan)
     | DeclNewtype(Visibility, SpannedName, List<TypeParam>, SpannedName, TypeExpr, List<SpannedName>, ByteSpan)
-    | DeclInterface(Visibility, SpannedName, List<TypeParam>, List<SpannedName>, List<InterfaceMethod>, List<LawInstance>, ByteSpan)
+    | DeclInterface(Visibility, SpannedName, List<TypeParam>, List<SpannedName>, List<InterfaceApp>, List<InterfaceMethod>, List<LawInstance>, ByteSpan)
     | DeclEffect(Visibility, SpannedName, List<TypeParam>, List<EffectOperation>, Option<EffectHandlerSpec>, ByteSpan)
     | DeclImpl(Visibility, List<TypeParam>, Bool, InterfaceApp, List<InterfaceApp>, List<Equation>, List<LawInstance>, ByteSpan)
     | DeclGlobal(Visibility, GlobalPresentation, SpannedName, List<TypeParam>, Bool, TypeExpr, List<InterfaceApp>, Contract, List<Equation>, ByteSpan)

@@ -38,9 +38,10 @@ resolve_module (mod_id, surface, current_dir, dep_summaries) = {
     let (pre_decls, env1, c1) = allocate_decls((decls, env0, init_counters (), Nil))
     let (rdecls, env2, _) = resolve_pre_decls((reverse(pre_decls), env1, c1, Nil))
     let diags = E.env_diags(env2)
+    let reexports = E.collect_header_reexports((header, current_dir, all_summaries))
     match diags {
         Cons(_, _) => R.ResolveFailed(diags)
-        Nil => R.Resolved(R.ResolvedModule(mod_id, reverse(rdecls), E.env_effective_impls(env2), E.env_public_impls(env2), E.env_type_vars(env2), sp))
+        Nil => R.Resolved(R.ResolvedModule(mod_id, append((reexports, reverse(rdecls))), E.env_effective_impls(env2), E.env_public_impls(env2), E.env_type_vars(env2), sp))
     }
 }
 
@@ -59,7 +60,7 @@ allocate_one_decl : (A.Decl, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, 
 allocate_one_decl (decl, env, c) = match decl {
     A.DeclType(_, name, _, ctors, _, _) => alloc_type_decl((decl, name, ctors, env, c))
     A.DeclNewtype(_, name, _, ctor_name, _, _, _) => alloc_newtype_decl((decl, name, ctor_name, env, c))
-    A.DeclInterface(_, name, _, _, methods, _, _) => alloc_interface_decl((decl, name, methods, env, c))
+    A.DeclInterface(_, name, _, _, _, methods, _, _) => alloc_interface_decl((decl, name, methods, env, c))
     A.DeclEffect(_, name, _, _, _, _) => alloc_effect_decl((decl, name, env, c))
     A.DeclImpl(_, _, _, _, _, _, _, _) => alloc_impl_decl((decl, env, c))
     A.DeclGlobal(_, _, name, _, _, _, _, _, _, _) => alloc_global_decl((decl, name, env, c))
@@ -247,15 +248,16 @@ resolve_newtype_decl (decl, nid, cid, env, c) = match decl {
 
 resolve_interface_decl : (A.Decl, ID.InterfaceId, List<ID.MethodId>, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
 resolve_interface_decl (decl, iid, mids, env, c) = match decl {
-    A.DeclInterface(vis, sn, params, _, methods, _, sp) => {
+    A.DeclInterface(vis, sn, params, _, implies_list, methods, _, sp) => {
         let A.SpannedName(w, _, _) = sn
         let saved_ty = E.snapshot_types(env)
         let saved_tm = E.snapshot_terms(env)
         let (tv_recs, env1) = RT.bind_explicit_params((env, params, Nil))
+        let (rimplies, _, env2) = RT.resolve_interface_app_list((env1, implies_list, "resolve.unknown-type", Nil, Nil))
         let iface_names = tv_rec_names(tv_recs)
-        let (rmethods, env2) = resolve_methods((methods, mids, iface_names, env1, Nil))
-        let env3 = E.restore_scopes((env2, saved_ty, saved_tm))
-        (R.RDeclInterface(vis, iid, w, tv_recs, reverse(rmethods), sp), env3, c)
+        let (rmethods, env3) = resolve_methods((methods, mids, iface_names, env2, Nil))
+        let env4 = E.restore_scopes((env3, saved_ty, saved_tm))
+        (R.RDeclInterface(vis, iid, w, tv_recs, reverse(rimplies), reverse(rmethods), sp), env4, c)
     }
     _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
 }
@@ -328,16 +330,36 @@ resolve_impl_decl (decl, impl_id, env, c) = match decl {
     _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
 }
 
+merge_impl_method_eq : (List<R.ResolvedImplMethod>, ID.MethodId, R.ResolvedEquation) -> Option<List<R.ResolvedImplMethod>>
+merge_impl_method_eq (acc, mid, req) = match acc {
+    Nil => None
+    Cons(rm, rest) => {
+        let R.ResolvedImplMethod(imid, omid, hbid, eqs, sp) = rm
+        match ID.method_id_equal((mid, omid)) {
+            true => Some(Cons(R.ResolvedImplMethod(imid, omid, hbid, append((eqs, Cons(req, Nil))), sp), rest))
+            false => match merge_impl_method_eq((rest, mid, req)) {
+                None => None
+                Some(rest2) => Some(Cons(rm, rest2))
+            }
+        }
+    }
+}
+
 resolve_impl_equations : (List<A.Equation>, ID.ImplId, E.ResolveEnv, Counters, List<R.ResolvedImplMethod>) -> (List<R.ResolvedImplMethod>, E.ResolveEnv, Counters)
 resolve_impl_equations (eqs, impl_id, env, c, acc) = match eqs {
     Nil => (acc, env, c)
     Cons(eq, rest) => {
         let A.Equation(A.SpannedName(w, msp, _), _, _, sp) = eq
         let (mid, env1) = resolve_impl_method_head((env, w, msp))
-        let (hidden_bid, env2) = E.alloc_binder(env1)
-        let (req, env3, c1) = resolve_equation((eq, env2, c))
-        let rm = R.ResolvedImplMethod(ID.ImplMethodId(impl_id, mid), mid, hidden_bid, Cons(req, Nil), sp)
-        resolve_impl_equations((rest, impl_id, env3, c1, Cons(rm, acc)))
+        let (req, env2, c1) = resolve_equation((eq, env1, c))
+        match merge_impl_method_eq((acc, mid, req)) {
+            Some(acc2) => resolve_impl_equations((rest, impl_id, env2, c1, acc2))
+            None => {
+                let (hidden_bid, env3) = E.alloc_binder(env2)
+                let rm = R.ResolvedImplMethod(ID.ImplMethodId(impl_id, mid), mid, hidden_bid, Cons(req, Nil), sp)
+                resolve_impl_equations((rest, impl_id, env3, c1, Cons(rm, acc)))
+            }
+        }
     }
 }
 

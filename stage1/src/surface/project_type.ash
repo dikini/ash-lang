@@ -475,9 +475,24 @@ project_pattern_2 (tokens, node, k, nodes, idxs, sp) = match S.equal((k, "Boolea
     }
 }
 
+project_ctor_pattern_args : (List<T.Token>, List<C.ConcreteNode>) -> List<A.Pattern>
+project_ctor_pattern_args (tokens, nodes) = {
+    let direct = U.filter_child_kind((nodes, "Pattern"))
+    match direct {
+        Cons(_, _) => project_patterns((tokens, direct))
+        Nil => match U.find_child_kind((nodes, "TuplePattern")) {
+            Some(tp) => {
+                let C.ConcreteNode(_, telems) = tp
+                project_patterns((tokens, U.filter_child_kind((U.child_nodes(telems), "Pattern"))))
+            }
+            None => Nil
+        }
+    }
+}
+
 project_pattern_3 : (List<T.Token>, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.Pattern
 project_pattern_3 (tokens, k, nodes, idxs, sp) = match S.equal((k, "ConstructorPattern")) {
-    true => A.PatConstructor(U.project_upper_ref((tokens, nodes, idxs, sp)), project_patterns((tokens, U.filter_child_kind((nodes, "Pattern")))), sp)
+    true => A.PatConstructor(U.project_upper_ref((tokens, nodes, idxs, sp)), project_ctor_pattern_args((tokens, nodes)), sp)
     false => match S.equal((k, "TuplePattern")) {
         true => A.PatTuple(project_patterns((tokens, U.filter_child_kind((nodes, "Pattern")))), sp)
         false => match S.equal((k, "TypedPattern")) {

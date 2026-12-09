@@ -1,6 +1,7 @@
 //! Typing environment, checked module exports, builtin typed signatures, and check state (AD-0006).
 import @builtin.integer as I
 import @std.core.option (Option, None, Some)
+import @std.core.ord (Ordering, Lt, compare_int)
 import @std.data.list (List, Nil, Cons, append)
 import @stage1.source (ByteSpan)
 import @stage1.resolve.ids as ID
@@ -17,8 +18,8 @@ pub type NominalInfo = NominalInfo(ID.NominalId, Bool, List<ID.TypeVarRecord>, L
 /// Interface method typing record (interface params, method params, method type).
 pub type MethodInfo = MethodInfo(ID.MethodId, ID.InterfaceId, List<ID.TypeVarRecord>, List<ID.TypeVarRecord>, T.Ty)
 
-/// Interface prerequisite (`implies`) record: `(child_iface, parent_iface)`.
-pub type ImpliesInfo = ImpliesInfo(ID.InterfaceId, ID.InterfaceId)
+/// Interface prerequisite (`implies`) record: `(child_iface, child_tvs, parent_constraint)`.
+pub type ImpliesInfo = ImpliesInfo(ID.InterfaceId, List<ID.TypeVarRecord>, T.ConstraintTy)
 
 /// Implementation typing record with deterministic route ranks from `ImplFact` and lowered method binders.
 pub type ImplInfo = ImplInfo(ID.ImplId, ID.InterfaceId, List<ID.TypeVarRecord>, List<T.Ty>, List<T.ConstraintTy>, Int, Int, Int, List<(ID.MethodId, ID.BinderId)>)
@@ -202,6 +203,15 @@ env_add_impl (env, ii) = {
     TypeEnv(bs, ns, cs, ms, imp_pre, Cons(ii, imps), ops, scopes, row)
 }
 
+pub env_add_implies : (TypeEnv, ImpliesInfo) -> TypeEnv
+env_add_implies (env, imp) = {
+    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row) = env
+    TypeEnv(bs, ns, cs, ms, Cons(imp, imp_pre), imps, ops, scopes, row)
+}
+
+pub env_implies : TypeEnv -> List<ImpliesInfo>
+env_implies (TypeEnv(_, _, _, _, imp_pre, _, _, _, _)) = imp_pre
+
 pub env_add_eff_op : (TypeEnv, EffectOpInfo) -> TypeEnv
 env_add_eff_op (env, oi) = {
     let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row) = env
@@ -316,6 +326,54 @@ lookup_impl_method_list (imp_id, mid, imps) = match imps {
 /// Looks up the lowered `CoreGlobal` binder ID for `(impl_id, method_id)`.
 pub lookup_impl_method : (TypeEnv, ID.ImplId, ID.MethodId) -> Option<ID.BinderId>
 lookup_impl_method (TypeEnv(_, _, _, _, _, imps, _, _, _), imp_id, mid) = lookup_impl_method_list((imp_id, mid, imps))
+
+lookup_impl_info_list : (ID.ImplId, List<ImplInfo>) -> Option<ImplInfo>
+lookup_impl_info_list (imp_id, imps) = match imps {
+    Nil => None
+    Cons(ii, rest) => {
+        let ImplInfo(other, _, _, _, _, _, _, _, _) = ii
+        match ID.impl_id_equal((imp_id, other)) {
+            true => Some(ii)
+            false => lookup_impl_info_list((imp_id, rest))
+        }
+    }
+}
+
+/// Looks up the `ImplInfo` record for `imp_id`.
+pub lookup_impl_info : (TypeEnv, ID.ImplId) -> Option<ImplInfo>
+lookup_impl_info (TypeEnv(_, _, _, _, _, imps, _, _, _), imp_id) = lookup_impl_info_list((imp_id, imps))
+
+insert_method_ordered : (MethodInfo, List<MethodInfo>) -> List<MethodInfo>
+insert_method_ordered (mi, xs) = match xs {
+    Nil => Cons(mi, Nil)
+    Cons(x, rest) => {
+        let MethodInfo(ID.MethodId(_, o1), _, _, _, _) = mi
+        let MethodInfo(ID.MethodId(_, o2), _, _, _, _) = x
+        match compare_int((o1, o2)) {
+            Lt => Cons(mi, xs)
+            _ => match I.equal((o1, o2)) {
+                true => xs
+                false => Cons(x, insert_method_ordered((mi, rest)))
+            }
+        }
+    }
+}
+
+collect_iface_methods : (ID.InterfaceId, List<MethodInfo>, List<MethodInfo>) -> List<MethodInfo>
+collect_iface_methods (iid, ms, acc) = match ms {
+    Nil => acc
+    Cons(mi, rest) => {
+        let MethodInfo(_, miid, _, _, _) = mi
+        match ID.interface_id_equal((iid, miid)) {
+            true => collect_iface_methods((iid, rest, insert_method_ordered((mi, acc))))
+            false => collect_iface_methods((iid, rest, acc))
+        }
+    }
+}
+
+/// Returns all methods declared by `iid` in interface declaration order.
+pub methods_for_interface : (TypeEnv, ID.InterfaceId) -> List<MethodInfo>
+methods_for_interface (TypeEnv(_, _, _, ms, _, _, _, _, _), iid) = collect_iface_methods((iid, ms, Nil))
 
 /// Installs verified dependency exports into the typing environment (AD-0006).
 pub install_exports : (TypeEnv, List<CheckedModuleExport>) -> TypeEnv

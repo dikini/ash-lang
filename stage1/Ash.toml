@@ -69,4 +69,8 @@ entries = [
     "tests/types_patterns_nested.ash",
     "tests/types_patterns_non_exhaustive.ash",
     "tests/types_trace_concat.ash",
+    "tests/types_hkt_and_reexport.ash",
+    "tests/types_pub_reexport.ash",
+    "tests/eval_poly_evidence.ash",
+    "tests/props_evidence_and_hkt.ash",
 ]

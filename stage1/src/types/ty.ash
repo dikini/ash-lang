@@ -28,6 +28,7 @@ pub type ConstraintTy = ConstraintTy(ID.InterfaceId, List<Ty>, ByteSpan)
 pub type Ty =
     TyPrim(A.PrimitiveType)
     | TyNominal(ID.NominalId, List<Ty>)
+    | TyApp(Ty, List<Ty>)
     | TyVar(ID.TypeVariableId)
     | TyMeta(Int)
     | TyTuple(List<Ty>)

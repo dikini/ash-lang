@@ -43,18 +43,46 @@ span_equal (ByteSpan(s1, e1), ByteSpan(s2, e2)) = match I.equal((s1, s2)) {
     false => false
 }
 
-lookup_evidence : (ByteSpan, ID.InterfaceId, List<SV.EvidenceEntry>) -> Option<ID.ImplId>
+lookup_evidence : (ByteSpan, ID.InterfaceId, List<SV.EvidenceEntry>) -> Option<SV.EvidenceTerm>
 lookup_evidence (sp, iid, evs) = match evs {
     Nil => None
     Cons(ev, rest) => {
-        let SV.EvidenceEntry(esp, eiid, imp_id) = ev
+        let SV.EvidenceEntry(esp, eiid, _, term) = ev
         match ID.interface_id_equal((iid, eiid)) {
             true => match span_equal((sp, esp)) {
-                true => Some(imp_id)
+                true => Some(term)
                 false => lookup_evidence((sp, iid, rest))
             }
             false => lookup_evidence((sp, iid, rest))
         }
+    }
+}
+
+type EvParam = EvParam(ID.InterfaceId, List<T.Ty>, ID.MethodId, ID.BinderId, T.Ty)
+
+type LowerCtx = LowerCtx(E.TypeEnv, List<SV.EvidenceEntry>, List<T.ConstraintTy>, List<EvParam>, U.Subst)
+
+ev_param_matches : (ID.InterfaceId, List<T.Ty>, ID.MethodId, EvParam) -> Bool
+ev_param_matches (iid, cargs, mid, p) = {
+    let EvParam(pi, pargs, pmid, _, _) = p
+    match ID.method_id_equal((mid, pmid)) {
+        false => false
+        true => match ID.interface_id_equal((iid, pi)) {
+            false => false
+            true => U.ty_list_equal((cargs, pargs))
+        }
+    }
+}
+
+lookup_ev_param : (ID.InterfaceId, List<T.Ty>, ID.MethodId, List<EvParam>) -> Option<ID.BinderId>
+lookup_ev_param (iid, cargs, mid, ps) = match ps {
+    Nil => None
+    Cons(p, rest) => match ev_param_matches((iid, cargs, mid, p)) {
+        true => {
+            let EvParam(_, _, _, pbid, _) = p
+            Some(pbid)
+        }
+        false => lookup_ev_param((iid, cargs, mid, rest))
     }
 }
 
@@ -73,82 +101,193 @@ apply_args_typed (callee, args, res_ty, prov) = match args {
     }
 }
 
-lower_method_call : (E.TypeEnv, List<SV.EvidenceEntry>, ID.MethodId, ID.ImplId, List<C.CoreExpr>, T.Ty, C.CoreProvenance) -> C.CoreExpr
-lower_method_call (env, evs, mid, fallback_imp, zargs, zty, prov) = {
+lower_ev_term_method : (LowerCtx, SV.EvidenceTerm, ID.MethodId, T.Ty, C.CoreProvenance) -> Option<C.CoreExpr>
+lower_ev_term_method (ctx, term, mid, expected_ty, prov) = {
+    let LowerCtx(env, _, _, ev_params, _) = ctx
+    match term {
+        SV.EvGiven(iid, cargs) => match lookup_ev_param((iid, cargs, mid, ev_params)) {
+            None => None
+            Some(ev_bid) => Some(C.CExprVal(C.CValVar(ev_bid, expected_ty, prov)))
+        }
+        SV.EvImpl(imp_id, sub_pairs) => match E.lookup_impl_method((env, imp_id, mid)) {
+            None => None
+            Some(hidden_bid) => {
+                let prereqs = lower_ev_pairs_methods((ctx, sub_pairs, prov))
+                let fn_ty = wrap_arg_tys((prereqs, expected_ty))
+                Some(apply_args_typed((C.CExprVal(C.CValVar(hidden_bid, fn_ty, prov)), prereqs, expected_ty, prov)))
+            }
+        }
+        SV.EvError => None
+    }
+}
+
+lower_ev_constraint_methods : (LowerCtx, T.ConstraintTy, SV.EvidenceTerm, List<E.MethodInfo>, C.CoreProvenance) -> List<C.CoreExpr>
+lower_ev_constraint_methods (ctx, c, term, ms, prov) = match ms {
+    Nil => Nil
+    Cons(mi, rest) => {
+        let T.ConstraintTy(_, cargs, _) = c
+        let E.MethodInfo(mid, _, iface_tvs, _, mty) = mi
+        let inst_mty = U.subst_tv_ty((zip_tv_args((iface_tvs, cargs)), Nil, mty))
+        let expr = match lower_ev_term_method((ctx, term, mid, inst_mty, prov)) {
+            Some(e) => e
+            None => C.CExprHole("missing_ev", inst_mty, prov)
+        }
+        Cons(expr, lower_ev_constraint_methods((ctx, c, term, rest, prov)))
+    }
+}
+
+lower_ev_pairs_methods : (LowerCtx, List<(T.ConstraintTy, SV.EvidenceTerm)>, C.CoreProvenance) -> List<C.CoreExpr>
+lower_ev_pairs_methods (ctx, pairs, prov) = match pairs {
+    Nil => Nil
+    Cons(pair, rest) => {
+        let LowerCtx(env, _, _, _, _) = ctx
+        let (c, term) = pair
+        let T.ConstraintTy(iid, _, _) = c
+        let ms = E.methods_for_interface((env, iid))
+        let cur = lower_ev_constraint_methods((ctx, c, term, ms, prov))
+        append((cur, lower_ev_pairs_methods((ctx, rest, prov))))
+    }
+}
+
+lower_method_call : (LowerCtx, ID.MethodId, ID.ImplId, List<C.CoreExpr>, T.Ty, C.CoreProvenance) -> C.CoreExpr
+lower_method_call (ctx, mid, fallback_imp, zargs, zty, prov) = {
+    let LowerCtx(_, evs, _, _, _) = ctx
     let ID.MethodId(iid, _) = mid
     let sp = C.prov_span(prov)
     match lookup_evidence((sp, iid, evs)) {
         None => C.CExprMethodCall(mid, fallback_imp, zargs, zty, prov)
-        Some(sel_imp) => match E.lookup_impl_method((env, sel_imp, mid)) {
-            None => C.CExprMethodCall(mid, sel_imp, zargs, zty, prov)
-            Some(hidden_bid) => {
-                let fn_ty = wrap_arg_tys((zargs, zty))
-                apply_args_typed((C.CExprVal(C.CValVar(hidden_bid, fn_ty, prov)), zargs, zty, prov))
+        Some(term) => {
+            let fn_ty = wrap_arg_tys((zargs, zty))
+            match lower_ev_term_method((ctx, term, mid, fn_ty, prov)) {
+                None => C.CExprMethodCall(mid, fallback_imp, zargs, zty, prov)
+                Some(callee) => apply_args_typed((callee, zargs, zty, prov))
             }
         }
     }
 }
 
-zonk_val : (E.TypeEnv, List<SV.EvidenceEntry>, U.Subst, C.CoreValue) -> C.CoreValue
-zonk_val (env, evs, sub, v) = match v {
-    C.CValInt(s, ty, p) => C.CValInt(s, U.apply_subst_ty((sub, ty)), p)
-    C.CValFloat(s, ty, p) => C.CValFloat(s, U.apply_subst_ty((sub, ty)), p)
-    C.CValString(s, ty, p) => C.CValString(s, U.apply_subst_ty((sub, ty)), p)
-    C.CValBool(b, ty, p) => C.CValBool(b, U.apply_subst_ty((sub, ty)), p)
-    C.CValUnit(ty, p) => C.CValUnit(U.apply_subst_ty((sub, ty)), p)
-    C.CValVar(bid, ty, p) => C.CValVar(bid, U.apply_subst_ty((sub, ty)), p)
-    C.CValConstructor(cid, ty, p) => C.CValConstructor(cid, U.apply_subst_ty((sub, ty)), p)
-    C.CValLambda(bid, name, pty, body, lty, p) => C.CValLambda(bid, name, U.apply_subst_ty((sub, pty)), zonk_expr((env, evs, sub, body)), U.apply_subst_ty((sub, lty)), p)
-}
-
-zonk_expr_list : (E.TypeEnv, List<SV.EvidenceEntry>, U.Subst, List<C.CoreExpr>) -> List<C.CoreExpr>
-zonk_expr_list (env, evs, sub, xs) = match xs {
+resolve_constraints_to_pairs : (E.TypeEnv, List<T.ConstraintTy>, List<T.ConstraintTy>) -> List<(T.ConstraintTy, SV.EvidenceTerm)>
+resolve_constraints_to_pairs (env, expanded_givens, cs) = match cs {
     Nil => Nil
-    Cons(x, rest) => Cons(zonk_expr((env, evs, sub, x)), zonk_expr_list((env, evs, sub, rest)))
-}
-
-zonk_arms : (E.TypeEnv, List<SV.EvidenceEntry>, U.Subst, List<C.CoreMatchArm>) -> List<C.CoreMatchArm>
-zonk_arms (env, evs, sub, xs) = match xs {
-    Nil => Nil
-    Cons(arm, rest) => {
-        let C.CoreMatchArm(pat, body, p) = arm
-        Cons(C.CoreMatchArm(zonk_pat((sub, pat)), zonk_expr((env, evs, sub, body)), p), zonk_arms((env, evs, sub, rest)))
+    Cons(c, rest) => {
+        let term = SV.resolve_evidence_term((env, expanded_givens, c))
+        Cons((c, term), resolve_constraints_to_pairs((env, expanded_givens, rest)))
     }
 }
 
-zonk_recs : (E.TypeEnv, List<SV.EvidenceEntry>, U.Subst, List<C.CoreRecDef>) -> List<C.CoreRecDef>
-zonk_recs (env, evs, sub, xs) = match xs {
-    Nil => Nil
-    Cons(def, rest) => {
-        let C.CoreRecDef(bid, name, ty, rhs, p) = def
-        Cons(C.CoreRecDef(bid, name, U.apply_subst_ty((sub, ty)), zonk_expr((env, evs, sub, rhs)), p), zonk_recs((env, evs, sub, rest)))
+lower_constrained_var : (LowerCtx, ID.BinderId, T.Ty, C.CoreProvenance) -> C.CoreExpr
+lower_constrained_var (ctx, bid, zty, prov) = {
+    let LowerCtx(env, _, expanded_givens, _, _) = ctx
+    match E.lookup_binder((env, bid)) {
+        None => C.CExprVal(C.CValVar(bid, zty, prov))
+        Some(sch) => {
+            let T.Scheme(_, cs, _) = sch
+            match cs {
+                Nil => C.CExprVal(C.CValVar(bid, zty, prov))
+                Cons(_, _) => lower_constrained_var_apply((ctx, env, expanded_givens, bid, sch, zty, prov))
+            }
+        }
     }
 }
 
-zonk_op : (E.TypeEnv, List<SV.EvidenceEntry>, U.Subst, C.CoreOpFamily) -> C.CoreOpFamily
-zonk_op (env, evs, sub, op) = {
+lower_constrained_var_apply : (LowerCtx, E.TypeEnv, List<T.ConstraintTy>, ID.BinderId, T.Scheme, T.Ty, C.CoreProvenance) -> C.CoreExpr
+lower_constrained_var_apply (ctx, env, expanded_givens, bid, sch, zty, prov) = {
+    let T.Scheme(tvs, cs, body_ty) = sch
+    let expanded_def_cs = SV.expand_constraints((env, U.empty_subst (), cs))
+    let (inst_ty, inst_cs, _) = U.instantiate_scheme((T.Scheme(tvs, expanded_def_cs, body_ty), 3000000))
+    let call_sub = match U.unify((U.empty_subst (), inst_ty, zty)) {
+        U.UnifyOk(s) => s
+        _ => U.empty_subst ()
+    }
+    let z_cs = apply_subst_constraints((call_sub, inst_cs))
+    let pairs = resolve_constraints_to_pairs((env, expanded_givens, z_cs))
+    let ev_exprs = lower_ev_pairs_methods((ctx, pairs, prov))
+    let full_ty = wrap_arg_tys((ev_exprs, zty))
+    apply_args_typed((C.CExprVal(C.CValVar(bid, full_ty, prov)), ev_exprs, zty, prov))
+}
+
+apply_subst_constraints : (U.Subst, List<T.ConstraintTy>) -> List<T.ConstraintTy>
+apply_subst_constraints (sub, cs) = match cs {
+    Nil => Nil
+    Cons(c, rest) => Cons(U.apply_subst_constraint((sub, c)), apply_subst_constraints((sub, rest)))
+}
+
+zonk_val : (LowerCtx, C.CoreValue) -> C.CoreValue
+zonk_val (ctx, v) = {
+    let LowerCtx(_, _, _, _, sub) = ctx
+    match v {
+        C.CValInt(s, ty, p) => C.CValInt(s, U.apply_subst_ty((sub, ty)), p)
+        C.CValFloat(s, ty, p) => C.CValFloat(s, U.apply_subst_ty((sub, ty)), p)
+        C.CValString(s, ty, p) => C.CValString(s, U.apply_subst_ty((sub, ty)), p)
+        C.CValBool(b, ty, p) => C.CValBool(b, U.apply_subst_ty((sub, ty)), p)
+        C.CValUnit(ty, p) => C.CValUnit(U.apply_subst_ty((sub, ty)), p)
+        C.CValVar(bid, ty, p) => C.CValVar(bid, U.apply_subst_ty((sub, ty)), p)
+        C.CValConstructor(cid, ty, p) => C.CValConstructor(cid, U.apply_subst_ty((sub, ty)), p)
+        C.CValLambda(bid, name, pty, body, lty, p) => C.CValLambda(bid, name, U.apply_subst_ty((sub, pty)), zonk_expr((ctx, body)), U.apply_subst_ty((sub, lty)), p)
+    }
+}
+
+zonk_expr_list : (LowerCtx, List<C.CoreExpr>) -> List<C.CoreExpr>
+zonk_expr_list (ctx, xs) = match xs {
+    Nil => Nil
+    Cons(x, rest) => Cons(zonk_expr((ctx, x)), zonk_expr_list((ctx, rest)))
+}
+
+zonk_arms : (LowerCtx, List<C.CoreMatchArm>) -> List<C.CoreMatchArm>
+zonk_arms (ctx, xs) = {
+    let LowerCtx(_, _, _, _, sub) = ctx
+    match xs {
+        Nil => Nil
+        Cons(arm, rest) => {
+            let C.CoreMatchArm(pat, body, p) = arm
+            Cons(C.CoreMatchArm(zonk_pat((sub, pat)), zonk_expr((ctx, body)), p), zonk_arms((ctx, rest)))
+        }
+    }
+}
+
+zonk_recs : (LowerCtx, List<C.CoreRecDef>) -> List<C.CoreRecDef>
+zonk_recs (ctx, xs) = {
+    let LowerCtx(_, _, _, _, sub) = ctx
+    match xs {
+        Nil => Nil
+        Cons(def, rest) => {
+            let C.CoreRecDef(bid, name, ty, rhs, p) = def
+            Cons(C.CoreRecDef(bid, name, U.apply_subst_ty((sub, ty)), zonk_expr((ctx, rhs)), p), zonk_recs((ctx, rest)))
+        }
+    }
+}
+
+zonk_op : (LowerCtx, C.CoreOpFamily) -> C.CoreOpFamily
+zonk_op (ctx, op) = {
+    let LowerCtx(_, _, _, _, sub) = ctx
     let C.OpEffectRequest(eid, args, oid, arg_opt) = op
     let args2 = U.apply_subst_ty_list((sub, args))
     match arg_opt {
         None => C.OpEffectRequest(eid, args2, oid, None)
-        Some(a) => C.OpEffectRequest(eid, args2, oid, Some(zonk_expr((env, evs, sub, a))))
+        Some(a) => C.OpEffectRequest(eid, args2, oid, Some(zonk_expr((ctx, a))))
     }
 }
 
-zonk_expr : (E.TypeEnv, List<SV.EvidenceEntry>, U.Subst, C.CoreExpr) -> C.CoreExpr
-zonk_expr (env, evs, sub, e) = match e {
-    C.CExprVal(v) => C.CExprVal(zonk_val((env, evs, sub, v)))
-    C.CExprTuple(xs, ty, p) => C.CExprTuple(zonk_expr_list((env, evs, sub, xs)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprApp(a, b, ty, p) => C.CExprApp(zonk_expr((env, evs, sub, a)), zonk_expr((env, evs, sub, b)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprInfix(op, a, b, ty, p) => C.CExprInfix(op, zonk_expr((env, evs, sub, a)), zonk_expr((env, evs, sub, b)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprLet(pat, rhs, body, ty, p) => C.CExprLet(zonk_pat((sub, pat)), zonk_expr((env, evs, sub, rhs)), zonk_expr((env, evs, sub, body)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprLetRec(defs, body, ty, p) => C.CExprLetRec(zonk_recs((env, evs, sub, defs)), zonk_expr((env, evs, sub, body)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprMatch(s, arms, ty, p) => C.CExprMatch(zonk_expr((env, evs, sub, s)), zonk_arms((env, evs, sub, arms)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprScope(nid, body, ty, p) => C.CExprScope(nid, zonk_expr((env, evs, sub, body)), U.apply_subst_ty((sub, ty)), p)
-    C.CExprMethodCall(mid, iid, args, ty, p) => lower_method_call((env, evs, mid, iid, zonk_expr_list((env, evs, sub, args)), U.apply_subst_ty((sub, ty)), p))
-    C.CExprHole(name, ty, p) => C.CExprHole(name, U.apply_subst_ty((sub, ty)), p)
-    C.CExprAssume(ty, p) => C.CExprAssume(U.apply_subst_ty((sub, ty)), p)
-    C.CExprOp(op, ty, p) => C.CExprOp(zonk_op((env, evs, sub, op)), U.apply_subst_ty((sub, ty)), p)
+zonk_expr : (LowerCtx, C.CoreExpr) -> C.CoreExpr
+zonk_expr (ctx, e) = {
+    let LowerCtx(_, _, _, _, sub) = ctx
+    match e {
+        C.CExprVal(v) => match v {
+            C.CValVar(bid, ty, p) => lower_constrained_var((ctx, bid, U.apply_subst_ty((sub, ty)), p))
+            _ => C.CExprVal(zonk_val((ctx, v)))
+        }
+        C.CExprTuple(xs, ty, p) => C.CExprTuple(zonk_expr_list((ctx, xs)), U.apply_subst_ty((sub, ty)), p)
+        C.CExprApp(a, b, ty, p) => C.CExprApp(zonk_expr((ctx, a)), zonk_expr((ctx, b)), U.apply_subst_ty((sub, ty)), p)
+        C.CExprInfix(op, a, b, ty, p) => C.CExprInfix(op, zonk_expr((ctx, a)), zonk_expr((ctx, b)), U.apply_subst_ty((sub, ty)), p)
+        C.CExprLet(pat, rhs, body, ty, p) => C.CExprLet(zonk_pat((sub, pat)), zonk_expr((ctx, rhs)), zonk_expr((ctx, body)), U.apply_subst_ty((sub, ty)), p)
+        C.CExprLetRec(defs, body, ty, p) => C.CExprLetRec(zonk_recs((ctx, defs)), zonk_expr((ctx, body)), U.apply_subst_ty((sub, ty)), p)
+        C.CExprMatch(s, arms, ty, p) => C.CExprMatch(zonk_expr((ctx, s)), zonk_arms((ctx, arms)), U.apply_subst_ty((sub, ty)), p)
+        C.CExprScope(nid, body, ty, p) => C.CExprScope(nid, zonk_expr((ctx, body)), U.apply_subst_ty((sub, ty)), p)
+        C.CExprMethodCall(mid, iid, args, ty, p) => lower_method_call((ctx, mid, iid, zonk_expr_list((ctx, args)), U.apply_subst_ty((sub, ty)), p))
+        C.CExprHole(name, ty, p) => C.CExprHole(name, U.apply_subst_ty((sub, ty)), p)
+        C.CExprAssume(ty, p) => C.CExprAssume(U.apply_subst_ty((sub, ty)), p)
+        C.CExprOp(op, ty, p) => C.CExprOp(zonk_op((ctx, op)), U.apply_subst_ty((sub, ty)), p)
+    }
 }
 
 // --- Pass 1: Collect module declarations into TypeEnv & export builders ---
@@ -333,7 +472,7 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let acc2 = ExportAcc(ns2, cs2, ms, imps, bs, Cons(sig, csigs), nexp2, append((new_cexp, cexp)), iexp, mexp, eexp, gexp, lexp)
             (env1, acc2)
         }
-        R.RDeclInterface(vis, iid, name, tvs, methods, sp) => {
+        R.RDeclInterface(vis, iid, name, tvs, _, methods, sp) => {
             let pub_f = is_public(vis)
             let (env1, new_mi, new_mexp) = collect_methods((iid, tvs, pub_f, methods, env, Nil, Nil))
             let iexp2 = match pub_f {
@@ -421,6 +560,10 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let acc2 = ExportAcc(ns, cs, ms, imps, bs, csigs, nexp, cexp, iexp, mexp, eexp, gexp, lexp2)
             (env, acc2)
         }
+        R.RDeclReexport(rn, rc, ri, rm, re, rg) => {
+            let acc2 = ExportAcc(ns, cs, ms, imps, bs, csigs, append((rn, nexp)), append((rc, cexp)), append((ri, iexp)), append((rm, mexp)), append((re, eexp)), append((rg, gexp)), lexp)
+            (env, acc2)
+        }
         R.RDeclOther(_) => (env, acc)
     }
 }
@@ -433,6 +576,40 @@ clear_wanted st = {
     E.CheckState(mid, sub, nm, nb, Nil, ds, ua, ue)
 }
 
+alloc_ev_params_for_methods : (ID.InterfaceId, List<T.Ty>, List<E.MethodInfo>, E.CheckState, List<EvParam>) -> (List<EvParam>, E.CheckState)
+alloc_ev_params_for_methods (iid, cargs, ms, st, acc) = match ms {
+    Nil => (reverse(acc), st)
+    Cons(mi, rest) => {
+        let E.MethodInfo(mid, _, iface_tvs, _, mty) = mi
+        let inst_mty = U.subst_tv_ty((zip_tv_args((iface_tvs, cargs)), Nil, mty))
+        let (ev_bid, st1) = E.fresh_synth_binder(st)
+        alloc_ev_params_for_methods((iid, cargs, rest, st1, Cons(EvParam(iid, cargs, mid, ev_bid, inst_mty), acc)))
+    }
+}
+
+alloc_ev_params_for_constraints : (E.TypeEnv, List<T.ConstraintTy>, E.CheckState) -> (List<EvParam>, E.CheckState)
+alloc_ev_params_for_constraints (env, cs, st) = match cs {
+    Nil => (Nil, st)
+    Cons(c, rest) => {
+        let T.ConstraintTy(iid, cargs, _) = c
+        let ms = E.methods_for_interface((env, iid))
+        let (cur, st1) = alloc_ev_params_for_methods((iid, cargs, ms, st, Nil))
+        let (more, st2) = alloc_ev_params_for_constraints((env, rest, st1))
+        (append((cur, more)), st2)
+    }
+}
+
+wrap_ev_lambdas : (List<EvParam>, C.CoreExpr, T.Ty, C.CoreProvenance) -> (C.CoreExpr, T.Ty)
+wrap_ev_lambdas (ps, body, body_ty, prov) = match ps {
+    Nil => (body, body_ty)
+    Cons(p, rest) => {
+        let EvParam(_, _, _, ev_bid, ev_ty) = p
+        let (inner_expr, inner_ty) = wrap_ev_lambdas((rest, body, body_ty, prov))
+        let lam_ty = T.ty_fun_pure((ev_ty, inner_ty))
+        (C.CExprVal(C.CValLambda(ev_bid, "$ev", ev_ty, inner_expr, lam_ty, prov)), lam_ty)
+    }
+}
+
 elaborate_decls : (E.TypeEnv, E.CheckState, List<R.ResolvedDecl>, List<C.CoreGlobal>) -> (List<C.CoreGlobal>, E.CheckState)
 elaborate_decls (env, st, decls, acc_g) = match decls {
     Nil => (reverse(acc_g), st)
@@ -440,17 +617,21 @@ elaborate_decls (env, st, decls, acc_g) = match decls {
         R.RDeclGlobal(_, pres, bid, name, tvs, rty, reqs, eqs, sp) => {
             let (qual_cs, body_ty) = U.split_resolved_qualified(rty)
             let givens = append((qual_cs, reqs_to_constraints(reqs)))
-            let sch = T.Scheme(tvs, givens, body_ty)
             let st0 = clear_wanted(st)
             let (raw_body, st1) = EL.elaborate_equations((env, st0, pres, eqs, body_ty, sp))
             let (st2, evs) = SV.solve_constraints_with_evidence((env, st1, givens, E.state_wanted(st1)))
-            let z_body = zonk_expr((env, evs, E.state_subst(st2), raw_body))
+            let expanded_givens = SV.expand_constraints((env, U.empty_subst (), givens))
+            let (ev_params, st3) = alloc_ev_params_for_constraints((env, expanded_givens, st2))
+            let ctx = LowerCtx(env, evs, expanded_givens, ev_params, E.state_subst(st3))
+            let z_body = zonk_expr((ctx, raw_body))
             let origin = match pres {
                 A.EquationalPresentation => C.OriginEquationalClause
                 A.InlineOperationalPresentation => C.OriginInlineOperational
             }
-            let cg = C.CoreGlobal(bid, name, sch, z_body, E.state_uses_assume(st2), C.CoreProvenance(sp, origin))
-            elaborate_decls((env, st2, rest, Cons(cg, acc_g)))
+            let prov = C.CoreProvenance(sp, origin)
+            let (wrapped_body, wrapped_ty) = wrap_ev_lambdas((ev_params, z_body, body_ty, prov))
+            let cg = C.CoreGlobal(bid, name, T.Scheme(tvs, Nil, wrapped_ty), wrapped_body, E.state_uses_assume(st3), prov)
+            elaborate_decls((env, st3, rest, Cons(cg, acc_g)))
         }
         R.RDeclImpl(_, _, impl_tvs, app, reqs, methods, _) => {
             let R.ResolvedInterfaceApp(_, arg_rtys, _) = app
@@ -490,10 +671,41 @@ elaborate_impl_methods (env, st, impl_tvs, head_args, givens, ms, acc_g) = match
         let st0 = clear_wanted(st)
         let (raw_body, st1) = EL.elaborate_equations((env, st0, A.EquationalPresentation, eqs, mty, sp))
         let (st2, evs) = SV.solve_constraints_with_evidence((env, st1, givens, E.state_wanted(st1)))
-        let z_body = zonk_expr((env, evs, E.state_subst(st2), raw_body))
+        let expanded_givens = SV.expand_constraints((env, U.empty_subst (), givens))
+        let (ev_params, st3) = alloc_ev_params_for_constraints((env, expanded_givens, st2))
+        let ctx = LowerCtx(env, evs, expanded_givens, ev_params, E.state_subst(st3))
+        let z_body = zonk_expr((ctx, raw_body))
+        let prov = C.CoreProvenance(sp, C.OriginEquationalClause)
+        let (wrapped_body, wrapped_mty) = wrap_ev_lambdas((ev_params, z_body, mty, prov))
         let all_tvs = append((impl_tvs, meth_tvs))
-        let cg = C.CoreGlobal(hidden_bid, "_impl_method", T.Scheme(all_tvs, givens, mty), z_body, E.state_uses_assume(st2), C.CoreProvenance(sp, C.OriginEquationalClause))
-        elaborate_impl_methods((env, st2, impl_tvs, head_args, givens, rest, Cons(cg, acc_g)))
+        let cg = C.CoreGlobal(hidden_bid, "_impl_method", T.Scheme(all_tvs, Nil, wrapped_mty), wrapped_body, E.state_uses_assume(st3), prov)
+        elaborate_impl_methods((env, st3, impl_tvs, head_args, givens, rest, Cons(cg, acc_g)))
+    }
+}
+
+add_implies_apps : (ID.InterfaceId, List<ID.TypeVarRecord>, Bool, List<R.ResolvedInterfaceApp>, E.TypeEnv, List<E.ImpliesInfo>) -> (E.TypeEnv, List<E.ImpliesInfo>)
+add_implies_apps (iid, tvs, pub_f, apps, env, acc) = match apps {
+    Nil => (env, acc)
+    Cons(app, rest) => {
+        let info = E.ImpliesInfo(iid, tvs, U.resolved_iface_to_constraint(app))
+        let env1 = E.env_add_implies((env, info))
+        let acc1 = match pub_f {
+            true => Cons(info, acc)
+            false => acc
+        }
+        add_implies_apps((iid, tvs, pub_f, rest, env1, acc1))
+    }
+}
+
+collect_module_implies : (List<R.ResolvedDecl>, E.TypeEnv, List<E.ImpliesInfo>) -> (E.TypeEnv, List<E.ImpliesInfo>)
+collect_module_implies (decls, env, acc) = match decls {
+    Nil => (env, reverse(acc))
+    Cons(d, rest) => match d {
+        R.RDeclInterface(vis, iid, _, tvs, implies_apps, _, _) => {
+            let (env1, acc1) = add_implies_apps((iid, tvs, is_public(vis), implies_apps, env, acc))
+            collect_module_implies((rest, env1, acc1))
+        }
+        _ => collect_module_implies((rest, env, acc))
     }
 }
 
@@ -522,7 +734,8 @@ pub check_resolved_module : (H.CanonicalModulePath, R.ResolvedModule, List<E.Che
 check_resolved_module (mod_path, rmod, deps) = {
     let R.ResolvedModule(mod_id, decls, eff_impls, pub_impls, _, _) = rmod
     let env0 = E.install_exports((E.with_builtin_env(E.empty_env ()), deps))
-    let (env1, acc) = collect_decls((decls, eff_impls, env0, empty_export_acc ()))
+    let (env_imp, pub_implies) = collect_module_implies((decls, env0, Nil))
+    let (env1, acc) = collect_decls((decls, eff_impls, env_imp, empty_export_acc ()))
     let st0 = E.init_state(mod_id)
     let (core_globals, st1) = elaborate_decls((env1, st0, decls, Nil))
     let diags = reverse(E.state_diags(st1))
@@ -536,7 +749,7 @@ check_resolved_module (mod_path, rmod, deps) = {
                 false => C.DialectPure
             }
             let frag = C.CoreModuleFragment(mod_id, dialect, reverse(csigs), core_globals, E.state_uses_assume(st1))
-            let export = E.CheckedModuleExport(mod_id, summary, reverse(ns), reverse(cs), reverse(ms), Nil, reverse(imps), Nil, reverse(bs), frag)
+            let export = E.CheckedModuleExport(mod_id, summary, reverse(ns), reverse(cs), reverse(ms), pub_implies, reverse(imps), Nil, reverse(bs), frag)
             Checked(export)
         }
     }

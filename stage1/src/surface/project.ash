@@ -355,9 +355,10 @@ project_interface_decl (tokens, node) = {
     let name = U.first_spanned((uppers, sp))
     let dets = U.tail_spanned(uppers)
     let (params, _) = PT.project_type_params_opt((tokens, nodes))
+    let implies_apps = PT.project_interface_apps((tokens, U.filter_child_kind((nodes, "InterfaceApplication"))))
     let methods = project_interface_methods((tokens, U.filter_child_kind((nodes, "InterfaceMethod"))))
     let laws = project_interface_laws((tokens, U.filter_child_kind((nodes, "InterfaceLaw"))))
-    A.DeclInterface(vis, name, params, dets, methods, laws, sp)
+    A.DeclInterface(vis, name, params, dets, implies_apps, methods, laws, sp)
 }
 
 project_interface_methods : (List<T.Token>, List<C.ConcreteNode>) -> List<A.InterfaceMethod>
