@@ -416,3 +416,16 @@ first_string_token (tokens, idxs) = match idxs {
         }
     }
 }
+
+
+pub usage_qualifier_span : (List<T.Token>, List<Int>) -> Option<ByteSpan>
+usage_qualifier_span (tokens, indices) = match indices {
+    Nil => None
+    Cons(i, rest) => match token_is_word((tokens, i, "affine")) {
+        true => Some(token_span_at((tokens, i)))
+        false => match token_is_word((tokens, i, "linear")) {
+            true => Some(token_span_at((tokens, i)))
+            false => usage_qualifier_span((tokens, rest))
+        }
+    }
+}

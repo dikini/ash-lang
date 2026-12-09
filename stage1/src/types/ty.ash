@@ -114,11 +114,4 @@ pub prove prim_equal_reflexive = PrimEqualReflexive(prim_equal)
 pub prove prim_equal_symmetric = PrimEqualSymmetric(prim_equal)
 
 pub kind_equal : (ID.ResolvedKind, ID.ResolvedKind) -> Bool
-kind_equal (ID.RKindType, ID.RKindType) = true
-kind_equal (ID.RKindEffectRow, ID.RKindEffectRow) = true
-kind_equal (ID.RKindScope, ID.RKindScope) = true
-kind_equal (ID.RKindArrow(a1, b1), ID.RKindArrow(a2, b2)) = match kind_equal((a1, a2)) {
-    true => kind_equal((b1, b2))
-    false => false
-}
-kind_equal _ = false
+kind_equal kinds = ID.kind_equal(kinds)

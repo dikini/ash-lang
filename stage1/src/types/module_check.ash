@@ -11,6 +11,7 @@ import @stage1.types.ty as T
 import @stage1.types.unify as U
 import @stage1.types.env as E
 import @stage1.types.elaborate as EL
+import @stage1.types.effect_handlers (check_backing_methods)
 import @stage1.types.solve as SV
 import @stage1.core.core as C
 
@@ -126,7 +127,7 @@ lower_ev_constraint_methods (ctx, c, term, ms, prov) = match ms {
     Nil => Nil
     Cons(mi, rest) => {
         let T.ConstraintTy(_, cargs, _) = c
-        let E.MethodInfo(mid, _, iface_tvs, _, mty) = mi
+        let E.MethodInfo(mid, _, _, iface_tvs, _, mty) = mi
         let inst_mty = U.subst_tv_ty((zip_tv_args((iface_tvs, cargs)), Nil, mty))
         let expr = match lower_ev_term_method((ctx, term, mid, inst_mty, prov)) {
             Some(e) => e
@@ -193,8 +194,9 @@ lower_constrained_var (ctx, bid, zty, prov) = {
 lower_constrained_var_apply : (LowerCtx, E.TypeEnv, List<T.ConstraintTy>, ID.BinderId, T.Scheme, T.Ty, C.CoreProvenance) -> C.CoreExpr
 lower_constrained_var_apply (ctx, env, expanded_givens, bid, sch, zty, prov) = {
     let T.Scheme(tvs, cs, body_ty) = sch
+    let ordinary_ty = fixed_ordinary_type((env, bid, body_ty))
     let expanded_def_cs = SV.expand_constraints((env, U.empty_subst (), cs))
-    let (inst_ty, inst_cs, _) = U.instantiate_scheme((T.Scheme(tvs, expanded_def_cs, body_ty), 3000000))
+    let (inst_ty, inst_cs, _) = U.instantiate_scheme((T.Scheme(tvs, expanded_def_cs, ordinary_ty), 3000000))
     let call_sub = match U.unify((U.empty_subst (), inst_ty, zty)) {
         U.UnifyOk(s) => s
         _ => U.empty_subst ()
@@ -204,6 +206,15 @@ lower_constrained_var_apply (ctx, env, expanded_givens, bid, sch, zty, prov) = {
     let ev_exprs = lower_ev_pairs_methods((ctx, pairs, prov))
     let full_ty = wrap_arg_tys((ev_exprs, zty))
     apply_args_typed((C.CExprVal(C.CValVar(bid, full_ty, prov)), ev_exprs, zty, prov))
+}
+
+fixed_ordinary_type : (E.TypeEnv, ID.BinderId, T.Ty) -> T.Ty
+fixed_ordinary_type (env, bid, ty) = match E.lookup_fixed_callable((env, bid)) {
+    None => ty
+    Some((_, slots, ans)) => match U.expose_function((U.empty_subst (), ty)) {
+        None => ty
+        Some((dom, cod, row)) => E.fixed_entry_type((slots, dom, cod, ans, E.fixed_residual_row((env, row))))
+    }
 }
 
 apply_subst_constraints : (U.Subst, List<T.ConstraintTy>) -> List<T.ConstraintTy>
@@ -345,7 +356,7 @@ collect_methods (iid, iface_tvs, pub_flag, ms, env, minfos, mexps) = match ms {
     Cons(m, rest) => {
         let R.ResolvedMethod(mid, mname, mtvs, mrty, msp) = m
         let mty = U.resolved_to_ty(mrty)
-        let info = E.MethodInfo(mid, iid, iface_tvs, mtvs, mty)
+        let info = E.MethodInfo(mid, iid, mname, iface_tvs, mtvs, mty)
         let env2 = E.env_add_method((env, info))
         let mexps2 = match pub_flag {
             true => Cons(ID.MethodExport(mname, mid, iid, msp), mexps)
@@ -486,7 +497,7 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let acc2 = ExportAcc(ns, cs, ms2, imps, bs, csigs, nexp, cexp, iexp2, append((new_mexp, mexp)), eexp, gexp, lexp)
             (env1, acc2)
         }
-        R.RDeclEffect(vis, eid, name, tvs, sp) => {
+        R.RDeclEffect(vis, eid, name, tvs, _, sp) => {
             let eexp2 = match is_public(vis) {
                 true => Cons(ID.EffectExport(name, eid, tvs, Nil, sp), eexp)
                 false => eexp
@@ -509,7 +520,7 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let acc2 = ExportAcc(ns, cs, ms, imps2, bs, csigs, nexp, cexp, iexp, mexp, eexp, gexp, lexp)
             (env1, acc2)
         }
-        R.RDeclGlobal(vis, _, bid, name, tvs, rty, reqs, _, sp) => {
+        R.RDeclGlobal(vis, _, bid, name, tvs, rty, reqs, _, _, sp) => {
             let (qual_cs, body_ty) = U.split_resolved_qualified(rty)
             let all_cs = append((qual_cs, reqs_to_constraints(reqs)))
             let sch = T.Scheme(tvs, all_cs, body_ty)
@@ -572,15 +583,16 @@ collect_one_decl (decl, eff_impls, env, acc) = {
 
 clear_wanted : E.CheckState -> E.CheckState
 clear_wanted st = {
-    let E.CheckState(mid, sub, nm, nb, _, ds, ua, ue) = st
-    E.CheckState(mid, sub, nm, nb, Nil, ds, ua, ue)
+    let E.CheckState(mid, sub, nm, nb, _, ds, ua, effects) = st
+    let (native, _) = effects
+    E.CheckState(mid, sub, nm, nb, Nil, ds, ua, (native, Nil))
 }
 
 alloc_ev_params_for_methods : (ID.InterfaceId, List<T.Ty>, List<E.MethodInfo>, E.CheckState, List<EvParam>) -> (List<EvParam>, E.CheckState)
 alloc_ev_params_for_methods (iid, cargs, ms, st, acc) = match ms {
     Nil => (reverse(acc), st)
     Cons(mi, rest) => {
-        let E.MethodInfo(mid, _, iface_tvs, _, mty) = mi
+        let E.MethodInfo(mid, _, _, iface_tvs, _, mty) = mi
         let inst_mty = U.subst_tv_ty((zip_tv_args((iface_tvs, cargs)), Nil, mty))
         let (ev_bid, st1) = E.fresh_synth_binder(st)
         alloc_ev_params_for_methods((iid, cargs, rest, st1, Cons(EvParam(iid, cargs, mid, ev_bid, inst_mty), acc)))
@@ -614,11 +626,11 @@ elaborate_decls : (E.TypeEnv, E.CheckState, List<R.ResolvedDecl>, List<C.CoreGlo
 elaborate_decls (env, st, decls, acc_g) = match decls {
     Nil => (reverse(acc_g), st)
     Cons(d, rest) => match d {
-        R.RDeclGlobal(_, pres, bid, name, tvs, rty, reqs, eqs, sp) => {
+        R.RDeclGlobal(_, pres, bid, name, tvs, rty, reqs, fixed_opt, eqs, sp) => {
             let (qual_cs, body_ty) = U.split_resolved_qualified(rty)
             let givens = append((qual_cs, reqs_to_constraints(reqs)))
             let st0 = clear_wanted(st)
-            let (raw_body, st1) = EL.elaborate_equations((env, st0, pres, eqs, body_ty, sp))
+            let (raw_body, core_body_ty, st1) = elaborate_global_body((env, st0, pres, fixed_opt, eqs, body_ty, sp))
             let (st2, evs) = SV.solve_constraints_with_evidence((env, st1, givens, E.state_wanted(st1)))
             let expanded_givens = SV.expand_constraints((env, U.empty_subst (), givens))
             let (ev_params, st3) = alloc_ev_params_for_constraints((env, expanded_givens, st2))
@@ -629,7 +641,7 @@ elaborate_decls (env, st, decls, acc_g) = match decls {
                 A.InlineOperationalPresentation => C.OriginInlineOperational
             }
             let prov = C.CoreProvenance(sp, origin)
-            let (wrapped_body, wrapped_ty) = wrap_ev_lambdas((ev_params, z_body, body_ty, prov))
+            let (wrapped_body, wrapped_ty) = wrap_ev_lambdas((ev_params, z_body, core_body_ty, prov))
             let cg = C.CoreGlobal(bid, name, T.Scheme(tvs, Nil, wrapped_ty), wrapped_body, E.state_uses_assume(st3), prov)
             elaborate_decls((env, st3, rest, Cons(cg, acc_g)))
         }
@@ -664,7 +676,7 @@ elaborate_impl_methods (env, st, impl_tvs, head_args, givens, ms, acc_g) = match
         let (mty, meth_tvs) = match E.lookup_method((env, mid)) {
             None => (T.TyError, Nil)
             Some(mi) => {
-                let E.MethodInfo(_, _, iface_tvs, mtvs, ty) = mi
+                let E.MethodInfo(_, _, _, iface_tvs, mtvs, ty) = mi
                 (U.subst_tv_ty((zip_tv_args((iface_tvs, head_args)), Nil, ty)), mtvs)
             }
         }
@@ -729,14 +741,85 @@ extract_fragments exps = match exps {
     }
 }
 
+resolved_fixed_slots_to_info : List<R.ResolvedFixedEffectSlot> -> List<E.FixedSlotInfo>
+resolved_fixed_slots_to_info xs = match xs {
+    Nil => Nil
+    Cons(s, rest) => {
+        let R.ResolvedFixedEffectSlot(rinst, rhty, _) = s
+        let R.ResolvedEffectInstance(eid, arg_rtys, _) = rinst
+        Cons(E.FixedSlotInfo(eid, U.resolved_list_to_ty(arg_rtys), U.resolved_to_ty(rhty)), resolved_fixed_slots_to_info(rest))
+    }
+}
+
+elaborate_global_body : (E.TypeEnv, E.CheckState, A.GlobalPresentation, Option<R.ResolvedFixedEffectContract>, List<R.ResolvedEquation>, T.Ty, ByteSpan) -> (C.CoreExpr, T.Ty, E.CheckState)
+elaborate_global_body (env, st, pres, fixed_opt, eqs, body_ty, sp) = match fixed_opt {
+    None => {
+        let (raw_body, st1) = EL.elaborate_equations((env, st, pres, eqs, body_ty, sp))
+        (raw_body, body_ty, st1)
+    }
+    Some(R.ResolvedFixedEffectContract(rslots, rans)) => {
+        let fslots = resolved_fixed_slots_to_info(rslots)
+        let ans_ty = U.resolved_to_ty(rans)
+        EL.elaborate_fixed_equations((env, st, pres, eqs, body_ty, fslots, ans_ty, sp))
+    }
+}
+
+collect_module_effect_meta : (List<R.ResolvedDecl>, E.TypeEnv, List<E.EffectOpInfo>) -> (E.TypeEnv, List<E.EffectOpInfo>)
+collect_module_effect_meta (decls, env, acc) = match decls {
+    Nil => (env, reverse(acc))
+    Cons(d, rest) => match d {
+        R.RDeclEffect(vis, eid, _, tvs, Some(R.ResolvedEffectHandlerSpec(h_tv, a_tv, R.ResolvedInterfaceApp(iid, arg_rtys, _), _)), _) => {
+            let meta = E.EffectHandlerMeta(eid, tvs, h_tv, a_tv, iid, U.resolved_list_to_ty(arg_rtys))
+            let env1 = E.env_add_eff_op((env, meta))
+            let acc1 = match is_public(vis) {
+                true => Cons(meta, acc)
+                false => acc
+            }
+            collect_module_effect_meta((rest, env1, acc1))
+        }
+        R.RDeclGlobal(vis, _, bid, _, tvs, _, _, Some(R.ResolvedFixedEffectContract(rslots, rans)), _, _) => {
+            let meta = E.FixedCallableMeta(bid, tvs, resolved_fixed_slots_to_info(rslots), U.resolved_to_ty(rans))
+            let env1 = E.env_add_eff_op((env, meta))
+            let acc1 = match is_public(vis) {
+                true => Cons(meta, acc)
+                false => acc
+            }
+            collect_module_effect_meta((rest, env1, acc1))
+        }
+        _ => collect_module_effect_meta((rest, env, acc))
+    }
+}
+
+check_effect_declarations : (E.TypeEnv, E.CheckState, List<R.ResolvedDecl>) -> E.CheckState
+check_effect_declarations (env, st, decls) = match decls {
+    Nil => st
+    Cons(decl, rest) => match decl {
+        R.RDeclEffect(_, _, _, _, spec, sp) => check_effect_declarations((env, check_effect_declaration((env, st, spec, sp)), rest))
+        _ => check_effect_declarations((env, st, rest))
+    }
+}
+
+check_effect_declaration : (E.TypeEnv, E.CheckState, Option<R.ResolvedEffectHandlerSpec>, ByteSpan) -> E.CheckState
+check_effect_declaration (env, st, spec, sp) = match spec {
+    None => st
+    Some(hspec) => {
+        let R.ResolvedEffectHandlerSpec(h_var, a_var, app, _) = hspec
+        let ID.TypeVarRecord(h, _, _, _) = h_var
+        let ID.TypeVarRecord(a, _, _, _) = a_var
+        let R.ResolvedInterfaceApp(iid, args, _) = app
+        check_backing_methods((st, T.TyVar(h), T.TyVar(a), U.resolved_list_to_ty(args), E.methods_for_interface((env, iid)), sp))
+    }
+}
+
 /// Checks a resolved module against verified dependency exports and publishes its live `CheckedModuleExport`.
 pub check_resolved_module : (H.CanonicalModulePath, R.ResolvedModule, List<E.CheckedModuleExport>) -> CheckOutcome
 check_resolved_module (mod_path, rmod, deps) = {
     let R.ResolvedModule(mod_id, decls, eff_impls, pub_impls, _, _) = rmod
     let env0 = E.install_exports((E.with_builtin_env(E.empty_env ()), deps))
     let (env_imp, pub_implies) = collect_module_implies((decls, env0, Nil))
-    let (env1, acc) = collect_decls((decls, eff_impls, env_imp, empty_export_acc ()))
-    let st0 = E.init_state(mod_id)
+    let (env_eff, pub_eff_meta) = collect_module_effect_meta((decls, env_imp, Nil))
+    let (env1, acc) = collect_decls((decls, eff_impls, env_eff, empty_export_acc ()))
+    let st0 = check_effect_declarations((env1, E.init_state(mod_id), decls))
     let (core_globals, st1) = elaborate_decls((env1, st0, decls, Nil))
     let diags = reverse(E.state_diags(st1))
     match diags {
@@ -749,7 +832,7 @@ check_resolved_module (mod_path, rmod, deps) = {
                 false => C.DialectPure
             }
             let frag = C.CoreModuleFragment(mod_id, dialect, reverse(csigs), core_globals, E.state_uses_assume(st1))
-            let export = E.CheckedModuleExport(mod_id, summary, reverse(ns), reverse(cs), reverse(ms), pub_implies, reverse(imps), Nil, reverse(bs), frag)
+            let export = E.CheckedModuleExport(mod_id, summary, reverse(ns), reverse(cs), reverse(ms), pub_implies, reverse(imps), pub_eff_meta, reverse(bs), frag)
             Checked(export)
         }
     }

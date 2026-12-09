@@ -58,24 +58,24 @@ allocate_decls (decls, env, c, acc) = match decls {
 
 allocate_one_decl : (A.Decl, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
 allocate_one_decl (decl, env, c) = match decl {
-    A.DeclType(_, name, _, ctors, _, _) => alloc_type_decl((decl, name, ctors, env, c))
-    A.DeclNewtype(_, name, _, ctor_name, _, _, _) => alloc_newtype_decl((decl, name, ctor_name, env, c))
+    A.DeclType(_, name, params, ctors, _, _) => alloc_type_decl((decl, name, params, ctors, env, c))
+    A.DeclNewtype(_, name, params, ctor_name, _, _, _) => alloc_newtype_decl((decl, name, params, ctor_name, env, c))
     A.DeclInterface(_, name, _, _, _, methods, _, _) => alloc_interface_decl((decl, name, methods, env, c))
-    A.DeclEffect(_, name, _, _, _, _) => alloc_effect_decl((decl, name, env, c))
+    A.DeclEffect(_, name, params, _, _, _) => alloc_effect_decl((decl, name, params, env, c))
     A.DeclImpl(_, _, _, _, _, _, _, _) => alloc_impl_decl((decl, env, c))
     A.DeclGlobal(_, _, name, _, _, _, _, _, _, _) => alloc_global_decl((decl, name, env, c))
-    A.DeclForeignAbstract(_, name, _, _) => alloc_foreign_abstract((decl, name, env, c))
+    A.DeclForeignAbstract(_, name, params, _) => alloc_foreign_abstract((decl, name, params, env, c))
     A.DeclIndex(_, name, _) => alloc_index_decl((decl, name, env, c))
     A.DeclLaw(_, _, _, _, _, _) => alloc_law_decl((decl, env, c))
     _ => (PreOther(decl), env, c)
 }
 
-alloc_type_decl : (A.Decl, A.SpannedName, List<A.ConstructorDecl>, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
-alloc_type_decl (decl, sn, ctors, env, c) = {
+alloc_type_decl : (A.Decl, A.SpannedName, List<A.TypeParam>, List<A.ConstructorDecl>, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_type_decl (decl, sn, params, ctors, env, c) = {
     let A.SpannedName(w, sp, _) = sn
     let Counters(no, io, eo, mo, ro, lo, lx, le) = c
     let nid = ID.NominalId(E.env_module_id(env), no, false)
-    let env1 = E.define_module_type((env, w, E.TNominal(nid), sp, false))
+    let env1 = E.define_module_type((env, w, E.TNominal(nid, RT.surface_nominal_kind(params)), sp, false))
     let (cids, env2) = alloc_ctors((ctors, nid, 0, env1, Nil))
     (PreType(decl, nid, reverse(cids)), env2, Counters(I.add((no, 1)), io, eo, mo, ro, lo, lx, le))
 }
@@ -92,14 +92,14 @@ alloc_ctors (ctors, nid, ord, env, acc) = match ctors {
     }
 }
 
-alloc_newtype_decl : (A.Decl, A.SpannedName, A.SpannedName, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
-alloc_newtype_decl (decl, sn, csn, env, c) = {
+alloc_newtype_decl : (A.Decl, A.SpannedName, List<A.TypeParam>, A.SpannedName, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_newtype_decl (decl, sn, params, csn, env, c) = {
     let A.SpannedName(w, sp, _) = sn
     let A.SpannedName(cw, csp, _) = csn
     let Counters(no, io, eo, mo, ro, lo, lx, le) = c
     let nid = ID.NominalId(E.env_module_id(env), no, false)
     let cid = ID.ConstructorId(nid, 0)
-    let env1 = E.define_module_type((env, w, E.TNominal(nid), sp, false))
+    let env1 = E.define_module_type((env, w, E.TNominal(nid, RT.surface_nominal_kind(params)), sp, false))
     let env2 = match S.equal((w, cw)) {
         true => env1
         false => E.add_diag((env1, R.ResolveDiagnostic("resolve.newtype-constructor-name", csp, Cons(sp, Nil), cw)))
@@ -130,12 +130,12 @@ alloc_methods (methods, iid, ord, env, acc) = match methods {
     }
 }
 
-alloc_effect_decl : (A.Decl, A.SpannedName, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
-alloc_effect_decl (decl, sn, env, c) = {
+alloc_effect_decl : (A.Decl, A.SpannedName, List<A.TypeParam>, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_effect_decl (decl, sn, params, env, c) = {
     let A.SpannedName(w, sp, _) = sn
     let Counters(no, io, eo, mo, ro, lo, lx, le) = c
     let eid = ID.EffectId(E.env_module_id(env), eo)
-    let env1 = E.define_module_type((env, w, E.TEffect(eid), sp, false))
+    let env1 = E.define_module_type((env, w, E.TEffect(eid, RT.surface_param_kinds(params)), sp, false))
     (PreEffect(decl, eid), env1, Counters(no, io, I.add((eo, 1)), mo, ro, lo, lx, le))
 }
 
@@ -154,12 +154,12 @@ alloc_global_decl (decl, sn, env, c) = {
     (PreGlobal(decl, bid), env2, c)
 }
 
-alloc_foreign_abstract : (A.Decl, A.SpannedName, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
-alloc_foreign_abstract (decl, sn, env, c) = {
+alloc_foreign_abstract : (A.Decl, A.SpannedName, List<A.TypeParam>, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_foreign_abstract (decl, sn, params, env, c) = {
     let A.SpannedName(w, sp, _) = sn
     let Counters(no, io, eo, mo, ro, lo, lx, le) = c
     let nid = ID.NominalId(E.env_module_id(env), no, false)
-    let env1 = E.define_module_type((env, w, E.TNominal(nid), sp, false))
+    let env1 = E.define_module_type((env, w, E.TNominal(nid, RT.surface_nominal_kind(params)), sp, false))
     (PreForeignAbstract(decl, nid), env1, Counters(I.add((no, 1)), io, eo, mo, ro, lo, lx, le))
 }
 
@@ -168,7 +168,7 @@ alloc_index_decl (decl, sn, env, c) = {
     let A.SpannedName(w, sp, _) = sn
     let Counters(no, io, eo, mo, ro, lo, lx, le) = c
     let nid = ID.NominalId(E.env_module_id(env), no, false)
-    let env1 = E.define_module_type((env, w, E.TNominal(nid), sp, false))
+    let env1 = E.define_module_type((env, w, E.TNominal(nid, ID.RKindIndex), sp, false))
     (PreIndex(decl, nid), env1, Counters(I.add((no, 1)), io, eo, mo, ro, lo, lx, le))
 }
 
@@ -293,15 +293,32 @@ resolve_methods (methods, mids, iface_names, env, acc) = match methods {
 
 resolve_effect_decl : (A.Decl, ID.EffectId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
 resolve_effect_decl (decl, eid, env, c) = match decl {
-    A.DeclEffect(vis, sn, params, _, _, sp) => {
+    A.DeclEffect(vis, sn, params, _, hspec_opt, sp) => {
         let A.SpannedName(w, _, _) = sn
         let saved_ty = E.snapshot_types(env)
         let saved_tm = E.snapshot_terms(env)
         let (tv_recs, env1) = RT.bind_explicit_params((env, params, Nil))
-        let env2 = E.restore_scopes((env1, saved_ty, saved_tm))
-        (R.RDeclEffect(vis, eid, w, tv_recs, sp), env2, c)
+        let (rhspec_opt, env2) = resolve_effect_handler_spec((env1, hspec_opt))
+        let env3 = E.restore_scopes((env2, saved_ty, saved_tm))
+        (R.RDeclEffect(vis, eid, w, tv_recs, rhspec_opt, sp), env3, c)
     }
     _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+resolve_effect_handler_spec : (E.ResolveEnv, Option<A.EffectHandlerSpec>) -> (Option<R.ResolvedEffectHandlerSpec>, E.ResolveEnv)
+resolve_effect_handler_spec (env, opt) = match opt {
+    None => (None, env)
+    Some(hspec) => {
+        let A.EffectHandlerSpec(h_sn, a_sn, ia, hsp) = hspec
+        let h_tp = A.TypeParam(h_sn, None, hsp)
+        let a_tp = A.TypeParam(a_sn, None, hsp)
+        let (ha_recs, env1) = RT.bind_explicit_params((env, Cons(h_tp, Cons(a_tp, Nil)), Nil))
+        let (ria, _, env2) = RT.resolve_interface_app((env1, ia, "resolve.unknown-type"))
+        match ha_recs {
+            Cons(h_tvr, Cons(a_tvr, _)) => (Some(R.ResolvedEffectHandlerSpec(h_tvr, a_tvr, ria, hsp)), env2)
+            _ => (None, env2)
+        }
+    }
 }
 
 resolve_impl_decl : (A.Decl, ID.ImplId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
@@ -380,7 +397,7 @@ resolve_impl_method_head (env, w, sp) = {
 
 resolve_global_decl : (A.Decl, ID.BinderId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
 resolve_global_decl (decl, bid, env, c) = match decl {
-    A.DeclGlobal(vis, pres, sn, params, has_exp, ty, reqs, _, eqs, sp) => {
+    A.DeclGlobal(vis, pres, sn, params, has_exp, ty, reqs, contract, eqs, sp) => {
         let A.SpannedName(w, nsp, _) = sn
         let saved_ty = E.snapshot_types(env)
         let saved_tm = E.snapshot_terms(env)
@@ -390,16 +407,45 @@ resolve_global_decl (decl, bid, env, c) = match decl {
         }
         let (rty, u1, env2) = RT.resolve_type((env1, ty, "resolve.unknown-type"))
         let (rreqs, u2, env3) = RT.resolve_interface_app_list((env2, reqs, "resolve.unknown-type", Nil, Nil))
+        let (rfixed_opt, u3, env3b) = resolve_fixed_effect_contract((env3, contract))
         let env4 = match has_exp {
-            true => RT.check_unused_params((env3, tv_recs, append((u1, u2))))
-            false => env3
+            true => RT.check_unused_params((env3b, tv_recs, append((u1, append((u2, u3))))))
+            false => env3b
         }
         let (reqs_out, env5, c1) = resolve_global_equations((eqs, w, nsp, env4, c, Nil))
         let env6 = E.restore_scopes((env5, saved_ty, saved_tm))
         let tagged_reqs = tag_requirements((reverse(rreqs), 1, 1))
-        (R.RDeclGlobal(vis, pres, bid, w, tv_recs, rty, tagged_reqs, reverse(reqs_out), sp), env6, c1)
+        (R.RDeclGlobal(vis, pres, bid, w, tv_recs, rty, tagged_reqs, rfixed_opt, reverse(reqs_out), sp), env6, c1)
     }
     _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+resolve_fixed_effect_contract : (E.ResolveEnv, A.Contract) -> (Option<R.ResolvedFixedEffectContract>, List<ID.TypeVariableId>, E.ResolveEnv)
+resolve_fixed_effect_contract (env, contract) = {
+    let A.Contract(_, _, slots, ans_opt) = contract
+    match ans_opt {
+        None => (None, Nil, env)
+        Some(ans_ty) => {
+            let (rslots, u1, env1) = resolve_fixed_slots((env, slots, Nil, Nil))
+            let (rans, u2, env2) = RT.resolve_fixed_handler_type((env1, ans_ty))
+            (Some(R.ResolvedFixedEffectContract(reverse(rslots), rans)), append((u1, u2)), env2)
+        }
+    }
+}
+
+resolve_fixed_slots : (E.ResolveEnv, List<A.FixedEffectSlot>, List<R.ResolvedFixedEffectSlot>, List<ID.TypeVariableId>) -> (List<R.ResolvedFixedEffectSlot>, List<ID.TypeVariableId>, E.ResolveEnv)
+resolve_fixed_slots (env, slots, acc, used) = match slots {
+    Nil => (acc, used, env)
+    Cons(slot, rest) => {
+        let A.FixedEffectSlot(inst, hty, ssp) = slot
+        let (rinsts, u1, env1) = RT.resolve_effect_instances((env, Cons(inst, Nil), "resolve.unknown-type", Nil, Nil))
+        let (rhty, u2, env2) = RT.resolve_fixed_handler_type((env1, hty))
+        let u_all = append((used, append((u1, u2))))
+        match rinsts {
+            Cons(rinst, _) => resolve_fixed_slots((env2, rest, Cons(R.ResolvedFixedEffectSlot(rinst, rhty, ssp), acc), u_all))
+            Nil => resolve_fixed_slots((env2, rest, acc, u_all))
+        }
+    }
 }
 
 resolve_global_equations : (List<A.Equation>, String, ByteSpan, E.ResolveEnv, Counters, List<R.ResolvedEquation>) -> (List<R.ResolvedEquation>, E.ResolveEnv, Counters)
@@ -601,7 +647,53 @@ resolve_expr (expr, env, c) = match expr {
     A.ExprBlock(items, res, sp) => resolve_block((items, res, sp, env, c))
     A.ExprMatch(scrut, arms, sp) => resolve_match((scrut, arms, sp, env, c))
     A.ExprScope(sn, body, sp) => resolve_scope_expr((sn, body, sp, env, c))
+    A.ExprEffectRequest(inst, op_sn, arg_opt, sp) => resolve_effect_request((inst, op_sn, arg_opt, sp, env, c))
+    A.ExprEffectHandler(sels, preds, is_cont, runner, body, sp) => resolve_effect_handler((sels, preds, is_cont, runner, body, sp, env, c))
     _ => (R.RExprUnit(ByteSpan(0, 0)), env, c)
+}
+
+resolve_effect_request : (A.EffectInstance, A.SpannedName, Option<A.Expr>, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_effect_request (inst, op_sn, arg_opt, sp, env, c) = {
+    let A.SpannedName(op_w, _, _) = op_sn
+    let (rinsts, _, env1) = RT.resolve_effect_instances((env, Cons(inst, Nil), "resolve.unknown-type", Nil, Nil))
+    let rinst = match rinsts {
+        Cons(ri, _) => ri
+        Nil => R.ResolvedEffectInstance(ID.EffectId(E.env_module_id(env1), 0), Nil, sp)
+    }
+    match arg_opt {
+        None => (R.RExprEffectRequest(rinst, op_w, None, sp), env1, c)
+        Some(arg) => {
+            let (rarg, env2, c1) = resolve_expr((arg, env1, c))
+            (R.RExprEffectRequest(rinst, op_w, Some(rarg), sp), env2, c1)
+        }
+    }
+}
+
+resolve_effect_handler : (List<A.EffectInstance>, List<A.EffectMatchPred>, Bool, A.Expr, A.Expr, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_effect_handler (sels, preds, is_cont, runner, body, sp, env, c) = {
+    let (rsels, _, env1) = RT.resolve_effect_instances((env, sels, "resolve.unknown-type", Nil, Nil))
+    let (rpreds, env2) = resolve_effect_matches((env1, preds, Nil))
+    let (rrunner, env3, c1) = resolve_expr((runner, env2, c))
+    let (rbody, env4, c2) = resolve_expr((body, env3, c1))
+    (R.RExprEffectHandler(reverse(rsels), rpreds, is_cont, rrunner, rbody, sp), env4, c2)
+}
+
+resolve_effect_matches : (E.ResolveEnv, List<A.EffectMatchPred>, List<R.ResolvedEffectMatch>) -> (List<R.ResolvedEffectMatch>, E.ResolveEnv)
+resolve_effect_matches (env, preds, acc) = match preds {
+    Nil => (reverse(acc), env)
+    Cons(pred, rest) => {
+        let A.EffectMatchPred(iface, op_name, payload, sp) = pred
+        let A.SpannedName(op, _, _) = op_name
+        let (iid, env1) = RT.resolve_interface_ref((env, iface, sp))
+        let (rpayload, env2) = match payload {
+            None => (None, env1)
+            Some(ty) => {
+                let (rty, _, env2) = RT.resolve_type((env1, ty, "resolve.unknown-type"))
+                (Some(rty), env2)
+            }
+        }
+        resolve_effect_matches((env2, rest, Cons(R.ResolvedEffectMatch(iid, op, rpayload, sp), acc)))
+    }
 }
 
 resolve_var_expr : (A.NameRef, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
@@ -776,7 +868,7 @@ resolve_local_newtype (sn, params, csn, repr, bsp, env, c) = {
     let (tv_recs, env2) = RT.bind_explicit_params((env1, params, Nil))
     let (rrepr, _, env3) = RT.resolve_type((env2, repr, "resolve.unknown-type"))
     let env4 = E.restore_scopes((env3, saved_ty, saved_tm))
-    let env5 = E.push_local_type((env4, w, E.TNominal(nid), sp))
+    let env5 = E.push_local_type((env4, w, E.TNominal(nid, RT.surface_nominal_kind(params)), sp))
     let env6 = E.push_local_term((env5, cw, E.VConstructor(cid), csp))
     (R.RBlockNewtype(nid, cid, tv_recs, rrepr, bsp), env6, Counters(no, io, eo, mo, ro, lo, I.add((lx, 1)), le))
 }
@@ -798,7 +890,7 @@ resolve_scope_expr (sn, body, sp, env, c) = {
     let sid = ID.NominalId(E.env_module_id(env), lx, true)
     let saved_ty = E.snapshot_types(env)
     let saved_tm = E.snapshot_terms(env)
-    let env1 = E.push_local_type((env, w, E.TNominal(sid), nsp))
+    let env1 = E.push_local_type((env, w, E.TNominal(sid, ID.RKindScope), nsp))
     let (rbody, env2, c1) = resolve_expr((body, env1, Counters(no, io, eo, mo, ro, lo, I.add((lx, 1)), le)))
     let env3 = E.restore_scopes((env2, saved_ty, saved_tm))
     (R.RExprScope(sid, w, rbody, sp), env3, c1)

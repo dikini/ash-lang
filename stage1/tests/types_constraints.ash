@@ -66,15 +66,15 @@ is_checked_and_valid out = match out {
 main : Unit -> Bool
 main () = {
     // 1. Interface + impl satisfies method constraint
-    let ok_iface = "no prelude\ninterface Show<A> {\n    show : A -> Int\n}\nimpl Show<Int> {\n    show x = x\n}\nf : Int -> Int\nf n = show n\n"
+    let ok_iface = "interface I<A> {\n    m : A -> Int\n}\nimpl I<Int> {\n    m x = x\n}\nf : Int -> Int\nf n = m n\n"
     let t1 = is_checked_and_valid(check_src(ok_iface))
 
     // 2. Missing impl rejected with `type.unsatisfied-constraint`
-    let bad_iface = "no prelude\ninterface Show<A> {\n    show : A -> Int\n}\nf : Bool -> Int\nf b = show b\n"
+    let bad_iface = "interface I<A> {\n    m : A -> Int\n}\nf : Bool -> Int\nf b = m b\n"
     let t2 = has_code((check_src(bad_iface), "type.unsatisfied-constraint"))
 
     // 3. Named source hole checks against expected type and validates
-    let ok_hole = "no prelude\nf : Int -> Int\nf x = ?todo\n"
+    let ok_hole = "f : Int -> Int\nf x = ?todo\n"
     let t3 = is_checked_and_valid(check_src(ok_hole))
 
     all_true(Cons(t1, Cons(t2, Cons(t3, Nil))))

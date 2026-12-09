@@ -92,6 +92,7 @@ pub type TypeExpr =
     | TypeTuple(List<TypeExpr>, ByteSpan)
     | TypeFunction(TypeExpr, TypeExpr, Option<EffectRow>, ByteSpan)
     | TypeQualified(List<InterfaceApp>, TypeExpr, ByteSpan)
+    | TypeUsage(TypeExpr, ByteSpan)
     | TypeSupport(List<SupportBound>, TypeExpr, ByteSpan)
     | TypeAuthority(List<AuthorityStep>, TypeExpr, ByteSpan)
     | TypeTrace(String, ByteSpan)
@@ -129,10 +130,8 @@ pub type SyntaxArg =
 /// One arm of a `match` expression.
 pub type MatchArm = MatchArm(Pattern, Expr, ByteSpan)
 
-/// One arm of an effect `handle` / `with` handler expression.
-pub type EffectHandlerArm =
-    HandlerReturn(Pattern, Expr, ByteSpan)
-    | HandlerOp(NameRef, SpannedName, List<Pattern>, Expr, ByteSpan)
+/// One `matching (I.op : T)` predicate on an effect handler expression.
+pub type EffectMatchPred = EffectMatchPred(NameRef, SpannedName, Option<TypeExpr>, ByteSpan)
 
 /// One member of a `let rec ... and ...` group.
 pub type RecBinding = RecBinding(SpannedName, Option<TypeExpr>, Expr, ByteSpan)
@@ -163,7 +162,7 @@ pub type Expr =
     | ExprMatch(Expr, List<MatchArm>, ByteSpan)
     | ExprScope(SpannedName, Expr, ByteSpan)
     | ExprEffectRequest(EffectInstance, SpannedName, Option<Expr>, ByteSpan)
-    | ExprEffectHandler(Expr, List<EffectHandlerArm>, ByteSpan)
+    | ExprEffectHandler(List<EffectInstance>, List<EffectMatchPred>, Bool, Expr, Expr, ByteSpan)
     | ExprSyntaxQuote(List<SurfaceToken>, ByteSpan)
     | ExprSyntaxInvocation(SpannedName, List<SyntaxArg>, ByteSpan)
 
@@ -190,8 +189,8 @@ pub type Proposition =
 /// One fixed-effect contract slot `E : T`.
 pub type FixedEffectSlot = FixedEffectSlot(EffectInstance, TypeExpr, ByteSpan)
 
-/// Callable contract clauses (`requires`, `ensures`, `fixed`).
-pub type Contract = Contract(Option<Proposition>, Option<Proposition>, List<FixedEffectSlot>)
+/// Callable contract clauses (`requires`, `ensures`, `using (...) answering ...`).
+pub type Contract = Contract(Option<Proposition>, Option<Proposition>, List<FixedEffectSlot>, Option<TypeExpr>)
 
 /// One equational clause `name pat1 ... = expr`.
 pub type Equation = Equation(SpannedName, List<Pattern>, Expr, ByteSpan)

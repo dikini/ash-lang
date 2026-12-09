@@ -737,7 +737,7 @@ subst_tv_tail (rsub, t) = match t {
     }
 }
 
-subst_tv_constraints : (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, List<T.ConstraintTy>) -> List<T.ConstraintTy>
+pub subst_tv_constraints : (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, List<T.ConstraintTy>) -> List<T.ConstraintTy>
 subst_tv_constraints (tsub, rsub, cs) = match cs {
     Nil => Nil
     Cons(c, rest) => {
@@ -746,7 +746,7 @@ subst_tv_constraints (tsub, rsub, cs) = match cs {
     }
 }
 
-build_inst_maps : (List<ID.TypeVarRecord>, Int, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>) -> (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, Int)
+pub build_inst_maps : (List<ID.TypeVarRecord>, Int, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>) -> (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, Int)
 build_inst_maps (tvs, next_m, tsub, rsub) = match tvs {
     Nil => (tsub, rsub, next_m)
     Cons(tvrec, rest) => {

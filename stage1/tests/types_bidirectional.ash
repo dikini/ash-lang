@@ -51,7 +51,7 @@ check_origins gs = match gs {
 
 main : Unit -> Bool
 main () = {
-    let valid_src = "no prelude\nf : Int -> Int\nf x = x\nfn g(x : Int) -> Int {\n    x\n}\nh : (Int -> Int) -> Int\nh k = k 1\nuse_lam : Unit -> Int\nuse_lam () = h (fn (n) {\n    n\n})\n"
+    let valid_src = "no prelude\nf : (Int -> Int) -> Int\nf k = k 1\nfn g(x : Int) -> Int {\n    f (fn (n) {\n        n\n    })\n}\n"
     match check_src(valid_src) {
         MC.CheckFailed(_) => false
         MC.Checked(exp) => {

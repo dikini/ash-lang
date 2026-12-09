@@ -553,17 +553,45 @@ project_effect_handler : (List<T.Token>, C.ConcreteNode) -> A.Expr
 project_effect_handler (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
+    let idxs = U.child_tokens(elems)
     let sp = U.node_span((tokens, node))
-    let target = project_first_expr((tokens, nodes, sp))
-    let arms = project_handler_arms((tokens, U.filter_child_kind((nodes, "EffectMatch"))))
-    A.ExprEffectHandler(target, arms, sp)
+    let selectors = project_handler_effect_instances((tokens, U.filter_child_kind((nodes, "EffectInstance"))))
+    let preds = project_handler_matches((tokens, U.filter_child_kind((nodes, "EffectMatch"))))
+    let is_cont = has_word_in_tokens((tokens, idxs, "continuation"))
+    let runner = match U.find_child_kind((nodes, "ParenthesizedExpression")) {
+        Some(pn) => project_expr((tokens, pn))
+        None => A.ExprUnit(sp)
+    }
+    let body = match U.find_child_kind((nodes, "Block")) {
+        Some(bn) => project_expr((tokens, bn))
+        None => A.ExprUnit(sp)
+    }
+    A.ExprEffectHandler(selectors, preds, is_cont, runner, body, sp)
 }
 
-project_handler_arms : (List<T.Token>, List<C.ConcreteNode>) -> List<A.EffectHandlerArm>
-project_handler_arms (tokens, nodes) = reverse(project_handler_arms_acc((tokens, nodes, Nil)))
+has_word_in_tokens : (List<T.Token>, List<Int>, String) -> Bool
+has_word_in_tokens (tokens, idxs, word) = match idxs {
+    Nil => false
+    Cons(i, rest) => match U.token_is_word((tokens, i, word)) {
+        true => true
+        false => has_word_in_tokens((tokens, rest, word))
+    }
+}
 
-project_handler_arms_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.EffectHandlerArm>) -> List<A.EffectHandlerArm>
-project_handler_arms_acc (tokens, nodes, acc) = match nodes {
+project_handler_effect_instances : (List<T.Token>, List<C.ConcreteNode>) -> List<A.EffectInstance>
+project_handler_effect_instances (tokens, nodes) = reverse(project_handler_effect_instances_acc((tokens, nodes, Nil)))
+
+project_handler_effect_instances_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.EffectInstance>) -> List<A.EffectInstance>
+project_handler_effect_instances_acc (tokens, nodes, acc) = match nodes {
+    Nil => acc
+    Cons(n, rest) => project_handler_effect_instances_acc((tokens, rest, Cons(PT.project_effect_instance((tokens, n)), acc)))
+}
+
+project_handler_matches : (List<T.Token>, List<C.ConcreteNode>) -> List<A.EffectMatchPred>
+project_handler_matches (tokens, nodes) = reverse(project_handler_matches_acc((tokens, nodes, Nil)))
+
+project_handler_matches_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.EffectMatchPred>) -> List<A.EffectMatchPred>
+project_handler_matches_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => {
         let C.ConcreteNode(_, elems) = n
@@ -572,9 +600,11 @@ project_handler_arms_acc (tokens, nodes, acc) = match nodes {
         let sp = U.node_span((tokens, n))
         let eff = U.project_upper_ref((tokens, children, idxs, sp))
         let op = U.last_lower_spanned((tokens, idxs, sp))
-        let pats = PT.project_patterns((tokens, U.filter_child_kind((children, "Pattern"))))
-        let body = project_first_expr((tokens, children, sp))
-        project_handler_arms_acc((tokens, rest, Cons(A.HandlerOp(eff, op, pats, body, sp), acc)))
+        let ty_opt = match U.find_child_kind((children, "Type")) {
+            Some(tn) => Some(PT.project_type((tokens, tn)))
+            None => None
+        }
+        project_handler_matches_acc((tokens, rest, Cons(A.EffectMatchPred(eff, op, ty_opt, sp), acc)))
     }
 }
 
@@ -646,14 +676,20 @@ project_contract (tokens, nodes) = {
         Some(en) => Some(project_clause_prop((tokens, en)))
         None => None
     }
-    let slots = match U.find_child_kind((nodes, "FixedEffectContract")) {
+    let (slots, ans_opt) = match U.find_child_kind((nodes, "FixedEffectContract")) {
         Some(fc) => {
             let C.ConcreteNode(_, elems) = fc
-            project_fixed_slots((tokens, U.filter_child_kind((U.child_nodes(elems), "FixedEffectSlot"))))
+            let fc_nodes = U.child_nodes(elems)
+            let sls = project_fixed_slots((tokens, U.filter_child_kind((fc_nodes, "FixedEffectSlot"))))
+            let ao = match U.find_child_kind((fc_nodes, "Type")) {
+                Some(tn) => Some(PT.project_type((tokens, tn)))
+                None => None
+            }
+            (sls, ao)
         }
-        None => Nil
+        None => (Nil, None)
     }
-    A.Contract(req, ens, slots)
+    A.Contract(req, ens, slots, ans_opt)
 }
 
 project_fixed_slots : (List<T.Token>, List<C.ConcreteNode>) -> List<A.FixedEffectSlot>

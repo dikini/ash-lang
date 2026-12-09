@@ -55,6 +55,7 @@ stage1/
 │   │   ├── env.ash          # Typing env, `CheckedModuleExport`, and `@builtin.*` signatures
 │   │   ├── pattern.ash      # Shared pattern typing and exhaustiveness/redundancy coverage
 │   │   ├── elaborate.ash    # Bidirectional typed Core elaborator and presentation convergence
+│   │   ├── effect_handlers.ash # Exact effect requirements and local handler slot selection
 │   │   ├── solve.ash        # Deterministic interface constraint solving, `implies` expansion, and evidence terms
 │   │   └── module_check.ash # Dependency-ordered checking, `$ev` evidence lowering, zonking, and live `ModuleSummary`
 │   ├── core/
@@ -140,6 +141,21 @@ Run an Ash entry module through the Stage-1 loader, validator, and explicit eval
 ```bash
 stage1/scripts/ash1 run tests/fixtures/module-newtypes/nominal-observation.ash
 ash-diff compare run --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1
+```
+
+Stage-1 lowers interface-backed `perform`, local `handle` expressions, and
+equational signatures with `using (...) answering ...` to ordinary Core
+functions, tuples, applications, and interface evidence. The run corpus
+exercises this path through the imported fixed callable in `std-search/entry`
+and the memory-backed system handlers in `std-tier4/entry`.
+See [TASK-0104](../docs/tasks/TASK-0104-stage-1-interface-backed-effects-and-handlers.md).
+
+Stage-1 reports `type.value-usage` for explicit `affine` and `linear` qualifiers
+in fixed handler slot and answer types. Run the focused native
+admission and selection checks after building.
+
+```bash
+python3 stage1/scripts/test_effects.py
 ```
 
 Parsing preserves every lexer token, including end of input. Missing forms and

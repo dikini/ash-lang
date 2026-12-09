@@ -39,7 +39,7 @@ check_and_validate rm = match MC.check_resolved_module((EntryModule("t.ash"), rm
 
 main : Unit -> Bool
 main () = {
-    let src = "no prelude\nindex event R\ntype P<T : Trace> = P(Int)\ns<T : Trace> : P<[R] ++ T> -> P<T>\ns (P(n)) = P(n)\nmain : Unit -> P<[R]>\nmain () = P(42)\n"
+    let src = "index event R\ntype P<T : Trace> = P(Int)\ns<T : Trace> : P<[R] ++ T> -> P<T>\ns (P(n)) = P(n)\nmain : Unit -> P<[R]>\nmain () = P 42\n"
     match compile_src(src) {
         None => false
         Some(vc) => match M.eval_main((vc, 500)) {

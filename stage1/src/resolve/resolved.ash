@@ -93,7 +93,19 @@ pub type ResolvedExpr =
     | RExprBlock(List<ResolvedBlockItem>, ResolvedExpr, ByteSpan)
     | RExprMatch(ResolvedExpr, List<ResolvedMatchArm>, ByteSpan)
     | RExprScope(ID.NominalId, String, ResolvedExpr, ByteSpan)
-    | RExprEffectRequest(ResolvedEffectInstance, ID.OperationId, Option<ResolvedExpr>, ByteSpan)
+    | RExprEffectRequest(ResolvedEffectInstance, String, Option<ResolvedExpr>, ByteSpan)
+    | RExprEffectHandler(List<ResolvedEffectInstance>, List<ResolvedEffectMatch>, Bool, ResolvedExpr, ResolvedExpr, ByteSpan)
+
+pub type ResolvedEffectMatch = ResolvedEffectMatch(ID.InterfaceId, String, Option<ResolvedType>, ByteSpan)
+
+/// Resolved `handler<H, A> uses I<...>` clause on an interface-backed effect.
+pub type ResolvedEffectHandlerSpec = ResolvedEffectHandlerSpec(ID.TypeVarRecord, ID.TypeVarRecord, ResolvedInterfaceApp, ByteSpan)
+
+/// One resolved fixed-effect slot `E : H`.
+pub type ResolvedFixedEffectSlot = ResolvedFixedEffectSlot(ResolvedEffectInstance, ResolvedType, ByteSpan)
+
+/// Resolved fixed-effect contract `using (E1 : H1, ...) answering Ans`.
+pub type ResolvedFixedEffectContract = ResolvedFixedEffectContract(List<ResolvedFixedEffectSlot>, ResolvedType)
 
 /// Resolved constructor declaration.
 pub type ResolvedConstructor = ResolvedConstructor(ID.ConstructorId, String, Option<ResolvedType>, ByteSpan)
@@ -112,9 +124,9 @@ pub type ResolvedDecl =
     RDeclType(A.Visibility, ID.NominalId, String, List<ID.TypeVarRecord>, List<ResolvedConstructor>, ByteSpan)
     | RDeclNewtype(A.Visibility, ID.NominalId, ID.ConstructorId, String, List<ID.TypeVarRecord>, ResolvedType, ByteSpan)
     | RDeclInterface(A.Visibility, ID.InterfaceId, String, List<ID.TypeVarRecord>, List<ResolvedInterfaceApp>, List<ResolvedMethod>, ByteSpan)
-    | RDeclEffect(A.Visibility, ID.EffectId, String, List<ID.TypeVarRecord>, ByteSpan)
+    | RDeclEffect(A.Visibility, ID.EffectId, String, List<ID.TypeVarRecord>, Option<ResolvedEffectHandlerSpec>, ByteSpan)
     | RDeclImpl(A.Visibility, ID.ImplId, List<ID.TypeVarRecord>, ResolvedInterfaceApp, List<ResolvedRequirement>, List<ResolvedImplMethod>, ByteSpan)
-    | RDeclGlobal(A.Visibility, A.GlobalPresentation, ID.BinderId, String, List<ID.TypeVarRecord>, ResolvedType, List<ResolvedRequirement>, List<ResolvedEquation>, ByteSpan)
+    | RDeclGlobal(A.Visibility, A.GlobalPresentation, ID.BinderId, String, List<ID.TypeVarRecord>, ResolvedType, List<ResolvedRequirement>, Option<ResolvedFixedEffectContract>, List<ResolvedEquation>, ByteSpan)
     | RDeclForeignAbstract(A.Visibility, ID.NominalId, String, List<ID.TypeVarRecord>, ByteSpan)
     | RDeclIndex(A.Visibility, ID.NominalId, String, ByteSpan)
     | RDeclLaw(A.Visibility, ID.LawId, String, List<ID.TypeVarRecord>, ByteSpan)

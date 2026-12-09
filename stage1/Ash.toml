@@ -73,4 +73,6 @@ entries = [
     "tests/types_pub_reexport.ash",
     "tests/eval_poly_evidence.ash",
     "tests/props_evidence_and_hkt.ash",
+    "tests/eval_interface_effects.ash",
+    "tests/props_effects_algebra.ash",
 ]

@@ -448,7 +448,7 @@ project_equational_global (tokens, node) = {
     let vis = visibility_of((tokens, idxs))
     let eqs = PE.project_equations((tokens, U.filter_child_kind((nodes, "Equation"))))
     match U.find_child_kind((nodes, "ExternalInterface")) {
-        None => A.DeclGlobal(vis, A.EquationalPresentation, A.SpannedName("", sp, A.SourceContext), Nil, false, A.TypePrimitive(A.PrimUnit, sp), Nil, A.Contract(None, None, Nil), eqs, sp)
+        None => A.DeclGlobal(vis, A.EquationalPresentation, A.SpannedName("", sp, A.SourceContext), Nil, false, A.TypePrimitive(A.PrimUnit, sp), Nil, A.Contract(None, None, Nil, None), eqs, sp)
         Some(ext) => project_equational_ext((tokens, vis, ext, eqs, sp))
     }
 }
@@ -480,7 +480,7 @@ project_operational_global (tokens, node) = {
         None => A.ExprUnit(sp)
     }
     match U.find_child_kind((nodes, "InlineOperationalHeader")) {
-        None => A.DeclGlobal(vis, A.InlineOperationalPresentation, A.SpannedName("", sp, A.SourceContext), Nil, false, A.TypePrimitive(A.PrimUnit, sp), Nil, A.Contract(None, None, Nil), Nil, sp)
+        None => A.DeclGlobal(vis, A.InlineOperationalPresentation, A.SpannedName("", sp, A.SourceContext), Nil, false, A.TypePrimitive(A.PrimUnit, sp), Nil, A.Contract(None, None, Nil, None), Nil, sp)
         Some(hdr) => project_operational_hdr((tokens, vis, hdr, body, sp))
     }
 }

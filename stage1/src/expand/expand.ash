@@ -134,6 +134,18 @@ expand_expr (expr, env, st) = match expr {
         let (body2, st2) = expand_expr((body, env, st))
         (A.ExprScope(sname, body2, sp), st2)
     }
+    A.ExprEffectRequest(inst, op, arg_opt, sp) => match arg_opt {
+        None => (A.ExprEffectRequest(inst, op, None, sp), st)
+        Some(a) => {
+            let (a2, st2) = expand_expr((a, env, st))
+            (A.ExprEffectRequest(inst, op, Some(a2), sp), st2)
+        }
+    }
+    A.ExprEffectHandler(sels, preds, is_cont, runner, body, sp) => {
+        let (runner2, st1) = expand_expr((runner, env, st))
+        let (body2, st2) = expand_expr((body, env, st1))
+        (A.ExprEffectHandler(sels, preds, is_cont, runner2, body2, sp), st2)
+    }
     A.ExprSyntaxInvocation(head, args, sp) => expand_expr_invocation((head, args, sp, env, st))
     _ => (expr, st)
 }

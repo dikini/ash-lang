@@ -1,5 +1,6 @@
 //! Typing environment, checked module exports, builtin typed signatures, and check state (AD-0006).
 import @builtin.integer as I
+import @builtin.string as S
 import @std.core.option (Option, None, Some)
 import @std.core.ord (Ordering, Lt, compare_int)
 import @std.data.list (List, Nil, Cons, append)
@@ -15,8 +16,8 @@ pub type CtorInfo = CtorInfo(ID.ConstructorId, ID.NominalId, List<ID.TypeVarReco
 /// Nominal type record (`Bool` = `is_newtype`).
 pub type NominalInfo = NominalInfo(ID.NominalId, Bool, List<ID.TypeVarRecord>, List<ID.ConstructorId>)
 
-/// Interface method typing record (interface params, method params, method type).
-pub type MethodInfo = MethodInfo(ID.MethodId, ID.InterfaceId, List<ID.TypeVarRecord>, List<ID.TypeVarRecord>, T.Ty)
+/// Interface method typing record (id, interface, method name, interface params, method params, method type).
+pub type MethodInfo = MethodInfo(ID.MethodId, ID.InterfaceId, String, List<ID.TypeVarRecord>, List<ID.TypeVarRecord>, T.Ty)
 
 /// Interface prerequisite (`implies`) record: `(child_iface, child_tvs, parent_constraint)`.
 pub type ImpliesInfo = ImpliesInfo(ID.InterfaceId, List<ID.TypeVarRecord>, T.ConstraintTy)
@@ -24,8 +25,14 @@ pub type ImpliesInfo = ImpliesInfo(ID.InterfaceId, List<ID.TypeVarRecord>, T.Con
 /// Implementation typing record with deterministic route ranks from `ImplFact` and lowered method binders.
 pub type ImplInfo = ImplInfo(ID.ImplId, ID.InterfaceId, List<ID.TypeVarRecord>, List<T.Ty>, List<T.ConstraintTy>, Int, Int, Int, List<(ID.MethodId, ID.BinderId)>)
 
-/// Effect operation typing record.
-pub type EffectOpInfo = EffectOpInfo(ID.OperationId, ID.EffectId, List<ID.TypeVarRecord>, T.Ty)
+/// One fixed-effect slot on a fixed effectful callable (`E<args> : H`).
+pub type FixedSlotInfo = FixedSlotInfo(ID.EffectId, List<T.Ty>, T.Ty)
+
+/// Effect metadata exported by a checked module: interface-backed effect handlers and fixed effectful callables.
+pub type EffectOpInfo =
+    EffectOpLegacy(ID.OperationId, ID.EffectId, List<ID.TypeVarRecord>, T.Ty)
+    | EffectHandlerMeta(ID.EffectId, List<ID.TypeVarRecord>, ID.TypeVarRecord, ID.TypeVarRecord, ID.InterfaceId, List<T.Ty>)
+    | FixedCallableMeta(ID.BinderId, List<ID.TypeVarRecord>, List<FixedSlotInfo>, T.Ty)
 
 /// Verified typed export metadata published by a checked dependency module (AD-0006, AD-0007).
 pub type CheckedModuleExport = CheckedModuleExport(
@@ -41,8 +48,11 @@ pub type CheckedModuleExport = CheckedModuleExport(
     C.CoreModuleFragment
 )
 
-/// Mutable-by-threading elaboration state: module id, subst, next_meta, next_synth_binder, wanted constraints, diagnostics, uses_assume, uses_effects.
-pub type CheckState = CheckState(ID.ModuleId, U.Subst, Int, Int, List<T.ConstraintTy>, List<T.TypeDiagnostic>, Bool, Bool)
+/// A checked request or fixed call supplied this exact key through the slot binder.
+pub type HandlerUse = HandlerUse(ID.BinderId, T.EffectInstanceTy)
+
+/// Elaboration state includes the native effect dialect flag and checked local handler uses.
+pub type CheckState = CheckState(ID.ModuleId, U.Subst, Int, Int, List<T.ConstraintTy>, List<T.TypeDiagnostic>, Bool, (Bool, List<HandlerUse>))
 
 /// Typing environment for bidirectional elaboration.
 pub type TypeEnv = TypeEnv(
@@ -58,7 +68,7 @@ pub type TypeEnv = TypeEnv(
 )
 
 pub init_state : ID.ModuleId -> CheckState
-init_state mid = CheckState(mid, U.empty_subst (), 1, 100000, Nil, Nil, false, false)
+init_state mid = CheckState(mid, U.empty_subst (), 1, 100000, Nil, Nil, false, (false, Nil))
 
 pub empty_env : Unit -> TypeEnv
 empty_env () = TypeEnv(Nil, Nil, Nil, Nil, Nil, Nil, Nil, Nil, T.pure_row ())
@@ -78,7 +88,25 @@ pub state_uses_assume : CheckState -> Bool
 state_uses_assume (CheckState(_, _, _, _, _, _, ua, _)) = ua
 
 pub state_uses_effects : CheckState -> Bool
-state_uses_effects (CheckState(_, _, _, _, _, _, _, ue)) = ue
+state_uses_effects st = {
+    let CheckState(_, _, _, _, _, _, _, effects) = st
+    let (native, _) = effects
+    native
+}
+
+pub state_handler_uses : CheckState -> List<HandlerUse>
+state_handler_uses st = {
+    let CheckState(_, _, _, _, _, _, _, effects) = st
+    let (_, uses) = effects
+    uses
+}
+
+pub record_handler_use : (CheckState, ID.BinderId, T.EffectInstanceTy) -> CheckState
+record_handler_use (st, bid, key) = {
+    let CheckState(mid, sub, nm, nb, wanted, diags, assumed, effects) = st
+    let (native, uses) = effects
+    CheckState(mid, sub, nm, nb, wanted, diags, assumed, (native, Cons(HandlerUse(bid, key), uses)))
+}
 
 pub set_subst : (CheckState, U.Subst) -> CheckState
 set_subst (st, sub) = {
@@ -130,8 +158,9 @@ mark_assumed st = {
 
 pub mark_effectful : CheckState -> CheckState
 mark_effectful st = {
-    let CheckState(mid, sub, nm, nb, ws, ds, ua, _) = st
-    CheckState(mid, sub, nm, nb, ws, ds, ua, true)
+    let CheckState(mid, sub, nm, nb, ws, ds, ua, effects) = st
+    let (_, uses) = effects
+    CheckState(mid, sub, nm, nb, ws, ds, ua, (true, uses))
 }
 
 pub set_next_meta : (CheckState, Int) -> CheckState
@@ -288,7 +317,7 @@ lookup_method_list : (ID.MethodId, List<MethodInfo>) -> Option<MethodInfo>
 lookup_method_list (mid, xs) = match xs {
     Nil => None
     Cons(mi, rest) => {
-        let MethodInfo(other, _, _, _, _) = mi
+        let MethodInfo(other, _, _, _, _, _) = mi
         match ID.method_id_equal((other, mid)) {
             true => Some(mi)
             false => lookup_method_list((mid, rest))
@@ -298,6 +327,91 @@ lookup_method_list (mid, xs) = match xs {
 
 pub lookup_method : (TypeEnv, ID.MethodId) -> Option<MethodInfo>
 lookup_method (TypeEnv(_, _, _, ms, _, _, _, _, _), mid) = lookup_method_list((mid, ms))
+
+lookup_method_by_name_list : (ID.InterfaceId, String, List<MethodInfo>) -> Option<MethodInfo>
+lookup_method_by_name_list (iid, name, xs) = match xs {
+    Nil => None
+    Cons(mi, rest) => {
+        let MethodInfo(_, miid, mname, _, _, _) = mi
+        match ID.interface_id_equal((iid, miid)) {
+            true => match S.equal((name, mname)) {
+                true => Some(mi)
+                false => lookup_method_by_name_list((iid, name, rest))
+            }
+            false => lookup_method_by_name_list((iid, name, rest))
+        }
+    }
+}
+
+pub lookup_method_by_name : (TypeEnv, ID.InterfaceId, String) -> Option<MethodInfo>
+lookup_method_by_name (TypeEnv(_, _, _, ms, _, _, _, _, _), iid, name) = lookup_method_by_name_list((iid, name, ms))
+
+lookup_effect_handler_list : (ID.EffectId, List<EffectOpInfo>) -> Option<(List<ID.TypeVarRecord>, ID.TypeVarRecord, ID.TypeVarRecord, ID.InterfaceId, List<T.Ty>)>
+lookup_effect_handler_list (eid, xs) = match xs {
+    Nil => None
+    Cons(info, rest) => match info {
+        EffectHandlerMeta(other, tvs, h_tv, a_tv, iid, args) => match ID.effect_id_equal((eid, other)) {
+            true => Some((tvs, h_tv, a_tv, iid, args))
+            false => lookup_effect_handler_list((eid, rest))
+        }
+        _ => lookup_effect_handler_list((eid, rest))
+    }
+}
+
+pub lookup_effect_handler : (TypeEnv, ID.EffectId) -> Option<(List<ID.TypeVarRecord>, ID.TypeVarRecord, ID.TypeVarRecord, ID.InterfaceId, List<T.Ty>)>
+lookup_effect_handler (TypeEnv(_, _, _, _, _, _, ops, _, _), eid) = lookup_effect_handler_list((eid, ops))
+
+lookup_fixed_callable_list : (ID.BinderId, List<EffectOpInfo>) -> Option<(List<ID.TypeVarRecord>, List<FixedSlotInfo>, T.Ty)>
+lookup_fixed_callable_list (bid, xs) = match xs {
+    Nil => None
+    Cons(info, rest) => match info {
+        FixedCallableMeta(other, tvs, slots, ans) => match ID.binder_id_equal((bid, other)) {
+            true => Some((tvs, slots, ans))
+            false => lookup_fixed_callable_list((bid, rest))
+        }
+        _ => lookup_fixed_callable_list((bid, rest))
+    }
+}
+
+pub lookup_fixed_callable : (TypeEnv, ID.BinderId) -> Option<(List<ID.TypeVarRecord>, List<FixedSlotInfo>, T.Ty)>
+lookup_fixed_callable (TypeEnv(_, _, _, _, _, _, ops, _, _), bid) = lookup_fixed_callable_list((bid, ops))
+
+fixed_slot_handler_tys : List<FixedSlotInfo> -> List<T.Ty>
+fixed_slot_handler_tys slots = match slots {
+    Nil => Nil
+    Cons(s, rest) => {
+        let FixedSlotInfo(_, _, hty) = s
+        Cons(hty, fixed_slot_handler_tys(rest))
+    }
+}
+
+/// Retains the source arrow's direct effects after CPS lowering.
+pub fixed_residual_row : (TypeEnv, T.EffectRowTy) -> T.EffectRowTy
+fixed_residual_row (env, row) = {
+    let T.EffectRowTy(instances, tail) = row
+    T.EffectRowTy(direct_effect_instances((env, instances)), tail)
+}
+
+direct_effect_instances : (TypeEnv, List<T.EffectInstanceTy>) -> List<T.EffectInstanceTy>
+direct_effect_instances (env, xs) = match xs {
+    Nil => Nil
+    Cons(inst, rest) => {
+        let T.EffectInstanceTy(eid, _) = inst
+        let direct = direct_effect_instances((env, rest))
+        match lookup_effect_handler((env, eid)) {
+            None => Cons(inst, direct)
+            Some(_) => direct
+        }
+    }
+}
+
+/// Computes the ordinary entry type, with the fixed handler slots in declaration order.
+pub fixed_entry_type : (List<FixedSlotInfo>, T.Ty, T.Ty, T.Ty, T.EffectRowTy) -> T.Ty
+fixed_entry_type (slots, dom, cod, ans, row) = {
+    let k_ty = T.ty_fun_pure((cod, ans))
+    let tuple_elems = append((fixed_slot_handler_tys(slots), Cons(dom, Cons(k_ty, Nil))))
+    T.TyFun(T.TyTuple(tuple_elems), ans, row)
+}
 
 lookup_pair_method : (ID.MethodId, List<(ID.MethodId, ID.BinderId)>) -> Option<ID.BinderId>
 lookup_pair_method (mid, xs) = match xs {
@@ -347,8 +461,8 @@ insert_method_ordered : (MethodInfo, List<MethodInfo>) -> List<MethodInfo>
 insert_method_ordered (mi, xs) = match xs {
     Nil => Cons(mi, Nil)
     Cons(x, rest) => {
-        let MethodInfo(ID.MethodId(_, o1), _, _, _, _) = mi
-        let MethodInfo(ID.MethodId(_, o2), _, _, _, _) = x
+        let MethodInfo(ID.MethodId(_, o1), _, _, _, _, _) = mi
+        let MethodInfo(ID.MethodId(_, o2), _, _, _, _, _) = x
         match compare_int((o1, o2)) {
             Lt => Cons(mi, xs)
             _ => match I.equal((o1, o2)) {
@@ -363,7 +477,7 @@ collect_iface_methods : (ID.InterfaceId, List<MethodInfo>, List<MethodInfo>) -> 
 collect_iface_methods (iid, ms, acc) = match ms {
     Nil => acc
     Cons(mi, rest) => {
-        let MethodInfo(_, miid, _, _, _) = mi
+        let MethodInfo(_, miid, _, _, _, _) = mi
         match ID.interface_id_equal((iid, miid)) {
             true => collect_iface_methods((iid, rest, insert_method_ordered((mi, acc))))
             false => collect_iface_methods((iid, rest, acc))

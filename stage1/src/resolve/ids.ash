@@ -53,10 +53,37 @@ pub type ResolvedKind =
     RKindType
     | RKindEffectRow
     | RKindScope
+    | RKindIndex
     | RKindArrow(ResolvedKind, ResolvedKind)
 
 /// Defining record for one `TypeVariableId`.
 pub type TypeVarRecord = TypeVarRecord(TypeVariableId, String, ResolvedKind, ByteSpan)
+
+pub kind_equal : (ResolvedKind, ResolvedKind) -> Bool
+kind_equal (RKindType, RKindType) = true
+kind_equal (RKindEffectRow, RKindEffectRow) = true
+kind_equal (RKindScope, RKindScope) = true
+kind_equal (RKindIndex, RKindIndex) = true
+kind_equal (RKindArrow(a1, b1), RKindArrow(a2, b2)) = match kind_equal((a1, a2)) {
+    true => kind_equal((b1, b2))
+    false => false
+}
+kind_equal _ = false
+
+pub parameter_kinds : List<TypeVarRecord> -> List<ResolvedKind>
+parameter_kinds params = match params {
+    Nil => Nil
+    Cons(param, rest) => {
+        let TypeVarRecord(_, _, kind, _) = param
+        Cons(kind, parameter_kinds(rest))
+    }
+}
+
+pub nominal_kind : List<ResolvedKind> -> ResolvedKind
+nominal_kind params = match params {
+    Nil => RKindType
+    Cons(kind, rest) => RKindArrow(kind, nominal_kind(rest))
+}
 
 /// One hop in an implementation authorization route.
 pub type ImportRouteHop = ImportRouteHop(ModuleId, ModuleId, ByteSpan)

@@ -153,7 +153,7 @@ project_type (tokens, node) = {
 
 project_type_1 : (List<T.Token>, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
 project_type_1 (tokens, k, nodes, idxs, sp) = match S.equal((k, "QualifiedType")) {
-    true => project_qualified_type((tokens, nodes, sp))
+    true => project_qualified_type((tokens, nodes, idxs, sp))
     false => match S.equal((k, "AtomicType")) {
         true => project_atomic_type((tokens, nodes, idxs, sp))
         false => project_type_2((tokens, k, nodes, idxs, sp))
@@ -239,8 +239,8 @@ wrap_type_contracts (tokens, nodes, inner, sp) = {
     }
 }
 
-project_qualified_type : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.TypeExpr
-project_qualified_type (tokens, nodes, sp) = {
+project_qualified_type : (List<T.Token>, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
+project_qualified_type (tokens, nodes, idxs, sp) = {
     let apps = project_interface_apps((tokens, U.filter_child_kind((nodes, "InterfaceApplication"))))
     let body = match U.find_child_kind((nodes, "AtomicType")) {
         Some(at) => project_type((tokens, at))
@@ -249,9 +249,13 @@ project_qualified_type (tokens, nodes, sp) = {
             None => A.TypePrimitive(A.PrimUnit, sp)
         }
     }
-    match apps {
+    let qualified = match apps {
         Nil => body
         Cons(_, _) => A.TypeQualified(apps, body, sp)
+    }
+    match U.usage_qualifier_span((tokens, idxs)) {
+        None => qualified
+        Some(usage_sp) => A.TypeUsage(qualified, usage_sp)
     }
 }
 
