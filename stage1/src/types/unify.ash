@@ -1,6 +1,5 @@
 //! Isolated semantic type rules: kinding, structural equality, unification, exposure, and schemes (AD-0006).
 import @builtin.integer as I
-import @builtin.string as S
 import @std.core.option (Option, None, Some)
 import @std.data.list (List, Nil, Cons, append, reverse)
 import @stage1.source (ByteSpan)
@@ -62,6 +61,89 @@ make_ty_app (head, args) = match args {
     }
 }
 
+// --- Canonical trace words ---
+
+canonical_trace : List<T.TraceAtom> -> T.Ty
+canonical_trace atoms = match atoms {
+    Cons(T.TraceVariable(tv), Nil) => T.TyVar(tv)
+    Cons(T.TraceMeta(id), Nil) => T.TyMeta(id)
+    _ => T.TyTrace(atoms)
+}
+
+resolved_trace_atoms : List<R.TraceAtom> -> List<T.TraceAtom>
+resolved_trace_atoms items = match items {
+    Nil => Nil
+    Cons(R.TraceEvent(id), rest) => Cons(T.TraceEvent(id), resolved_trace_atoms(rest))
+    Cons(R.TraceVariable(tv), rest) => Cons(T.TraceVariable(tv), resolved_trace_atoms(rest))
+}
+
+trace_atoms : T.Ty -> Option<List<T.TraceAtom>>
+trace_atoms ty = match ty {
+    T.TyTrace(atoms) => Some(atoms)
+    T.TyVar(tv) => Some(Cons(T.TraceVariable(tv), Nil))
+    T.TyMeta(id) => Some(Cons(T.TraceMeta(id), Nil))
+    _ => None
+}
+
+trace_atom_equal : (T.TraceAtom, T.TraceAtom) -> Bool
+trace_atom_equal (a, b) = match (a, b) {
+    (T.TraceEvent(x), T.TraceEvent(y)) => ID.nominal_id_equal((x, y))
+    (T.TraceVariable(x), T.TraceVariable(y)) => ID.type_var_id_equal((x, y))
+    (T.TraceMeta(x), T.TraceMeta(y)) => I.equal((x, y))
+    _ => false
+}
+
+trace_words_equal : (List<T.TraceAtom>, List<T.TraceAtom>) -> Bool
+trace_words_equal (a, b) = match (a, b) {
+    (Nil, Nil) => true
+    (Cons(x, xs), Cons(y, ys)) => match trace_atom_equal((x, y)) {
+        true => trace_words_equal((xs, ys))
+        false => false
+    }
+    _ => false
+}
+
+trace_occurs : (Int, List<T.TraceAtom>) -> Bool
+trace_occurs (id, atoms) = match atoms {
+    Nil => false
+    Cons(T.TraceMeta(other), rest) => match I.equal((id, other)) {
+        true => true
+        false => trace_occurs((id, rest))
+    }
+    Cons(_, rest) => trace_occurs((id, rest))
+}
+
+pub trace_has_meta : List<T.TraceAtom> -> Bool
+trace_has_meta atoms = match atoms {
+    Nil => false
+    Cons(T.TraceMeta(_), _) => true
+    Cons(_, rest) => trace_has_meta(rest)
+}
+
+trace_apply : (List<T.TraceAtom>, T.TraceAtom -> Option<List<T.TraceAtom>>, List<T.TraceAtom>) -> T.Ty
+trace_apply (atoms, replace, acc) = match atoms {
+    Nil => canonical_trace(reverse(acc))
+    Cons(atom, rest) => match replace(atom) {
+        Some(repl) => trace_apply((rest, replace, append((reverse(repl), acc))))
+        None => T.TyError
+    }
+}
+
+trace_apply_meta : Subst -> T.TraceAtom -> Option<List<T.TraceAtom>>
+trace_apply_meta sub atom = match atom {
+    T.TraceMeta(id) => trace_atoms(apply_subst_ty((sub, T.TyMeta(id))))
+    _ => Some(Cons(atom, Nil))
+}
+
+trace_subst_variable : List<(ID.TypeVariableId, T.Ty)> -> T.TraceAtom -> Option<List<T.TraceAtom>>
+trace_subst_variable tsub atom = match atom {
+    T.TraceVariable(tv) => match lookup_tv_sub((tv, tsub)) {
+        None => Some(Cons(atom, Nil))
+        Some(repl) => trace_atoms(repl)
+    }
+    _ => Some(Cons(atom, Nil))
+}
+
 // --- Substitution application ---
 
 pub apply_subst_ty : (Subst, T.Ty) -> T.Ty
@@ -80,7 +162,8 @@ apply_subst_ty (sub, ty) = match ty {
     T.TyTuple(elems) => T.TyTuple(apply_subst_ty_list((sub, elems)))
     T.TyFun(dom, cod, eff) => T.TyFun(apply_subst_ty((sub, dom)), apply_subst_ty((sub, cod)), apply_subst_row((sub, eff)))
     T.TySupport(bounds, inner) => T.TySupport(bounds, apply_subst_ty((sub, inner)))
-    T.TyTrace(t) => T.TyTrace(t)
+    T.TyEvidence(mid, args, tvs, body) => T.TyEvidence(mid, apply_subst_ty_list((sub, args)), tvs, apply_subst_ty((sub, body)))
+    T.TyTrace(t) => trace_apply((t, trace_apply_meta sub, Nil))
     T.TyError => T.TyError
 }
 
@@ -154,7 +237,11 @@ occurs_in_ty (id, ty) = match ty {
         }
     }
     T.TySupport(_, inner) => occurs_in_ty((id, inner))
-    T.TyTrace(_) => false
+    T.TyEvidence(_, args, _, body) => match occurs_in_ty_list((id, args)) {
+        true => true
+        false => occurs_in_ty((id, body))
+    }
+    T.TyTrace(atoms) => trace_occurs((id, atoms))
     T.TyError => false
 }
 
@@ -312,6 +399,7 @@ ty_equal (a, b) = match a {
     T.TyTuple(ea) => ty_eq_tuple((ea, b))
     T.TyFun(da, ca, ra) => ty_eq_fun((da, ca, ra, b))
     T.TySupport(sa, ia) => ty_eq_support((sa, ia, b))
+    T.TyEvidence(mid, args, tvs, body) => ty_eq_evidence((mid, args, tvs, body, b))
     T.TyTrace(ta) => ty_eq_trace((ta, b))
     T.TyError => ty_eq_error(b)
 }
@@ -364,9 +452,39 @@ ty_eq_support (sa, ia, b) = match b {
     _ => false
 }
 
-ty_eq_trace : (String, T.Ty) -> Bool
+type_binders_equal : (List<ID.TypeVarRecord>, List<ID.TypeVarRecord>) -> Bool
+type_binders_equal (Nil, Nil) = true
+type_binders_equal (Cons(a, ar), Cons(b, br)) = {
+    let ID.TypeVarRecord(av, _, ak, _) = a
+    let ID.TypeVarRecord(bv, _, bk, _) = b
+    match ID.type_var_id_equal((av, bv)) {
+        false => false
+        true => match ID.kind_equal((ak, bk)) {
+            false => false
+            true => type_binders_equal((ar, br))
+        }
+    }
+}
+type_binders_equal _ = false
+
+same_evidence_binders : (ID.MethodId, List<ID.TypeVarRecord>, ID.MethodId, List<ID.TypeVarRecord>) -> Bool
+same_evidence_binders (mid, tvs, other, otvs) = match ID.method_id_equal((mid, other)) {
+    false => false
+    true => type_binders_equal((tvs, otvs))
+}
+
+ty_eq_evidence : (ID.MethodId, List<T.Ty>, List<ID.TypeVarRecord>, T.Ty, T.Ty) -> Bool
+ty_eq_evidence (mid, args, tvs, body, other) = match other {
+    T.TyEvidence(om, oargs, otvs, obody) => match same_evidence_binders((mid, tvs, om, otvs)) {
+        false => false
+        true => ty_list_equal((Cons(body, args), Cons(obody, oargs)))
+    }
+    _ => false
+}
+
+ty_eq_trace : (List<T.TraceAtom>, T.Ty) -> Bool
 ty_eq_trace (ta, b) = match b {
-    T.TyTrace(tb) => S.equal((ta, tb))
+    T.TyTrace(tb) => trace_words_equal((ta, tb))
     _ => false
 }
 
@@ -545,6 +663,7 @@ unify_concrete (sub, ta, tb) = match ta {
     T.TyTuple(ea) => unify_tuple((sub, ea, ta, tb))
     T.TyFun(da, ca, ra) => unify_fun_rhs((sub, da, ca, ra, ta, tb))
     T.TySupport(sa, ia) => unify_support((sub, sa, ia, ta, tb))
+    T.TyEvidence(mid, args, tvs, body) => unify_evidence((sub, mid, args, tvs, body, ta, tb))
     T.TyTrace(xa) => unify_trace((sub, xa, ta, tb))
     _ => UnifyMismatch(ta, tb)
 }
@@ -632,13 +751,55 @@ unify_support (sub, sa, ia, ta, tb) = match tb {
     _ => UnifyMismatch(ta, tb)
 }
 
-unify_trace : (Subst, String, T.Ty, T.Ty) -> UnifyResult
-unify_trace (sub, xa, ta, tb) = match tb {
-    T.TyTrace(xb) => match S.equal((xa, xb)) {
+unify_evidence : (Subst, ID.MethodId, List<T.Ty>, List<ID.TypeVarRecord>, T.Ty, T.Ty, T.Ty) -> UnifyResult
+unify_evidence (sub, mid, args, tvs, body, ta, tb) = match tb {
+    T.TyEvidence(om, oargs, otvs, obody) => match same_evidence_binders((mid, tvs, om, otvs)) {
+        false => UnifyMismatch(ta, tb)
+        true => unify_evidence_body((unify_list((sub, args, oargs, ta, tb)), body, obody, ta, tb))
+    }
+    _ => UnifyMismatch(ta, tb)
+}
+
+unify_evidence_body : (UnifyResult, T.Ty, T.Ty, T.Ty, T.Ty) -> UnifyResult
+unify_evidence_body (result, body, obody, ta, tb) = match result {
+    UnifyOk(sub) => match ty_equal((apply_subst_ty((sub, body)), apply_subst_ty((sub, obody)))) {
         true => UnifyOk(sub)
         false => UnifyMismatch(ta, tb)
     }
+    _ => result
+}
+
+unify_trace : (Subst, List<T.TraceAtom>, T.Ty, T.Ty) -> UnifyResult
+unify_trace (sub, xa, ta, tb) = match tb {
+    T.TyTrace(xb) => {
+        let (left, right) = cancel_trace_prefix((xa, xb))
+        let (lrev, rrev) = cancel_trace_prefix((reverse(left), reverse(right)))
+        solve_trace_remainder((sub, reverse(lrev), reverse(rrev), ta, tb))
+    }
     _ => UnifyMismatch(ta, tb)
+}
+
+cancel_trace_prefix : (List<T.TraceAtom>, List<T.TraceAtom>) -> (List<T.TraceAtom>, List<T.TraceAtom>)
+cancel_trace_prefix (a, b) = match (a, b) {
+    (Cons(x, xs), Cons(y, ys)) => match trace_atom_equal((x, y)) {
+        true => cancel_trace_prefix((xs, ys))
+        false => (a, b)
+    }
+    _ => (a, b)
+}
+
+solve_trace_remainder : (Subst, List<T.TraceAtom>, List<T.TraceAtom>, T.Ty, T.Ty) -> UnifyResult
+solve_trace_remainder (sub, left, right, ta, tb) = match (left, right) {
+    (Nil, Nil) => UnifyOk(sub)
+    (Cons(T.TraceMeta(id), Nil), _) => bind_trace_meta((sub, id, right, ta, tb))
+    (_, Cons(T.TraceMeta(id), Nil)) => bind_trace_meta((sub, id, left, ta, tb))
+    _ => UnifyMismatch(ta, tb)
+}
+
+bind_trace_meta : (Subst, Int, List<T.TraceAtom>, T.Ty, T.Ty) -> UnifyResult
+bind_trace_meta (sub, id, word, ta, tb) = match trace_has_meta(word) {
+    true => UnifyMismatch(ta, tb)
+    false => unify_meta((sub, id, canonical_trace(word)))
 }
 
 unify_fun : (Subst, T.Ty, T.Ty, T.EffectRowTy, T.Ty, T.Ty, T.EffectRowTy) -> UnifyResult
@@ -698,8 +859,21 @@ subst_tv_ty (tsub, rsub, ty) = match ty {
     T.TyTuple(elems) => T.TyTuple(subst_tv_ty_list((tsub, rsub, elems)))
     T.TyFun(dom, cod, eff) => T.TyFun(subst_tv_ty((tsub, rsub, dom)), subst_tv_ty((tsub, rsub, cod)), subst_tv_row((tsub, rsub, eff)))
     T.TySupport(bounds, inner) => T.TySupport(bounds, subst_tv_ty((tsub, rsub, inner)))
-    T.TyTrace(t) => T.TyTrace(t)
+    T.TyEvidence(mid, args, tvs, body) => subst_evidence((tsub, rsub, mid, args, tvs, body))
+    T.TyTrace(t) => trace_apply((t, trace_subst_variable tsub, Nil))
     T.TyError => T.TyError
+}
+
+mask_evidence_binders : (List<ID.TypeVarRecord>, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>) -> (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>)
+mask_evidence_binders (tvs, tsub, rsub) = match tvs {
+    Nil => (tsub, rsub)
+    Cons(ID.TypeVarRecord(tv, _, _, _), rest) => mask_evidence_binders((rest, Cons((tv, T.TyVar(tv)), tsub), Cons((tv, T.TailRigid(tv)), rsub)))
+}
+
+subst_evidence : (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, ID.MethodId, List<T.Ty>, List<ID.TypeVarRecord>, T.Ty) -> T.Ty
+subst_evidence (tsub, rsub, mid, args, tvs, body) = {
+    let (inner_tsub, inner_rsub) = mask_evidence_binders((tvs, tsub, rsub))
+    T.TyEvidence(mid, subst_tv_ty_list((tsub, rsub, args)), tvs, subst_tv_ty((inner_tsub, inner_rsub, body)))
 }
 
 pub subst_tv_ty_list : (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, List<T.Ty>) -> List<T.Ty>
@@ -789,7 +963,7 @@ resolved_to_ty rty = match rty {
     }
     R.RTypeQualified(_, body, _) => resolved_to_ty(body)
     R.RTypeSupport(bounds, body, _) => T.TySupport(resolved_bounds_to_ty(bounds), resolved_to_ty(body))
-    R.RTypeTrace(t, _) => T.TyTrace(t)
+    R.RTypeTrace(t, _) => canonical_trace(resolved_trace_atoms(t))
 }
 
 resolved_head_to_ty : (R.ResolvedTypeRef, List<T.Ty>) -> T.Ty

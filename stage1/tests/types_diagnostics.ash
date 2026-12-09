@@ -10,7 +10,10 @@ import @stage1.resolve.ids as ID
 import @stage1.resolve.resolved as R
 import @stage1.resolve.resolve (resolve_module)
 import @stage1.types.ty as T
+import @stage1.types.env as E
 import @stage1.types.module_check as MC
+import @stage1.core.link as L
+import @stage1.core.validate as V
 
 both : (Bool, Bool) -> Bool
 both (true, true) = true
@@ -64,5 +67,15 @@ main () = {
         MC.Checked(_) => false
         MC.CheckFailed(ds) => both((has_diag_code((ds, "type.mismatch")), has_expected_and_found(ds)))
     }
-    both((ok_not_app, ok_mismatch))
+    let ok_hole = match check_src("f : Int -> Int\nf x = ?todo\n") {
+        MC.CheckFailed(_) => false
+        MC.Checked(exp) => {
+            let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag) = exp
+            match L.link_and_validate((Cons(frag, Nil), true)) {
+                V.Validated(_) => true
+                V.ValidationFailed(_) => false
+            }
+        }
+    }
+    both((both((ok_not_app, ok_mismatch)), ok_hole))
 }

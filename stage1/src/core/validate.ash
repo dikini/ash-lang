@@ -2,6 +2,7 @@
 import @builtin.integer as I
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
+import @std.core.result (Result, Ok, Err)
 import @std.core.ord (Ordering, Lt, compare_int)
 import @std.data.list (List, Nil, Cons, append, reverse)
 import @stage1.source (ByteSpan)
@@ -22,7 +23,7 @@ pub type ValidationOutcome =
     Validated(ValidatedCore)
     | ValidationFailed(List<CoreValidationError>)
 
-type ValEnv = ValEnv(C.CoreDialect, Bool, List<C.CoreCtorSig>, List<(ID.BinderId, T.Scheme)>)
+type ValEnv = ValEnv(C.CoreDialect, Bool, List<C.CoreCtorSig>, List<(ID.BinderId, T.Scheme)>, List<(ID.BinderId, ID.ImplMethodId)>)
 
 lookup_binder : (ID.BinderId, List<(ID.BinderId, T.Scheme)>) -> Option<T.Scheme>
 lookup_binder (bid, xs) = match xs {
@@ -73,6 +74,58 @@ check_ty_eq (expected, found, sp, code, msg, errs) = match U.ty_equal((expected,
     false => Cons(CoreValidationError(code, sp, msg), errs)
 }
 
+position_error : (ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+position_error (sp, errs) = Cons(CoreValidationError("core.evidence-position", sp, "Nested method scheme is outside a generated evidence position"), errs)
+
+ordinary_types : List<T.Ty> -> Bool
+ordinary_types Nil = true
+ordinary_types (Cons(ty, rest)) = match ordinary_type(ty) {
+    true => ordinary_types(rest)
+    false => false
+}
+
+ordinary_instances : List<T.EffectInstanceTy> -> Bool
+ordinary_instances Nil = true
+ordinary_instances (Cons(T.EffectInstanceTy(_, args), rest)) = match ordinary_types(args) {
+    true => ordinary_instances(rest)
+    false => false
+}
+
+ordinary_type : T.Ty -> Bool
+ordinary_type (T.TyEvidence(_, _, _, _)) = false
+ordinary_type (T.TyNominal(_, args)) = ordinary_types(args)
+ordinary_type (T.TyTuple(items)) = ordinary_types(items)
+ordinary_type (T.TyApp(head, args)) = ordinary_types(Cons(head, args))
+ordinary_type (T.TySupport(_, ty)) = ordinary_type(ty)
+ordinary_type (T.TyFun(dom, cod, T.EffectRowTy(instances, _))) = match ordinary_types(Cons(dom, Cons(cod, Nil))) {
+    true => ordinary_instances(instances)
+    false => false
+}
+ordinary_type _ = true
+
+check_ordinary_type : (T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+check_ordinary_type (ty, sp, errs) = match ordinary_type(ty) {
+    true => errs
+    false => position_error((sp, errs))
+}
+
+// Hidden evidence domains occur on the function's outer application spine.
+valid_evidence_spine : T.Ty -> Bool
+valid_evidence_spine (T.TyFun(dom, cod, T.EffectRowTy(instances, _))) = {
+    let domain_ok = match dom {
+        T.TyEvidence(_, args, Cons(_, _), body) => ordinary_types(Cons(body, args))
+        _ => ordinary_type(dom)
+    }
+    match domain_ok {
+        false => false
+        true => match ordinary_instances(instances) {
+            false => false
+            true => valid_evidence_spine(cod)
+        }
+    }
+}
+valid_evidence_spine ty = ordinary_type(ty)
+
 zip_ctor_tv_args : (List<T.Ty>, List<T.Ty>) -> List<(ID.TypeVariableId, T.Ty)>
 zip_ctor_tv_args (res_args, scrut_args) = match res_args {
     Nil => Nil
@@ -102,7 +155,7 @@ collect_pat_binders (env, pat, expected_ty, binds, errs) = {
     let prov = C.core_pat_prov(pat)
     let sp = C.prov_span(prov)
     let pty = C.core_pat_ty(pat)
-    let errs1 = check_prov((prov, errs))
+    let errs1 = check_ordinary_type((pty, sp, check_prov((prov, errs))))
     let errs2 = check_ty_eq((expected_ty, pty, sp, "core.pattern-type", "Pattern type disagrees with expected scrutinee type", errs1))
     match pat {
         C.CPatWildcard(_, _) => (binds, errs2)
@@ -114,7 +167,7 @@ collect_pat_binders (env, pat, expected_ty, binds, errs) = {
             _ => (binds, Cons(CoreValidationError("core.pattern-type", sp, "Tuple pattern must have tuple type"), errs2))
         }
         C.CPatConstructor(cid, subpats, _, _) => {
-            let ValEnv(_, _, ctors, _) = env
+            let ValEnv(_, _, ctors, _, _) = env
             match lookup_ctor((cid, ctors)) {
                 None => (binds, Cons(CoreValidationError("core.unknown-constructor", sp, "Constructor is not registered in Core program"), errs2))
                 Some(sig) => {
@@ -180,6 +233,7 @@ row_has_meta (T.EffectRowTy(_, tail)) = match tail {
 
 ty_has_error_or_meta : T.Ty -> Bool
 ty_has_error_or_meta ty = match ty {
+    T.TyTrace(atoms) => U.trace_has_meta(atoms)
     T.TyError => true
     T.TyMeta(_) => true
     T.TyNominal(_, args) => ty_list_has_error_or_meta(args)
@@ -196,6 +250,10 @@ ty_has_error_or_meta ty = match ty {
         }
     }
     T.TySupport(_, inner) => ty_has_error_or_meta(inner)
+    T.TyEvidence(_, args, _, body) => match ty_list_has_error_or_meta(args) {
+        true => true
+        false => ty_has_error_or_meta(body)
+    }
     _ => false
 }
 
@@ -203,7 +261,7 @@ check_scheme_instance : (T.Scheme, T.Ty, ByteSpan, List<CoreValidationError>) ->
 check_scheme_instance (sch, found, sp, errs) = {
     let T.Scheme(tvs, _, body_ty) = sch
     match tvs {
-        Nil => check_ty_eq((body_ty, found, sp, "core.type-mismatch", "Binder reference type disagrees with binder definition", errs))
+        Nil => check_bound_type((body_ty, found, sp, errs))
         Cons(_, _) => match ty_has_error_or_meta(found) {
             true => Cons(CoreValidationError("core.type-mismatch", sp, "Polymorphic binder reference type cannot contain TyError or unzonked TyMeta"), errs)
             false => {
@@ -215,6 +273,15 @@ check_scheme_instance (sch, found, sp, errs) = {
             }
         }
     }
+}
+
+check_bound_type : (T.Ty, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+check_bound_type (bound, found, sp, errs) = match bound {
+    T.TyEvidence(_, _, tvs, body) => match found {
+        T.TyEvidence(_, _, _, _) => check_ty_eq((bound, found, sp, "core.type-mismatch", "Forwarded evidence disagrees with binder scheme", errs))
+        _ => check_scheme_instance((T.Scheme(tvs, Nil, body), found, sp, errs))
+    }
+    _ => check_ty_eq((bound, found, sp, "core.type-mismatch", "Binder reference type disagrees with binder definition", errs))
 }
 
 validate_val : (ValEnv, C.CoreValue, List<CoreValidationError>) -> List<CoreValidationError>
@@ -229,14 +296,14 @@ validate_val (env, v, errs) = {
         C.CValBool(_, ty, _) => check_ty_eq((T.ty_bool (), ty, sp, "core.type-mismatch", "Bool literal node must have Bool type", errs1))
         C.CValUnit(ty, _) => check_ty_eq((T.ty_unit (), ty, sp, "core.type-mismatch", "Unit literal node must have Unit type", errs1))
         C.CValVar(bid, ty, _) => {
-            let ValEnv(_, _, _, binds) = env
+            let ValEnv(_, _, _, binds, _) = env
             match lookup_binder((bid, binds)) {
                 None => Cons(CoreValidationError("core.unbound-binder", sp, "Reference to unbound Core binder"), errs1)
                 Some(sch) => check_scheme_instance((sch, ty, sp, errs1))
             }
         }
         C.CValConstructor(cid, _, _) => {
-            let ValEnv(_, _, ctors, _) = env
+            let ValEnv(_, _, ctors, _, _) = env
             match lookup_ctor((cid, ctors)) {
                 None => Cons(CoreValidationError("core.unknown-constructor", sp, "Reference to unregistered constructor"), errs1)
                 Some(_) => errs1
@@ -246,32 +313,15 @@ validate_val (env, v, errs) = {
     }
 }
 
-collect_ev_tvs : (T.Ty, List<ID.TypeVarRecord>) -> List<ID.TypeVarRecord>
-collect_ev_tvs (ty, acc) = match ty {
-    T.TyVar(tv) => Cons(ID.TypeVarRecord(tv, "", ID.RKindType, ByteSpan(0, 0)), acc)
-    T.TyNominal(_, args) => collect_ev_tvs_list((args, acc))
-    T.TyApp(f, args) => collect_ev_tvs_list((args, collect_ev_tvs((f, acc))))
-    T.TyTuple(xs) => collect_ev_tvs_list((xs, acc))
-    T.TyFun(d, c, _) => collect_ev_tvs((c, collect_ev_tvs((d, acc))))
-    T.TySupport(_, inner) => collect_ev_tvs((inner, acc))
-    _ => acc
-}
-
-collect_ev_tvs_list : (List<T.Ty>, List<ID.TypeVarRecord>) -> List<ID.TypeVarRecord>
-collect_ev_tvs_list (xs, acc) = match xs {
-    Nil => acc
-    Cons(x, rest) => collect_ev_tvs_list((rest, collect_ev_tvs((x, acc))))
-}
-
 validate_lambda : (ValEnv, ID.BinderId, String, T.Ty, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
 validate_lambda (env, param_bid, param_name, param_ty, body, lam_ty, sp, errs) = {
-    let ValEnv(d, da, ctors, binds) = env
-    let param_sch = match S.equal((param_name, "$ev")) {
-        true => T.Scheme(collect_ev_tvs((param_ty, Nil)), Nil, param_ty)
-        false => T.mono_scheme(param_ty)
+    let ValEnv(d, da, ctors, binds, methods) = env
+    let param_sch = T.mono_scheme(param_ty)
+    let env2 = ValEnv(d, da, ctors, Cons((param_bid, param_sch), binds), methods)
+    let errs1 = match S.equal((param_name, "$ev")) {
+        true => validate_global_body((env2, body, errs))
+        false => validate_expr((env2, body, check_ordinary_type((param_ty, sp, errs))))
     }
-    let env2 = ValEnv(d, da, ctors, Cons((param_bid, param_sch), binds))
-    let errs1 = validate_expr((env2, body, errs))
     let body_ty = C.core_expr_ty(body)
     match lam_ty {
         T.TyFun(dom, cod, _) => {
@@ -297,11 +347,11 @@ validate_arms (env, scrut_ty, res_ty, arms, errs) = match arms {
     Nil => errs
     Cons(arm, rest) => {
         let C.CoreMatchArm(pat, body, prov) = arm
-        let ValEnv(d, da, ctors, binds) = env
+        let ValEnv(d, da, ctors, binds, methods) = env
         let sp = C.prov_span(prov)
         let errs1 = check_prov((prov, errs))
         let (binds2, errs2) = collect_pat_binders((env, pat, scrut_ty, binds, errs1))
-        let errs3 = validate_expr((ValEnv(d, da, ctors, binds2), body, errs2))
+        let errs3 = validate_expr((ValEnv(d, da, ctors, binds2, methods), body, errs2))
         let errs4 = check_ty_eq((res_ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Match arm body type disagrees with match result type", errs3))
         validate_arms((env, scrut_ty, res_ty, rest, errs4))
     }
@@ -331,33 +381,142 @@ validate_rec_defs (env, defs, errs) = match defs {
 
 validate_app : (ValEnv, C.CoreExpr, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
 validate_app (env, callee, arg, res_ty, sp, errs) = {
-    let errs1 = validate_expr((env, callee, errs))
-    let errs2 = validate_expr((env, arg, errs1))
+    let errs1 = validate_callee((env, callee, errs))
     match C.core_expr_ty(callee) {
         T.TyFun(dom, cod, _) => {
+            let errs2 = match dom {
+                T.TyEvidence(_, _, _, _) => validate_evidence_argument((env, arg, errs1))
+                _ => validate_expr((env, arg, errs1))
+            }
             let errs3 = check_ty_eq((dom, C.core_expr_ty(arg), sp, "core.application-type", "Application argument type disagrees with callee domain", errs2))
             check_ty_eq((cod, res_ty, sp, "core.application-type", "Application result type disagrees with callee codomain", errs3))
         }
-        _ => Cons(CoreValidationError("core.application-type", sp, "Application callee does not have a function type"), errs2)
+        _ => Cons(CoreValidationError("core.application-type", sp, "Application callee does not have a function type"), validate_expr((env, arg, errs1)))
     }
+}
+
+validate_evidence_callee : (ValEnv, C.CoreExpr, List<CoreValidationError>) -> List<CoreValidationError>
+validate_evidence_callee (env, expr, errs) = match expr {
+    C.CExprVal(C.CValVar(bid, _, prov)) => {
+        let ValEnv(_, _, _, binds, _) = env
+        match lookup_binder((bid, binds)) {
+            Some(T.Scheme(_, _, bound)) => match ordinary_type(bound) {
+                true => validate_node((env, expr, position_error((C.prov_span(prov), errs))))
+                false => validate_node((env, expr, errs))
+            }
+            None => validate_expr((env, expr, errs))
+        }
+    }
+    C.CExprApp(_, _, _, _) => validate_node((env, expr, errs))
+    _ => validate_expr((env, expr, errs))
+}
+
+validate_callee : (ValEnv, C.CoreExpr, List<CoreValidationError>) -> List<CoreValidationError>
+validate_callee (env, expr, errs) = {
+    let ty = C.core_expr_ty(expr)
+    match ordinary_type(ty) {
+        true => validate_node((env, expr, errs))
+        false => match valid_evidence_spine(ty) {
+            false => validate_expr((env, expr, errs))
+            true => validate_evidence_callee((env, expr, errs))
+        }
+    }
+}
+
+validate_evidence_argument : (ValEnv, C.CoreExpr, List<CoreValidationError>) -> List<CoreValidationError>
+validate_evidence_argument (env, expr, errs) = {
+    let ValEnv(_, _, _, binds, _) = env
+    match expr {
+        C.CExprEvidence(_, _, _, _) => validate_node((env, expr, errs))
+        C.CExprVal(C.CValVar(bid, _, _)) => match lookup_binder((bid, binds)) {
+            Some(T.Scheme(Nil, Nil, T.TyEvidence(_, _, _, _))) => validate_node((env, expr, errs))
+            _ => validate_expr((env, expr, errs))
+        }
+        _ => validate_expr((env, expr, errs))
+    }
+}
+
+validate_global_body : (ValEnv, C.CoreExpr, List<CoreValidationError>) -> List<CoreValidationError>
+validate_global_body (env, expr, errs) = match expr {
+    C.CExprVal(C.CValLambda(_, name, _, _, ty, prov)) => match S.equal((name, "$ev")) {
+        true => match valid_evidence_spine(ty) {
+            true => validate_node((env, expr, errs))
+            false => validate_node((env, expr, position_error((C.prov_span(prov), errs))))
+        }
+        false => validate_expr((env, expr, errs))
+    }
+    _ => validate_expr((env, expr, errs))
 }
 
 validate_op : (ValEnv, C.CoreOpFamily, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
 validate_op (env, op, sp, errs) = {
-    let ValEnv(dialect, _, _, _) = env
+    let ValEnv(dialect, _, _, _, _) = env
     let errs1 = match dialect {
         C.DialectPure => Cons(CoreValidationError("core.dialect-violation", sp, "Effect operation node is not permitted in DialectPure"), errs)
         C.DialectEffectful => errs
     }
-    let C.OpEffectRequest(_, _, _, arg_opt) = op
+    let C.OpEffectRequest(_, args, _, arg_opt) = op
+    let errs2 = match ordinary_types(args) {
+        true => errs1
+        false => position_error((sp, errs1))
+    }
     match arg_opt {
-        None => errs1
-        Some(arg) => validate_expr((env, arg, errs1))
+        None => errs2
+        Some(arg) => validate_expr((env, arg, errs2))
+    }
+}
+
+method_at_binder : (ID.BinderId, ID.ImplMethodId, List<(ID.BinderId, ID.ImplMethodId)>) -> Bool
+method_at_binder (bid, method, methods) = match methods {
+    Nil => false
+    Cons((owner, installed), rest) => match ID.binder_id_equal((owner, bid)) {
+        true => impl_method_equal((method, installed))
+        false => method_at_binder((bid, method, rest))
+    }
+}
+
+impl_method_equal : (ID.ImplMethodId, ID.ImplMethodId) -> Bool
+impl_method_equal (ID.ImplMethodId(impl_id, mid), ID.ImplMethodId(other, other_mid)) = match ID.impl_id_equal((impl_id, other)) {
+    true => ID.method_id_equal((mid, other_mid))
+    false => false
+}
+
+evidence_producer : C.CoreExpr -> Option<ID.BinderId>
+evidence_producer (C.CExprVal(C.CValVar(bid, _, _))) = Some(bid)
+evidence_producer (C.CExprApp(callee, _, _, _)) = evidence_producer(callee)
+evidence_producer _ = None
+
+check_evidence_producer : (ValEnv, ID.ImplMethodId, C.CoreExpr, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+check_evidence_producer (ValEnv(_, _, _, _, methods), method, expr, sp, errs) = match evidence_producer(expr) {
+    Some(bid) => match method_at_binder((bid, method, methods)) {
+        true => errs
+        false => Cons(CoreValidationError("core.evidence-producer", sp, "Adapter references a different implementation method"), errs)
+    }
+    None => Cons(CoreValidationError("core.evidence-producer", sp, "Adapter must apply prerequisites to a checked implementation method"), errs)
+}
+
+validate_evidence : (ValEnv, ID.ImplMethodId, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+validate_evidence (env, method, expr, ty, sp, errs) = {
+    let ID.ImplMethodId(_, mid) = method
+    let errs1 = validate_expr((env, expr, errs))
+    let errs2 = check_evidence_producer((env, method, expr, sp, errs1))
+    match ty {
+        T.TyEvidence(expected, _, Cons(_, _), body) => match ID.method_id_equal((mid, expected)) {
+            true => check_ty_eq((body, C.core_expr_ty(expr), sp, "core.type-mismatch", "Evidence abstraction body disagrees with its method scheme", errs2))
+            false => Cons(CoreValidationError("core.evidence-producer", sp, "Evidence abstracts the wrong method"), errs2)
+        }
+        _ => Cons(CoreValidationError("core.type-mismatch", sp, "Evidence abstraction requires a polymorphic method scheme"), errs2)
     }
 }
 
 pub validate_expr : (ValEnv, C.CoreExpr, List<CoreValidationError>) -> List<CoreValidationError>
 validate_expr (env, e, errs) = {
+    let sp = C.prov_span(C.core_expr_prov(e))
+    validate_node((env, e, check_ordinary_type((C.core_expr_ty(e), sp, errs))))
+}
+
+validate_node : (ValEnv, C.CoreExpr, List<CoreValidationError>) -> List<CoreValidationError>
+validate_node (env, e, errs) = {
     let prov = C.core_expr_prov(e)
     let sp = C.prov_span(prov)
     let errs1 = check_prov((prov, errs))
@@ -368,17 +527,18 @@ validate_expr (env, e, errs) = {
             check_ty_eq((T.TyTuple(elem_tys), ty, sp, "core.type-mismatch", "Tuple expression type disagrees with element types", errs2))
         }
         C.CExprApp(callee, arg, ty, _) => validate_app((env, callee, arg, ty, sp, errs1))
+        C.CExprEvidence(method, body, ty, _) => validate_evidence((env, method, body, ty, sp, errs1))
         C.CExprInfix(_, lhs, rhs, _, _) => validate_expr((env, rhs, validate_expr((env, lhs, errs1))))
         C.CExprLet(pat, rhs, body, ty, _) => {
-            let ValEnv(d, da, ctors, binds) = env
+            let ValEnv(d, da, ctors, binds, methods) = env
             let errs2 = validate_expr((env, rhs, errs1))
             let (binds2, errs3) = collect_pat_binders((env, pat, C.core_expr_ty(rhs), binds, errs2))
-            let errs4 = validate_expr((ValEnv(d, da, ctors, binds2), body, errs3))
+            let errs4 = validate_expr((ValEnv(d, da, ctors, binds2, methods), body, errs3))
             check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Let expression type disagrees with body type", errs4))
         }
         C.CExprLetRec(defs, body, ty, _) => {
-            let ValEnv(d, da, ctors, binds) = env
-            let env2 = ValEnv(d, da, ctors, collect_rec_binds((defs, binds)))
+            let ValEnv(d, da, ctors, binds, methods) = env
+            let env2 = ValEnv(d, da, ctors, collect_rec_binds((defs, binds)), methods)
             let errs2 = validate_rec_defs((env2, defs, errs1))
             let errs3 = validate_expr((env2, body, errs2))
             check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Let-rec expression type disagrees with body type", errs3))
@@ -397,7 +557,7 @@ validate_expr (env, e, errs) = {
         }
         C.CExprHole(_, _, _) => errs1
         C.CExprAssume(_, _) => {
-            let ValEnv(_, deny_assumed, _, _) = env
+            let ValEnv(_, deny_assumed, _, _, _) = env
             match deny_assumed {
                 true => Cons(CoreValidationError("core.assumed-denied", sp, "Explicit assumption is rejected under deny_assumed admission"), errs1)
                 false => errs1
@@ -407,11 +567,21 @@ validate_expr (env, e, errs) = {
     }
 }
 
+collect_global_methods : (List<C.CoreGlobal>, List<(ID.BinderId, ID.ImplMethodId)>) -> List<(ID.BinderId, ID.ImplMethodId)>
+collect_global_methods (globals, acc) = match globals {
+    Nil => acc
+    Cons(C.CoreImplementationMethod(method, global), rest) => {
+        let C.GlobalFields(bid, _, _, _, _, _) = C.global_fields(global)
+        collect_global_methods((rest, Cons((bid, method), acc)))
+    }
+    Cons(_, rest) => collect_global_methods((rest, acc))
+}
+
 collect_global_binds : (List<C.CoreGlobal>, List<(ID.BinderId, T.Scheme)>) -> List<(ID.BinderId, T.Scheme)>
 collect_global_binds (gs, acc) = match gs {
     Nil => acc
     Cons(g, rest) => {
-        let C.CoreGlobal(bid, _, sch, _, _, _) = g
+        let C.GlobalFields(bid, _, sch, _, _, _) = C.global_fields(g)
         collect_global_binds((rest, Cons((bid, sch), acc)))
     }
 }
@@ -420,11 +590,11 @@ validate_globals : (ValEnv, List<C.CoreGlobal>, List<CoreValidationError>) -> Li
 validate_globals (env, gs, errs) = match gs {
     Nil => errs
     Cons(g, rest) => {
-        let C.CoreGlobal(_, _, sch, body, _, prov) = g
+        let C.GlobalFields(_, _, sch, body, _, prov) = C.global_fields(g)
         let T.Scheme(_, _, ty) = sch
         let sp = C.prov_span(prov)
         let errs1 = check_prov((prov, errs))
-        let errs2 = validate_expr((env, body, errs1))
+        let errs2 = validate_global_body((env, body, errs1))
         let errs3 = check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Global body type disagrees with declared scheme body", errs2))
         validate_globals((env, rest, errs3))
     }
@@ -594,10 +764,70 @@ validate_program (prog, deny_assumed) = {
     let C.CoreProgram(dialect, ctors, globals, _) = prog
     let all_ctors = append((ctors, append((builtin_core_ctors (), machine_core_ctors ()))))
     let binds = append((collect_global_binds((globals, Nil)), builtin_core_binds ()))
-    let env = ValEnv(dialect, deny_assumed, all_ctors, binds)
+    let methods = collect_global_methods((globals, Nil))
+    let env = ValEnv(dialect, deny_assumed, all_ctors, binds, methods)
     let errs = reverse(validate_globals((env, globals, Nil)))
     match errs {
         Nil => Validated(ValidatedCore(prog))
         Cons(_, _) => ValidationFailed(errs)
+    }
+}
+
+
+/// Checks the production Unit application against the independently validated binder table.
+validate_entry_call : (ValidatedCore, ID.BinderId, T.Ty, ByteSpan) -> Result<List<CoreValidationError>, C.CoreExpr>
+validate_entry_call (vc, bid, result_ty, sp) = {
+    let ValidatedCore(program) = vc
+    let C.CoreProgram(dialect, ctors, globals, _) = program
+    let all_ctors = append((ctors, append((builtin_core_ctors (), machine_core_ctors ()))))
+    let binds = append((collect_global_binds((globals, Nil)), builtin_core_binds ()))
+    let env = ValEnv(dialect, false, all_ctors, binds, collect_global_methods((globals, Nil)))
+    let prov = C.CoreProvenance(sp, C.OriginSynthetic)
+    let unit_ty = T.ty_unit ()
+    let main_ty = T.ty_fun_pure((unit_ty, result_ty))
+    let main_ref = C.CExprVal(C.CValVar(bid, main_ty, prov))
+    let arg = C.CExprVal(C.CValUnit(unit_ty, prov))
+    let entry = C.CExprApp(main_ref, arg, result_ty, prov)
+    match reverse(validate_expr((env, entry, Nil))) {
+        Nil => Ok(entry)
+        errs => Err(errs)
+    }
+}
+
+
+find_linked_main : (List<C.CoreGlobal>, ID.ModuleId) -> Option<C.CoreGlobal>
+find_linked_main (globals, mid) = match globals {
+    Nil => None
+    Cons(g, rest) => {
+        let C.GlobalFields(bid, name, _, _, _, _) = C.global_fields(g)
+        let ID.BinderId(owner, _) = bid
+        match ID.module_id_equal((owner, mid)) {
+            false => find_linked_main((rest, mid))
+            true => match S.equal((name, "main")) {
+                true => Some(g)
+                false => find_linked_main((rest, mid))
+            }
+        }
+    }
+}
+
+/// Produces the validated Unit application used by the native run path.
+pub validate_module_entry : (ValidatedCore, ID.ModuleId) -> Result<List<CoreValidationError>, C.CoreExpr>
+validate_module_entry (vc, mid) = {
+    let ValidatedCore(program) = vc
+    let C.CoreProgram(_, _, globals, _) = program
+    match find_linked_main((globals, mid)) {
+        None => Err(Cons(CoreValidationError("core.missing-entry", ByteSpan(0, 0), "The admitted main binder is absent"), Nil))
+        Some(g) => validate_linked_main((vc, g))
+    }
+}
+
+validate_linked_main : (ValidatedCore, C.CoreGlobal) -> Result<List<CoreValidationError>, C.CoreExpr>
+validate_linked_main (vc, g) = {
+    let C.GlobalFields(bid, _, scheme, _, _, prov) = C.global_fields(g)
+    let sp = C.prov_span(prov)
+    match scheme {
+        T.Scheme(Nil, Nil, T.TyFun(_, cod, _)) => validate_entry_call((vc, bid, cod, sp))
+        _ => Err(Cons(CoreValidationError("core.type-mismatch", sp, "The admitted main must be an ordinary monomorphic function"), Nil))
     }
 }

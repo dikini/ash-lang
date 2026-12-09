@@ -110,5 +110,14 @@ test_global_const_and_large_div () = {
     both((ok_eval, both((ok_str, ok_ho))))
 }
 
+test_canonical_observation : Unit -> Bool
+test_canonical_observation () = {
+    let nt = FM.empty_name_table ()
+    let text = "a\0\né héllo 世界😀"
+    let bytes = S.to_utf8("a\0\n")
+    let v = EV.VTuple(Cons(EV.VString(text), Cons(EV.VBytes(bytes), Nil)))
+    S.equal((FM.format_value((nt, v)), "(\"a\\0\\ne\\u{301} héllo 世界😀\", [97, 0, 10])"))
+}
+
 main : Unit -> Bool
-main () = both((test_closure_and_scope (), both((test_let_rec_and_newtype_format (), test_global_const_and_large_div ()))))
+main () = both((test_canonical_observation (), both((test_closure_and_scope (), both((test_let_rec_and_newtype_format (), test_global_const_and_large_div ()))))))

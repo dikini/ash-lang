@@ -112,6 +112,68 @@ main () = handle (Read<Box>) using (run) {
 """
 
 
+LATE_ORDINARY_KEY = """interface IRead<H, E, A> {
+    read : (H, Unit, E -> A) -> A
+}
+
+effect Read<E> handler<H, A> uses IRead<H, E, A>
+
+impl IRead<Unit, Bool, Int> {
+    read ((), (), k) = k true
+}
+
+pick<E> : Unit -> E ! {Read<E>} where IRead<Unit, E, Int>
+using (Read<E> : Unit) answering Int
+pick () = perform Read<E>.read ()
+
+finish : Int -> Int
+finish value = value
+
+run : ((Unit, Int -> Int) -> Int) -> Int
+run body = body ((), finish)
+
+main : Unit -> Int
+main () = handle (Read<Bool>) using (run) {
+    let b = pick ()
+    match b {
+        true => 41
+        false => 42
+    }
+}
+"""
+
+LATE_HANDLER_RESULT = """interface IRead<H, E, A> {
+    read : (H, Unit, E -> A) -> A
+}
+
+effect Read<E> handler<H, A> uses IRead<H, E, A>
+
+impl IRead<Unit, Bool, Bool> {
+    read ((), (), k) = k true
+}
+
+pick<E> : Unit -> E ! {Read<E>} where IRead<Unit, E, E>
+using (Read<E> : Unit) answering E
+pick () = perform Read<E>.read ()
+
+finish<A> : A -> A
+finish value = value
+
+run<A> : ((Unit, A -> A) -> A) -> A
+run body = body ((), finish)
+
+main : Unit -> Int
+main () = {
+    let b = handle matching (IRead.read) using (run) {
+        pick ()
+    }
+    match b {
+        true => 41
+        false => 42
+    }
+}
+"""
+
 def verify(path, *, value=None, reason=None, forbidden=None):
     observed = json.loads(subprocess.check_output([ASH1, "run", path], text=True))
     if reason is None:
@@ -127,7 +189,58 @@ def verify(path, *, value=None, reason=None, forbidden=None):
 def main():
     restricted = ROOT / "tests/fixtures/interface-effects/coalesced_restricted.ash"
     verify(restricted, reason="type.value-usage")
+    determined = ROOT / "tests/fixtures/interface-effects/determined_shared_scope.ash"
+    determined_source = determined.read_text()
+    determined_value = {"value": "(41, 41) : (Int, Int)"}
+    verify(determined, **determined_value)
+    exact_selectors = "(Pass<Bool>, Pass<Int>)"
+    scoped_body = """    handle (Pass<Bool>, Pass<Int>) using (run) {
+        match branch {
+            true => ask (convert (1))
+            false => perform Pass<Int>.pass (0)
+        }
+    }
+"""
     cases = [
+        ("late-ordinary-key", LATE_ORDINARY_KEY, {"value": "41 : Int"}),
+        ("late-handler-result-key", LATE_HANDLER_RESULT, {"value": "41 : Int"}),
+        ("late-predicate-key", LATE_ORDINARY_KEY.replace(
+            "handle (Read<Bool>) using", "handle matching (IRead.read) using",
+        ), {"value": "41 : Int"}),
+        ("determined-reversed-selectors", determined_source.replace(
+            exact_selectors, "(Pass<Int>, Pass<Bool>)",
+        ), determined_value),
+        ("determined-literal", determined_source.replace(
+            "true => ask (convert (1))", "true => ask true",
+        ), determined_value),
+        ("determined-local", determined_source.replace(
+            "true => ask (convert (1))",
+            "true => {\n                let converted = convert (1)\n                ask converted\n            }",
+        ), determined_value),
+        ("determined-typed-local", determined_source.replace(
+            "true => ask (convert (1))",
+            "true => {\n                let converted : Bool = convert (1)\n                ask converted\n            }",
+        ), determined_value),
+        ("determined-qualified-predicate", determined_source.replace(
+            "handle " + exact_selectors, "handle matching (IPass.pass : Bool, IPass.pass : Int)",
+        ).replace(
+            "((Handler, Int -> Int) -> Int)", "((Handler, Handler, Int -> Int) -> Int)",
+        ).replace(
+            "body (Handler(41), finish)", "body (Handler(41), Handler(41), finish)",
+        ), determined_value),
+        ("determined-predicate", determined_source.replace(
+            scoped_body,
+            "    handle matching (IPass.pass) using (run) {\n        ask (convert (1))\n    }\n",
+        ), determined_value),
+        ("determined-no-source", determined_source.replace(
+            "impl Convert<Int, Bool>", "impl Convert<Bool, Bool>",
+        ), {"reason": "constraint.ambiguous"}),
+        ("determined-conflict", determined_source.replace(
+            exact_selectors, "(Pass<Int>)",
+        ).replace(
+            "true => ask (convert (1))",
+            "true => {\n                let converted : Int = convert (1)\n                ask converted\n            }",
+        ), {"reason": "constraint.determination-conflict"}),
         ("coalesced", restricted.read_text().replace("affine ", ""), {"value": "42 : Int"}),
         ("bound-call-keys", FIXED + PREDICATE_LET, {"value": "42 : Int"}),
         ("pattern-call-keys", FIXED + PREDICATE_MATCH, {"value": "42 : Int"}),
@@ -148,8 +261,23 @@ def main():
         }),
     ]
     with TemporaryDirectory() as directory:
+        root = Path(directory)
+        start = determined_source.index("interface Convert")
+        end = determined_source.index("ask<E>")
+        conversion = determined_source[start:end].replace(
+            "interface Convert", "pub interface Convert",
+        ).replace(
+            "impl Convert", "pub impl Convert",
+        )
+        (root / "conversion.ash").write_text(conversion)
+        (root / "facade.ash").write_text("pub import conversion (Convert, convert, impl Convert)\n")
+        cases.append((
+            "determined-reexport",
+            "import facade (convert, impl Convert)\n" + determined_source[:start] + determined_source[end:],
+            determined_value,
+        ))
         for name, source, expected in cases:
-            path = Path(directory) / f"{name}.ash"
+            path = root / f"{name}.ash"
             path.write_text(source)
             verify(path, **expected)
 

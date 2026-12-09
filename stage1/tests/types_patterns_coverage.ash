@@ -45,8 +45,8 @@ list_has_code (ds, code) = match ds {
 main : Unit -> Bool
 main () = {
     let nonex_match = "no prelude\ntype Color =\n    Red\n    | Green\nf : Color -> Int\nf c = match c {\n    Red => 1\n}\n"
-    let t1 = has_code((check_src(nonex_match), "type.non-exhaustive"))
+    let t1 = has_code((check_src(nonex_match), "coverage.non-exhaustive"))
     let red_both = "no prelude\nf : Bool -> Int\nf _ = 1\nf true = 2\ng : Bool -> Int\ng b = match b {\n    _ => 1\n    false => 2\n}\n"
-    let t2 = has_code((check_src(red_both), "type.redundant-pattern"))
+    let t2 = has_code((check_src(red_both), "coverage.redundant-case"))
     both((t1, t2))
 }

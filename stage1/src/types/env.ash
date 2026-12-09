@@ -3,7 +3,7 @@ import @builtin.integer as I
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
 import @std.core.ord (Ordering, Lt, compare_int)
-import @std.data.list (List, Nil, Cons, append)
+import @std.data.list (List, Nil, Cons, append, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
@@ -20,7 +20,9 @@ pub type NominalInfo = NominalInfo(ID.NominalId, Bool, List<ID.TypeVarRecord>, L
 pub type MethodInfo = MethodInfo(ID.MethodId, ID.InterfaceId, String, List<ID.TypeVarRecord>, List<ID.TypeVarRecord>, T.Ty)
 
 /// Interface prerequisite (`implies`) record: `(child_iface, child_tvs, parent_constraint)`.
-pub type ImpliesInfo = ImpliesInfo(ID.InterfaceId, List<ID.TypeVarRecord>, T.ConstraintTy)
+pub type InterfaceRule =
+    ImpliesInfo(ID.InterfaceId, List<ID.TypeVarRecord>, T.ConstraintTy)
+    | Determines(ID.InterfaceId, List<Bool>)
 
 /// Implementation typing record with deterministic route ranks from `ImplFact` and lowered method binders.
 pub type ImplInfo = ImplInfo(ID.ImplId, ID.InterfaceId, List<ID.TypeVarRecord>, List<T.Ty>, List<T.ConstraintTy>, Int, Int, Int, List<(ID.MethodId, ID.BinderId)>)
@@ -41,15 +43,22 @@ pub type CheckedModuleExport = CheckedModuleExport(
     List<NominalInfo>,
     List<CtorInfo>,
     List<MethodInfo>,
-    List<ImpliesInfo>,
+    List<InterfaceRule>,
     List<ImplInfo>,
     List<EffectOpInfo>,
     List<(ID.BinderId, T.Scheme)>,
     C.CoreModuleFragment
 )
 
-/// A checked request or fixed call supplied this exact key through the slot binder.
+/// An installed slot and its checked key, handler type and runtime binder.
+pub type ActiveSlot = ActiveSlot(ID.EffectId, List<T.Ty>, T.Ty, ID.BinderId)
+
+/// A checked use, unresolved fixed slot, or enclosing exact-selector audit.
 pub type HandlerUse = HandlerUse(ID.BinderId, T.EffectInstanceTy)
+    | PendingSlot(ID.BinderId, T.EffectInstanceTy, T.Ty, List<ActiveSlot>, ByteSpan)
+    | ExactSelectorAudit(List<T.EffectInstanceTy>, List<ID.BinderId>, ByteSpan)
+    | ProbedCallKeys(ByteSpan, List<T.EffectInstanceTy>)
+    | OpenPredicate
 
 /// Elaboration state includes the native effect dialect flag and checked local handler uses.
 pub type CheckState = CheckState(ID.ModuleId, U.Subst, Int, Int, List<T.ConstraintTy>, List<T.TypeDiagnostic>, Bool, (Bool, List<HandlerUse>))
@@ -60,18 +69,19 @@ pub type TypeEnv = TypeEnv(
     List<NominalInfo>,
     List<CtorInfo>,
     List<MethodInfo>,
-    List<ImpliesInfo>,
+    List<InterfaceRule>,
     List<ImplInfo>,
     List<EffectOpInfo>,
     List<ID.NominalId>,
-    T.EffectRowTy
+    T.EffectRowTy,
+    ((List<T.ConstraintTy>, Option<T.ConstraintTy>), Bool, List<HandlerUse>)
 )
 
 pub init_state : ID.ModuleId -> CheckState
 init_state mid = CheckState(mid, U.empty_subst (), 1, 100000, Nil, Nil, false, (false, Nil))
 
 pub empty_env : Unit -> TypeEnv
-empty_env () = TypeEnv(Nil, Nil, Nil, Nil, Nil, Nil, Nil, Nil, T.pure_row ())
+empty_env () = TypeEnv(Nil, Nil, Nil, Nil, Nil, Nil, Nil, Nil, T.pure_row (), ((Nil, None), false, Nil))
 
 // --- CheckState helpers ---
 
@@ -102,10 +112,13 @@ state_handler_uses st = {
 }
 
 pub record_handler_use : (CheckState, ID.BinderId, T.EffectInstanceTy) -> CheckState
-record_handler_use (st, bid, key) = {
-    let CheckState(mid, sub, nm, nb, wanted, diags, assumed, effects) = st
+record_handler_use (st, bid, key) = add_handler_use((st, HandlerUse(bid, key)))
+
+pub add_handler_use : (CheckState, HandlerUse) -> CheckState
+add_handler_use (st, event) = {
+    let CheckState(mid, sub, nm, nb, ws, ds, ua, effects) = st
     let (native, uses) = effects
-    CheckState(mid, sub, nm, nb, wanted, diags, assumed, (native, Cons(HandlerUse(bid, key), uses)))
+    CheckState(mid, sub, nm, nb, ws, ds, ua, (native, Cons(event, uses)))
 }
 
 pub set_subst : (CheckState, U.Subst) -> CheckState
@@ -147,7 +160,7 @@ add_wanted (st, c) = {
 pub add_wanted_list : (CheckState, List<T.ConstraintTy>) -> CheckState
 add_wanted_list (st, cs) = {
     let CheckState(mid, sub, nm, nb, ws, ds, ua, ue) = st
-    CheckState(mid, sub, nm, nb, append((cs, ws)), ds, ua, ue)
+    CheckState(mid, sub, nm, nb, append((reverse(cs), ws)), ds, ua, ue)
 }
 
 pub mark_assumed : CheckState -> CheckState
@@ -179,10 +192,30 @@ unify_or_diag (st, expected, found, sp, help) = {
     let sub = state_subst(st)
     match U.unify((sub, expected, found)) {
         U.UnifyOk(sub2) => set_subst((st, sub2))
-        U.UnifyMismatch(ta, tb) => add_diag((st, T.diag_mismatch(("type.mismatch", sp, ta, tb, help))))
+        U.UnifyMismatch(_, _) => add_diag((st, T.diag_mismatch(("type.mismatch", sp, U.apply_subst_ty((sub, expected)), U.apply_subst_ty((sub, found)), help))))
         U.UnifyOccurs(_, tb) => add_diag((st, T.diag_mismatch(("type.occurs-check", sp, expected, tb, "Recursive infinite type is not permitted"))))
         U.UnifyRowMismatch(_, _) => add_diag((st, T.diag_mismatch(("type.effect-row-mismatch", sp, expected, found, "Effect rows are incompatible"))))
     }
+}
+
+/// Adds a callee label to an argument's own type mismatch.
+pub label_argument_mismatch : (CheckState, ByteSpan, ByteSpan) -> CheckState
+label_argument_mismatch (st, arg, callee) = {
+    let CheckState(mid, sub, nm, nb, ws, ds, ua, effects) = st
+    CheckState(mid, sub, nm, nb, ws, label_matching_diag((ds, arg, callee)), ua, effects)
+}
+
+label_matching_diag : (List<T.TypeDiagnostic>, ByteSpan, ByteSpan) -> List<T.TypeDiagnostic>
+label_matching_diag (ds, arg, callee) = match ds {
+    Cons(T.TypeDiagnostic(reason, sp, Nil, expected, found, help), rest) => {
+        let ByteSpan(start, stop) = arg
+        let ByteSpan(lo, hi) = sp
+        match (S.equal((reason, "type.mismatch")), I.equal((start, lo)), I.equal((stop, hi))) {
+            (true, true, true) => Cons(T.TypeDiagnostic(reason, sp, Cons(callee, Nil), expected, found, help), rest)
+            _ => ds
+        }
+    }
+    _ => ds
 }
 
 pub unify_rows_or_diag : (CheckState, T.EffectRowTy, T.EffectRowTy, ByteSpan, String) -> CheckState
@@ -198,75 +231,114 @@ unify_rows_or_diag (st, expected, found, sp, help) = {
 
 pub env_bind : (TypeEnv, ID.BinderId, T.Scheme) -> TypeEnv
 env_bind (env, bid, sch) = {
-    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row) = env
-    TypeEnv(Cons((bid, sch), bs), ns, cs, ms, imp_pre, imps, ops, scopes, row)
+    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope) = env
+    TypeEnv(Cons((bid, sch), bs), ns, cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope)
 }
 
 pub env_bind_many : (TypeEnv, List<(ID.BinderId, T.Scheme)>) -> TypeEnv
 env_bind_many (env, new_bs) = {
-    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row) = env
-    TypeEnv(append((new_bs, bs)), ns, cs, ms, imp_pre, imps, ops, scopes, row)
+    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope) = env
+    TypeEnv(append((new_bs, bs)), ns, cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope)
 }
 
 pub env_add_nominal : (TypeEnv, NominalInfo) -> TypeEnv
 env_add_nominal (env, ni) = {
-    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row) = env
-    TypeEnv(bs, Cons(ni, ns), cs, ms, imp_pre, imps, ops, scopes, row)
+    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope) = env
+    TypeEnv(bs, Cons(ni, ns), cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope)
 }
 
 pub env_add_ctor : (TypeEnv, CtorInfo) -> TypeEnv
 env_add_ctor (env, ci) = {
-    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row) = env
-    TypeEnv(bs, ns, Cons(ci, cs), ms, imp_pre, imps, ops, scopes, row)
+    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope) = env
+    TypeEnv(bs, ns, Cons(ci, cs), ms, imp_pre, imps, ops, scopes, row, evidence_scope)
 }
 
 pub env_add_method : (TypeEnv, MethodInfo) -> TypeEnv
 env_add_method (env, mi) = {
-    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row) = env
-    TypeEnv(bs, ns, cs, Cons(mi, ms), imp_pre, imps, ops, scopes, row)
+    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope) = env
+    TypeEnv(bs, ns, cs, Cons(mi, ms), imp_pre, imps, ops, scopes, row, evidence_scope)
 }
 
 pub env_add_impl : (TypeEnv, ImplInfo) -> TypeEnv
 env_add_impl (env, ii) = {
-    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row) = env
-    TypeEnv(bs, ns, cs, ms, imp_pre, Cons(ii, imps), ops, scopes, row)
+    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope) = env
+    TypeEnv(bs, ns, cs, ms, imp_pre, Cons(ii, imps), ops, scopes, row, evidence_scope)
 }
 
-pub env_add_implies : (TypeEnv, ImpliesInfo) -> TypeEnv
-env_add_implies (env, imp) = {
-    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row) = env
-    TypeEnv(bs, ns, cs, ms, Cons(imp, imp_pre), imps, ops, scopes, row)
+pub env_add_interface_rule : (TypeEnv, InterfaceRule) -> TypeEnv
+env_add_interface_rule (env, imp) = {
+    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope) = env
+    TypeEnv(bs, ns, cs, ms, Cons(imp, imp_pre), imps, ops, scopes, row, evidence_scope)
 }
 
-pub env_implies : TypeEnv -> List<ImpliesInfo>
-env_implies (TypeEnv(_, _, _, _, imp_pre, _, _, _, _)) = imp_pre
+pub env_interface_rules : TypeEnv -> List<InterfaceRule>
+env_interface_rules (TypeEnv(_, _, _, _, imp_pre, _, _, _, _, _)) = imp_pre
 
 pub env_add_eff_op : (TypeEnv, EffectOpInfo) -> TypeEnv
 env_add_eff_op (env, oi) = {
-    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row) = env
-    TypeEnv(bs, ns, cs, ms, imp_pre, imps, Cons(oi, ops), scopes, row)
+    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope) = env
+    TypeEnv(bs, ns, cs, ms, imp_pre, imps, Cons(oi, ops), scopes, row, evidence_scope)
 }
 
 pub env_push_scope : (TypeEnv, ID.NominalId) -> TypeEnv
 env_push_scope (env, sid) = {
-    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row) = env
-    TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, Cons(sid, scopes), row)
+    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope) = env
+    TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, Cons(sid, scopes), row, evidence_scope)
 }
 
 pub env_with_row : (TypeEnv, T.EffectRowTy) -> TypeEnv
 env_with_row (env, row) = {
-    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, _) = env
-    TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row)
+    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, _, evidence_scope) = env
+    TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope)
 }
 
 pub env_row : TypeEnv -> T.EffectRowTy
-env_row (TypeEnv(_, _, _, _, _, _, _, _, row)) = row
+env_row (TypeEnv(_, _, _, _, _, _, _, _, row, _)) = row
 
 pub env_impls : TypeEnv -> List<ImplInfo>
-env_impls (TypeEnv(_, _, _, _, _, imps, _, _, _)) = imps
+env_impls (TypeEnv(_, _, _, _, _, imps, _, _, _, _)) = imps
+
+pub env_with_evidence_scope : (TypeEnv, List<T.ConstraintTy>, Option<T.ConstraintTy>) -> TypeEnv
+env_with_evidence_scope (env, givens, current) = {
+    let TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, context) = env
+    let (_, probing, hints) = context
+    TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, ((givens, current), probing, hints))
+}
+
+pub env_evidence_scope : TypeEnv -> (List<T.ConstraintTy>, Option<T.ConstraintTy>)
+env_evidence_scope (TypeEnv(_, _, _, _, _, _, _, _, _, context)) = {
+    let (evidence_scope, _, _) = context
+    evidence_scope
+}
+
+pub env_for_handler_probe : TypeEnv -> TypeEnv
+env_for_handler_probe env = {
+    let TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, context) = env
+    let (evidence_scope, _, hints) = context
+    TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, (evidence_scope, true, hints))
+}
+
+pub env_is_handler_probe : TypeEnv -> Bool
+env_is_handler_probe (TypeEnv(_, _, _, _, _, _, _, _, _, context)) = {
+    let (_, probing, _) = context
+    probing
+}
+
+pub env_with_handler_hints : (TypeEnv, List<HandlerUse>) -> TypeEnv
+env_with_handler_hints (env, hints) = {
+    let TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, context) = env
+    let (evidence_scope, probing, _) = context
+    TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, (evidence_scope, probing, hints))
+}
+
+pub env_handler_hints : TypeEnv -> List<HandlerUse>
+env_handler_hints (TypeEnv(_, _, _, _, _, _, _, _, _, context)) = {
+    let (_, _, hints) = context
+    hints
+}
 
 pub env_ctors : TypeEnv -> List<CtorInfo>
-env_ctors (TypeEnv(_, _, cs, _, _, _, _, _, _)) = cs
+env_ctors (TypeEnv(_, _, cs, _, _, _, _, _, _, _)) = cs
 
 lookup_binder_list : (ID.BinderId, List<(ID.BinderId, T.Scheme)>) -> Option<T.Scheme>
 lookup_binder_list (bid, xs) = match xs {
@@ -281,7 +353,7 @@ lookup_binder_list (bid, xs) = match xs {
 }
 
 pub lookup_binder : (TypeEnv, ID.BinderId) -> Option<T.Scheme>
-lookup_binder (TypeEnv(bs, _, _, _, _, _, _, _, _), bid) = lookup_binder_list((bid, bs))
+lookup_binder (TypeEnv(bs, _, _, _, _, _, _, _, _, _), bid) = lookup_binder_list((bid, bs))
 
 lookup_ctor_list : (ID.ConstructorId, List<CtorInfo>) -> Option<CtorInfo>
 lookup_ctor_list (cid, xs) = match xs {
@@ -296,7 +368,7 @@ lookup_ctor_list (cid, xs) = match xs {
 }
 
 pub lookup_ctor : (TypeEnv, ID.ConstructorId) -> Option<CtorInfo>
-lookup_ctor (TypeEnv(_, _, cs, _, _, _, _, _, _), cid) = lookup_ctor_list((cid, cs))
+lookup_ctor (TypeEnv(_, _, cs, _, _, _, _, _, _, _), cid) = lookup_ctor_list((cid, cs))
 
 lookup_nominal_list : (ID.NominalId, List<NominalInfo>) -> Option<NominalInfo>
 lookup_nominal_list (nid, xs) = match xs {
@@ -311,7 +383,7 @@ lookup_nominal_list (nid, xs) = match xs {
 }
 
 pub lookup_nominal : (TypeEnv, ID.NominalId) -> Option<NominalInfo>
-lookup_nominal (TypeEnv(_, ns, _, _, _, _, _, _, _), nid) = lookup_nominal_list((nid, ns))
+lookup_nominal (TypeEnv(_, ns, _, _, _, _, _, _, _, _), nid) = lookup_nominal_list((nid, ns))
 
 lookup_method_list : (ID.MethodId, List<MethodInfo>) -> Option<MethodInfo>
 lookup_method_list (mid, xs) = match xs {
@@ -326,7 +398,7 @@ lookup_method_list (mid, xs) = match xs {
 }
 
 pub lookup_method : (TypeEnv, ID.MethodId) -> Option<MethodInfo>
-lookup_method (TypeEnv(_, _, _, ms, _, _, _, _, _), mid) = lookup_method_list((mid, ms))
+lookup_method (TypeEnv(_, _, _, ms, _, _, _, _, _, _), mid) = lookup_method_list((mid, ms))
 
 lookup_method_by_name_list : (ID.InterfaceId, String, List<MethodInfo>) -> Option<MethodInfo>
 lookup_method_by_name_list (iid, name, xs) = match xs {
@@ -344,7 +416,7 @@ lookup_method_by_name_list (iid, name, xs) = match xs {
 }
 
 pub lookup_method_by_name : (TypeEnv, ID.InterfaceId, String) -> Option<MethodInfo>
-lookup_method_by_name (TypeEnv(_, _, _, ms, _, _, _, _, _), iid, name) = lookup_method_by_name_list((iid, name, ms))
+lookup_method_by_name (TypeEnv(_, _, _, ms, _, _, _, _, _, _), iid, name) = lookup_method_by_name_list((iid, name, ms))
 
 lookup_effect_handler_list : (ID.EffectId, List<EffectOpInfo>) -> Option<(List<ID.TypeVarRecord>, ID.TypeVarRecord, ID.TypeVarRecord, ID.InterfaceId, List<T.Ty>)>
 lookup_effect_handler_list (eid, xs) = match xs {
@@ -359,7 +431,7 @@ lookup_effect_handler_list (eid, xs) = match xs {
 }
 
 pub lookup_effect_handler : (TypeEnv, ID.EffectId) -> Option<(List<ID.TypeVarRecord>, ID.TypeVarRecord, ID.TypeVarRecord, ID.InterfaceId, List<T.Ty>)>
-lookup_effect_handler (TypeEnv(_, _, _, _, _, _, ops, _, _), eid) = lookup_effect_handler_list((eid, ops))
+lookup_effect_handler (TypeEnv(_, _, _, _, _, _, ops, _, _, _), eid) = lookup_effect_handler_list((eid, ops))
 
 lookup_fixed_callable_list : (ID.BinderId, List<EffectOpInfo>) -> Option<(List<ID.TypeVarRecord>, List<FixedSlotInfo>, T.Ty)>
 lookup_fixed_callable_list (bid, xs) = match xs {
@@ -374,7 +446,7 @@ lookup_fixed_callable_list (bid, xs) = match xs {
 }
 
 pub lookup_fixed_callable : (TypeEnv, ID.BinderId) -> Option<(List<ID.TypeVarRecord>, List<FixedSlotInfo>, T.Ty)>
-lookup_fixed_callable (TypeEnv(_, _, _, _, _, _, ops, _, _), bid) = lookup_fixed_callable_list((bid, ops))
+lookup_fixed_callable (TypeEnv(_, _, _, _, _, _, ops, _, _, _), bid) = lookup_fixed_callable_list((bid, ops))
 
 fixed_slot_handler_tys : List<FixedSlotInfo> -> List<T.Ty>
 fixed_slot_handler_tys slots = match slots {
@@ -439,7 +511,7 @@ lookup_impl_method_list (imp_id, mid, imps) = match imps {
 
 /// Looks up the lowered `CoreGlobal` binder ID for `(impl_id, method_id)`.
 pub lookup_impl_method : (TypeEnv, ID.ImplId, ID.MethodId) -> Option<ID.BinderId>
-lookup_impl_method (TypeEnv(_, _, _, _, _, imps, _, _, _), imp_id, mid) = lookup_impl_method_list((imp_id, mid, imps))
+lookup_impl_method (TypeEnv(_, _, _, _, _, imps, _, _, _, _), imp_id, mid) = lookup_impl_method_list((imp_id, mid, imps))
 
 lookup_impl_info_list : (ID.ImplId, List<ImplInfo>) -> Option<ImplInfo>
 lookup_impl_info_list (imp_id, imps) = match imps {
@@ -455,7 +527,7 @@ lookup_impl_info_list (imp_id, imps) = match imps {
 
 /// Looks up the `ImplInfo` record for `imp_id`.
 pub lookup_impl_info : (TypeEnv, ID.ImplId) -> Option<ImplInfo>
-lookup_impl_info (TypeEnv(_, _, _, _, _, imps, _, _, _), imp_id) = lookup_impl_info_list((imp_id, imps))
+lookup_impl_info (TypeEnv(_, _, _, _, _, imps, _, _, _, _), imp_id) = lookup_impl_info_list((imp_id, imps))
 
 insert_method_ordered : (MethodInfo, List<MethodInfo>) -> List<MethodInfo>
 insert_method_ordered (mi, xs) = match xs {
@@ -487,27 +559,58 @@ collect_iface_methods (iid, ms, acc) = match ms {
 
 /// Returns all methods declared by `iid` in interface declaration order.
 pub methods_for_interface : (TypeEnv, ID.InterfaceId) -> List<MethodInfo>
-methods_for_interface (TypeEnv(_, _, _, ms, _, _, _, _, _), iid) = collect_iface_methods((iid, ms, Nil))
+methods_for_interface (TypeEnv(_, _, _, ms, _, _, _, _, _, _), iid) = collect_iface_methods((iid, ms, Nil))
 
 /// Installs verified dependency exports into the typing environment (AD-0006).
 pub install_exports : (TypeEnv, List<CheckedModuleExport>) -> TypeEnv
 install_exports (env, exports) = match exports {
     Nil => env
     Cons(exp, rest) => {
-        let CheckedModuleExport(_, _, ns, cs, ms, imp_pre, imps, ops, bs, _) = exp
-        let TypeEnv(ebs, ens, ecs, ems, epre, eimps, eops, scopes, row) = env
+        let CheckedModuleExport(_, _, ns, cs, ms, imp_pre, _, ops, bs, _) = exp
+        let TypeEnv(ebs, ens, ecs, ems, epre, eimps, eops, scopes, row, evidence_scope) = env
         let env2 = TypeEnv(
             append((bs, ebs)),
             append((ns, ens)),
             append((cs, ecs)),
             append((ms, ems)),
             append((imp_pre, epre)),
-            append((imps, eimps)),
+            eimps,
             append((ops, eops)),
             scopes,
-            row
+            row,
+            evidence_scope
         )
         install_exports((env2, rest))
+    }
+}
+
+// A re-export routes to the defining checked record in the dependency graph.
+find_exported_impl : (ID.ImplId, List<CheckedModuleExport>) -> Option<ImplInfo>
+find_exported_impl (id, exports) = match exports {
+    Nil => None
+    Cons(exp, rest) => {
+        let CheckedModuleExport(_, _, _, _, _, _, imps, _, _, _) = exp
+        match lookup_impl_info_list((id, imps)) {
+            None => find_exported_impl((id, rest))
+            found => found
+        }
+    }
+}
+
+/// Installs the resolver's deduplicated effective selections in the caller's environment.
+pub install_selected_impls : (TypeEnv, List<CheckedModuleExport>, List<ID.ImplFact>) -> TypeEnv
+install_selected_impls (env, exports, facts) = match facts {
+    Nil => env
+    Cons(fact, rest) => {
+        let ID.ImplFact(id, _, _, hops, rank, order) = fact
+        let next = match find_exported_impl((id, exports)) {
+            None => env
+            Some(info) => {
+                let ImplInfo(_, iface, params, args, reqs, _, _, _, methods) = info
+                env_add_impl((env, ImplInfo(id, iface, params, args, reqs, hops, rank, order, methods)))
+            }
+        }
+        install_selected_impls((next, exports, rest))
     }
 }
 

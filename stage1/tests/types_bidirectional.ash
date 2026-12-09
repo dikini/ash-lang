@@ -40,8 +40,8 @@ check_origins gs = match gs {
     Cons(g1, rest) => match rest {
         Nil => false
         Cons(g2, _) => {
-            let C.CoreGlobal(_, _, _, _, _, p1) = g1
-            let C.CoreGlobal(_, _, _, _, _, p2) = g2
+            let C.GlobalFields(_, _, _, _, _, p1) = C.global_fields(g1)
+            let C.GlobalFields(_, _, _, _, _, p2) = C.global_fields(g2)
             let C.CoreProvenance(_, o1) = p1
             let C.CoreProvenance(_, o2) = p2
             both((origin_is_eq(o1), origin_is_inline(o2)))

@@ -24,6 +24,12 @@ pub type SupportBoundTy =
 /// Semantic interface constraint `I<T1, ...>` with causal source span.
 pub type ConstraintTy = ConstraintTy(ID.InterfaceId, List<Ty>, ByteSpan)
 
+/// One element of a canonical trace word.
+pub type TraceAtom =
+    TraceEvent(ID.NominalId)
+    | TraceVariable(ID.TypeVariableId)
+    | TraceMeta(Int)
+
 /// Semantic monotype distinct from surface `ResolvedType`.
 pub type Ty =
     TyPrim(A.PrimitiveType)
@@ -34,7 +40,8 @@ pub type Ty =
     | TyTuple(List<Ty>)
     | TyFun(Ty, Ty, EffectRowTy)
     | TySupport(List<SupportBoundTy>, Ty)
-    | TyTrace(String)
+    | TyEvidence(ID.MethodId, List<Ty>, List<ID.TypeVarRecord>, Ty)
+    | TyTrace(List<TraceAtom>)
     | TyError
 
 /// Rank-1 polymorphic constrained type scheme.

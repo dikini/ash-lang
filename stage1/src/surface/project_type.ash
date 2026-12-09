@@ -145,9 +145,10 @@ project_type (tokens, node) = {
     let nodes = U.child_nodes(elems)
     let idxs = U.child_tokens(elems)
     let sp = U.node_span((tokens, node))
-    match S.equal((k, "Type")) {
-        true => project_type_node((tokens, nodes, sp))
-        false => project_type_1((tokens, k, nodes, idxs, sp))
+    match kind {
+        C.Type => project_type_node((tokens, nodes, idxs, sp))
+        C.TraceLiteral => A.TypeTrace(project_trace_events((tokens, elems)), sp)
+        _ => project_type_1((tokens, k, nodes, idxs, sp))
     }
 }
 
@@ -170,20 +171,48 @@ project_parenthesized_type (tokens, nodes, sp) = match U.find_child_kind((nodes,
 }
 
 project_type_2 : (List<T.Token>, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
-project_type_2 (tokens, k, nodes, idxs, sp) = match S.equal((k, "ParenthesizedType")) {
+project_type_2 (tokens, k, nodes, _, sp) = match S.equal((k, "ParenthesizedType")) {
     true => project_parenthesized_type((tokens, nodes, sp))
     false => match S.equal((k, "TupleType")) {
         true => A.TypeTuple(project_types((tokens, U.filter_child_kind((nodes, "Type")))), sp)
-        false => match S.equal((k, "TraceLiteral")) {
-            true => A.TypeTrace(U.first_string_token((tokens, idxs)), sp)
-            false => A.TypePrimitive(A.PrimUnit, sp)
+        false => A.TypePrimitive(A.PrimUnit, sp)
+    }
+}
+
+project_trace_events : (List<T.Token>, List<C.ConcreteElement>) -> List<A.NameRef>
+project_trace_events (tokens, elems) = match elems {
+    Nil => Nil
+    Cons(e, rest) => match e {
+        C.Node(node) => Cons(U.project_qualified_name((tokens, node)), project_trace_events((tokens, rest)))
+        C.TokenIndex(i) => match U.token_kind_at((tokens, i)) {
+            T.UpperIdentifier(name) => {
+                let sn = A.SpannedName(name, U.token_span_at((tokens, i)), A.SourceContext)
+                Cons(A.Unqualified(sn), project_trace_events((tokens, rest)))
+            }
+            _ => project_trace_events((tokens, rest))
+        }
+        _ => project_trace_events((tokens, rest))
+    }
+}
+
+project_trace_parts : (List<T.Token>, List<C.ConcreteNode>) -> List<A.TypeExpr>
+project_trace_parts (tokens, nodes) = match nodes {
+    Nil => Nil
+    Cons(node, rest) => match U.node_kind_is((node, "AtomicType")) {
+        true => Cons(project_type((tokens, node)), project_trace_parts((tokens, rest)))
+        false => match U.node_kind_is((node, "QualifiedType")) {
+            true => Cons(project_type((tokens, node)), project_trace_parts((tokens, rest)))
+            false => project_trace_parts((tokens, rest))
         }
     }
 }
 
-project_type_node : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.TypeExpr
-project_type_node (tokens, nodes, sp) = {
-    let base = project_type_base((tokens, nodes, sp))
+project_type_node : (List<T.Token>, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
+project_type_node (tokens, nodes, idxs, sp) = {
+    let base = match U.has_token_tag((tokens, idxs, "PlusPlus")) {
+        true => A.TypeTraceConcat(project_trace_parts((tokens, nodes)), sp)
+        false => project_type_base((tokens, nodes, sp))
+    }
     let inner = match U.find_child_kind((nodes, "Type")) {
         Some(ret_node) => {
             let eff = match U.find_child_kind((nodes, "EffectRow")) {

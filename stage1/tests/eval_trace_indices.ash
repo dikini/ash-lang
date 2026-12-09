@@ -11,6 +11,8 @@ import @stage1.resolve.ids as ID
 import @stage1.resolve.resolved as R
 import @stage1.resolve.resolve (resolve_module)
 import @stage1.types.module_check as MC
+import @stage1.types.ty as T
+import @stage1.types.unify as U
 import @stage1.core.link as L
 import @stage1.core.validate as Val
 import @stage1.eval.value as EV
@@ -37,13 +39,24 @@ check_and_validate rm = match MC.check_resolved_module((EntryModule("t.ash"), rm
     }
 }
 
+expected_plan_type : Unit -> T.Ty
+expected_plan_type () = {
+    let mid = ID.ModuleId(1)
+    let r = T.TraceEvent(ID.NominalId(mid, 1, false))
+    let s = T.TraceEvent(ID.NominalId(mid, 2, false))
+    T.TyNominal(ID.NominalId(mid, 3, false), Cons(T.TyTrace(Cons(r, Cons(s, Cons(r, Nil)))), Nil))
+}
+
 main : Unit -> Bool
 main () = {
-    let src = "index event R\ntype P<T : Trace> = P(Int)\ns<T : Trace> : P<[R] ++ T> -> P<T>\ns (P(n)) = P(n)\nmain : Unit -> P<[R]>\nmain () = P 42\n"
+    let src = "index event R\nindex event S\ntype P<T : Trace> = P(Int)\nmain : Unit -> P<[R] ++ [S, R]>\nmain () = P 42\n"
     match compile_src(src) {
         None => false
         Some(vc) => match M.eval_main((vc, 500)) {
-            M.MainEvalOk(EV.VConstructor(_, Some(EV.VInt(n))), _, _, _) => I.equal((n, 42))
+            M.MainEvalOk(EV.VConstructor(_, Some(EV.VInt(n))), ty, _, _) => match I.equal((n, 42)) {
+                true => U.ty_equal((expected_plan_type (), ty))
+                false => false
+            }
             _ => false
         }
     }

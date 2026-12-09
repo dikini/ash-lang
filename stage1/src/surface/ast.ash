@@ -95,7 +95,8 @@ pub type TypeExpr =
     | TypeUsage(TypeExpr, ByteSpan)
     | TypeSupport(List<SupportBound>, TypeExpr, ByteSpan)
     | TypeAuthority(List<AuthorityStep>, TypeExpr, ByteSpan)
-    | TypeTrace(String, ByteSpan)
+    | TypeTrace(List<NameRef>, ByteSpan)
+    | TypeTraceConcat(List<TypeExpr>, ByteSpan)
 
 /// Surface patterns.
 pub type Pattern =
@@ -249,13 +250,13 @@ pub type SyntaxRhs =
 pub type Decl =
     DeclType(Visibility, SpannedName, List<TypeParam>, List<ConstructorDecl>, List<SpannedName>, ByteSpan)
     | DeclNewtype(Visibility, SpannedName, List<TypeParam>, SpannedName, TypeExpr, List<SpannedName>, ByteSpan)
-    | DeclInterface(Visibility, SpannedName, List<TypeParam>, List<SpannedName>, List<InterfaceApp>, List<InterfaceMethod>, List<LawInstance>, ByteSpan)
+    | DeclInterface(Visibility, SpannedName, List<TypeParam>, Option<(List<SpannedName>, List<SpannedName>)>, List<InterfaceApp>, List<InterfaceMethod>, List<LawInstance>, ByteSpan)
     | DeclEffect(Visibility, SpannedName, List<TypeParam>, List<EffectOperation>, Option<EffectHandlerSpec>, ByteSpan)
     | DeclImpl(Visibility, List<TypeParam>, Bool, InterfaceApp, List<InterfaceApp>, List<Equation>, List<LawInstance>, ByteSpan)
     | DeclGlobal(Visibility, GlobalPresentation, SpannedName, List<TypeParam>, Bool, TypeExpr, List<InterfaceApp>, Contract, List<Equation>, ByteSpan)
     | DeclForeignLibrary(Visibility, SpannedName, List<ForeignMember>, ByteSpan)
     | DeclForeignAbstract(Visibility, SpannedName, List<TypeParam>, ByteSpan)
-    | DeclIndex(Visibility, SpannedName, ByteSpan)
+    | DeclIndex(Visibility, SpannedName, Bool, ByteSpan)
     | DeclLaw(Visibility, SpannedName, List<TypeParam>, List<TypedBinder>, Proposition, ByteSpan)
     | DeclLawProof(Visibility, SpannedName, LawInstance, List<SpannedName>, ByteSpan)
     | DeclSyntax(Visibility, SyntaxStyle, SpannedName, List<SyntaxMatcherPart>, SyntaxRhs, ByteSpan)

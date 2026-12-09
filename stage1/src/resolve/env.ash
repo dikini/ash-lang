@@ -219,7 +219,7 @@ find_nom_exp : (List<ID.NominalExport>, String) -> Option<ID.NominalExport>
 find_nom_exp (noms, name) = match noms {
     Nil => None
     Cons(e, rest) => {
-        let ID.NominalExport(n, _, _, _, _, _) = e
+        let ID.NominalExport(n, _, _, _, _, _, _) = e
         match S.equal((n, name)) {
             true => Some(e)
             false => find_nom_exp((rest, name))
@@ -428,7 +428,13 @@ install_name_item (env, summary, target, alias_opt, sp) = {
 
 try_import_type : (ResolveEnv, ID.ModuleSummary, String, String, ByteSpan) -> (ResolveEnv, Bool)
 try_import_type (env, summary, src_name, local_name, sp) = match summary_find_nominal((summary, src_name)) {
-    Some(ID.NominalExport(_, nid, _, params, _, _)) => (define_module_type((env, local_name, TNominal(nid, ID.nominal_kind(ID.parameter_kinds(params))), sp, true)), true)
+    Some(ID.NominalExport(_, nid, _, params, _, is_event, _)) => {
+        let kind = match is_event {
+            true => ID.RKindEvent
+            false => ID.nominal_kind(ID.parameter_kinds(params))
+        }
+        (define_module_type((env, local_name, TNominal(nid, kind), sp, true)), true)
+    }
     None => try_import_interface_or_effect((env, summary, src_name, local_name, sp))
 }
 
@@ -647,7 +653,7 @@ reexport_type_channels : (ID.ModuleSummary, String, String, ByteSpan, ReexportAc
 reexport_type_channels (summary, src_name, local_name, sp, acc) = {
     let ReexportAcc(ns, cs, ifs, ms, es, gs) = acc
     let ns1 = match summary_find_nominal((summary, src_name)) {
-        Some(ID.NominalExport(_, nid, opq, tvs, ncs, _)) => Cons(ID.NominalExport(local_name, nid, opq, tvs, ncs, sp), ns)
+        Some(ID.NominalExport(_, nid, opq, tvs, ncs, is_event, _)) => Cons(ID.NominalExport(local_name, nid, opq, tvs, ncs, is_event, sp), ns)
         None => ns
     }
     let ifs1 = match summary_find_interface((summary, src_name)) {

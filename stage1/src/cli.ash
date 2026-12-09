@@ -25,6 +25,10 @@ import @stage1.diff_json (encode_lex_json_chunks, encode_parse_json_chunks, enco
 import @stage1.parse.parser (parse)
 import @stage1.module.header as H
 import @stage1.module.diag as LD
+import @stage1.module.diagnostic_render as DR
+import @stage1.resolve.ids as ID
+import @stage1.core.core as C
+import @stage1.core.validate as Val
 import @stage1.eval.value as EV
 import @stage1.eval.machine as M
 import @stage1.eval.format as FM
@@ -33,7 +37,7 @@ import @stage1.eval.format as FM
 pub type Command =
     CmdLex(String)
     | CmdParse(String, Bool)
-    | CmdRun(String, List<H.RootConfig>)
+    | CmdRun(String, List<H.RootConfig>, Bool)
     | CmdUsage(String)
 
 read_forwarded_args : (Int, List<String>) -> List<String> ! {Env}
@@ -92,7 +96,7 @@ parse_subcommand_2 : (String, List<String>) -> Command
 parse_subcommand_2 (sub, rest) = match S.equal((sub, "parse")) {
     true => parse_parse_args(rest)
     false => match S.equal((sub, "run")) {
-        true => parse_run_args((rest, None, Nil))
+        true => parse_run_args((rest, None, Nil, false))
         false => CmdUsage("ash1: unsupported subcommand (supported: lex, parse, run)\n")
     }
 }
@@ -169,37 +173,52 @@ parse_root_spec spec = match split_byte((spec, 61)) {
     _ => None
 }
 
-parse_run_args : (List<String>, Option<String>, List<H.RootConfig>) -> Command
-parse_run_args (args, path_opt, roots) = match args {
+run_usage : Unit -> Command
+run_usage () = CmdUsage("usage: ash1 run <file> [--root name=path]... [--message-format human]\n")
+
+parse_run_args : (List<String>, Option<String>, List<H.RootConfig>, Bool) -> Command
+parse_run_args (args, path_opt, roots, human) = match args {
     Nil => match path_opt {
-        Some(p) => CmdRun(p, reverse(roots))
-        None => CmdUsage("usage: ash1 run <file> [--root name=path]...\n")
+        Some(p) => CmdRun(p, reverse(roots), human)
+        None => run_usage ()
     }
     Cons(arg, rest) => match S.equal((arg, "--root")) {
-        true => parse_run_root_arg((rest, path_opt, roots))
-        false => parse_run_positional((arg, rest, path_opt, roots))
-    }
-}
-
-parse_run_root_arg : (List<String>, Option<String>, List<H.RootConfig>) -> Command
-parse_run_root_arg (args, path_opt, roots) = match args {
-    Nil => CmdUsage("usage: ash1 run <file> [--root name=path]...\n")
-    Cons(spec, rest) => match parse_root_spec(spec) {
-        None => CmdUsage("usage: ash1 run <file> [--root name=path]...\n")
-        Some(rc) => parse_run_args((rest, path_opt, Cons(rc, roots)))
-    }
-}
-
-parse_run_positional : (String, List<String>, Option<String>, List<H.RootConfig>) -> Command
-parse_run_positional (arg, rest, path_opt, roots) = match B.at((S.to_utf8(arg), 0)) {
-    B.ByteAt(byte) => match I.equal((byte, 45)) {
-        true => CmdUsage("usage: ash1 run <file> [--root name=path]...\n")
-        false => match path_opt {
-            None => parse_run_args((rest, Some(arg), roots))
-            Some(_) => CmdUsage("usage: ash1 run <file> [--root name=path]...\n")
+        true => parse_run_root_arg((rest, path_opt, roots, human))
+        false => match S.equal((arg, "--message-format")) {
+            true => parse_run_format_arg((rest, path_opt, roots, human))
+            false => parse_run_positional((arg, rest, path_opt, roots, human))
         }
     }
-    _ => CmdUsage("usage: ash1 run <file> [--root name=path]...\n")
+}
+
+parse_run_format_arg : (List<String>, Option<String>, List<H.RootConfig>, Bool) -> Command
+parse_run_format_arg (args, path, roots, human) = match (human, args) {
+    (false, Cons(format, rest)) => match S.equal((format, "human")) {
+        true => parse_run_args((rest, path, roots, true))
+        false => run_usage ()
+    }
+    _ => run_usage ()
+}
+
+parse_run_root_arg : (List<String>, Option<String>, List<H.RootConfig>, Bool) -> Command
+parse_run_root_arg (args, path_opt, roots, human) = match args {
+    Nil => run_usage ()
+    Cons(spec, rest) => match parse_root_spec(spec) {
+        None => run_usage ()
+        Some(rc) => parse_run_args((rest, path_opt, Cons(rc, roots), human))
+    }
+}
+
+parse_run_positional : (String, List<String>, Option<String>, List<H.RootConfig>, Bool) -> Command
+parse_run_positional (arg, rest, path_opt, roots, human) = match B.at((S.to_utf8(arg), 0)) {
+    B.ByteAt(byte) => match I.equal((byte, 45)) {
+        true => run_usage ()
+        false => match path_opt {
+            None => parse_run_args((rest, Some(arg), roots, human))
+            Some(_) => run_usage ()
+        }
+    }
+    _ => run_usage ()
 }
 
 /// Resolves the current working directory via `Env.cwd ()`.
@@ -231,7 +250,7 @@ normalize_diag_paths : (String, List<LD.LoadDiagnostic>) -> List<LD.LoadDiagnost
 normalize_diag_paths (cwd, ds) = match ds {
     Nil => Nil
     Cons(d, rest) => {
-        let LD.LoadDiagnostic(reason, resp, prim_opt) = d
+        let (reason, resp, prim_opt) = LD.diagnostic_fields(d)
         let prim2 = match prim_opt {
             None => None
             Some((p, sp)) => Some((strip_cwd_prefix((cwd, p)), sp))
@@ -240,18 +259,67 @@ normalize_diag_paths (cwd, ds) = match ds {
     }
 }
 
-/// Evaluates a loaded Stage-1 compilation outcome and encodes `ash-diff` schema v1 `run` JSON chunks,
-/// stripping `cwd` prefix from diagnostic primary paths when non-empty.
+run_observation : LD.LoadOutcome -> (Int, String, List<LD.LoadDiagnostic>)
+run_observation loaded = match loaded {
+    LD.LoadFailed(code, ds) => (code, "", ds)
+    LD.LoadOk(vc, nt, entry_mid, entry_path, _) => observe_admitted_entry((vc, nt, entry_mid, entry_path))
+}
+
+/// Evaluates the compiled entry and encodes the normalized run JSON.
 pub encode_loaded_run_with_cwd : (LD.LoadOutcome, String) -> List<Bytes>
-encode_loaded_run_with_cwd (loaded, cwd) = match loaded {
-    LD.LoadFailed(code, ds) => encode_run_json_chunks((code, "", normalize_diag_paths((cwd, ds))))
-    LD.LoadOk(vc, nt, entry_mid, entry_path, entry_len) => {
-        let rel_entry = strip_cwd_prefix((cwd, entry_path))
-        match M.eval_entry_main_default((vc, entry_mid)) {
-            M.MainEvalOk(rv, ty, _, _) => encode_run_json_chunks((0, FM.format_result((nt, rv, ty)), Nil))
-            M.MainMissing => encode_run_json_chunks((1, "", Cons(LD.LoadDiagnostic("entry.missing-main", "source", Some((rel_entry, ByteSpan(0, entry_len)))), Nil)))
-            M.MainEvalFailed(EV.RuntimeFailure(code, sp, _), _, _) => encode_run_json_chunks((1, "", Cons(LD.LoadDiagnostic(code, "runtime", Some((rel_entry, sp))), Nil)))
+encode_loaded_run_with_cwd (loaded, cwd) = {
+    let (code, output, diags) = run_observation(loaded)
+    encode_run_json_chunks((code, output, normalize_diag_paths((cwd, diags))))
+}
+
+human_diagnostics : (String, List<LD.LoadDiagnostic>) -> List<Bytes>
+human_diagnostics (cwd, diags) = match diags {
+    Nil => Nil
+    Cons(diag, rest) => Cons(S.to_utf8(human_diagnostic((cwd, diag))), human_diagnostics((cwd, rest)))
+}
+
+human_diagnostic : (String, LD.LoadDiagnostic) -> String
+human_diagnostic (cwd, diag) = {
+    let (reason, _, primary) = LD.diagnostic_fields(diag)
+    let prefix = match primary {
+        Some((path, _)) => concat((strip_cwd_prefix((cwd, path)), ":"))
+        None => ""
+    }
+    match diag {
+        LD.LoadTypeDiagnostic(_, context, names, detail) => {
+            let message = DR.render_type_diagnostic((context, names, detail))
+            let end = concat(("\nreason: ", concat((reason, "\n"))))
+            concat((prefix, concat((message, end))))
         }
+        _ => concat((prefix, concat((" ", concat((reason, "\n"))))))
+    }
+}
+
+/// Renders a human observation and its program exit status.
+pub encode_loaded_run_human : (LD.LoadOutcome, String) -> (Int, List<Bytes>)
+encode_loaded_run_human (loaded, cwd) = {
+    let (code, output, diags) = run_observation(loaded)
+    match diags {
+        Nil => (code, Cons(S.to_utf8(concat((output, "\n"))), Nil))
+        _ => (code, human_diagnostics((cwd, diags)))
+    }
+}
+
+observe_admitted_entry : (Val.ValidatedCore, FM.NameTable, ID.ModuleId, String) -> (Int, String, List<LD.LoadDiagnostic>)
+observe_admitted_entry (vc, nt, entry_mid, path) = match Val.validate_module_entry((vc, entry_mid)) {
+    Ok(entry) => match M.eval_validated_expr((vc, entry, 200000)) {
+        EV.EvalOk(rv, _, _) => (0, FM.format_result((nt, rv, C.core_expr_ty(entry))), Nil)
+        EV.EvalFailed(EV.RuntimeFailure(code, sp, _), _, _) => (1, "", Cons(LD.LoadDiagnostic(code, "runtime", Some((path, sp))), Nil))
+    }
+    Err(errors) => (1, "", entry_core_diagnostics((path, errors)))
+}
+
+entry_core_diagnostics : (String, List<Val.CoreValidationError>) -> List<LD.LoadDiagnostic>
+entry_core_diagnostics (path, errors) = match errors {
+    Nil => Nil
+    Cons(error, rest) => {
+        let Val.CoreValidationError(reason, sp, _) = error
+        Cons(LD.LoadDiagnostic(reason, "compiler", Some((path, sp))), entry_core_diagnostics((path, rest)))
     }
 }
 

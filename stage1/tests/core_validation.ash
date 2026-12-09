@@ -1,6 +1,7 @@
 //! Pure tests for independent Core validation, malformed-Core rejection, and validated transforms (AD-0007).
 import @builtin.string as S
 import @std.core.option (None, Some)
+import @std.core.ord (sub_int)
 import @std.data.list (List, Nil, Cons)
 import @stage1.source (ByteSpan)
 import @stage1.resolve.ids as ID
@@ -40,6 +41,88 @@ list_has_code (errs, code) = match errs {
 is_valid : V.ValidationOutcome -> Bool
 is_valid (V.Validated(_)) = true
 is_valid (V.ValidationFailed(_)) = false
+
+test_evidence_admission : Unit -> Bool
+test_evidence_admission () = {
+    let owner = ID.ModuleId(2)
+    let iface = ID.InterfaceId(owner, 1)
+    let mid = ID.MethodId(iface, 1)
+    let impl_method = ID.ImplMethodId(ID.ImplId(owner, 1), mid)
+    let wrong_impl_method = ID.ImplMethodId(ID.ImplId(owner, 2), mid)
+    let bid = ID.BinderId(owner, 1)
+    let wrong_bid = ID.BinderId(owner, 2)
+    let local_bid = ID.BinderId(owner, 3)
+    let consumer_bid = ID.BinderId(owner, 4)
+    let ev_bid = ID.BinderId(owner, 5)
+    let sp = ByteSpan(0, 1)
+    let prov = C.CoreProvenance(sp, C.OriginExpr)
+    let tv = ID.TypeVariableId(owner, 1)
+    let ev_tv = ID.TypeVariableId(owner, sub_int((0, 2)))
+    let tv_record = ID.TypeVarRecord(tv, "X", ID.RKindType, sp)
+    let ev_record = ID.TypeVarRecord(ev_tv, "X", ID.RKindType, sp)
+    let bad_record = ID.TypeVarRecord(ev_tv, "X", ID.RKindEffectRow, sp)
+    let int_t = T.ty_int ()
+    let actual_body_ty = T.ty_fun_pure((T.TyVar(tv), int_t))
+    let adapter_body_ty = T.ty_fun_pure((T.TyVar(ev_tv), int_t))
+    let ev_ty = T.TyEvidence(mid, Cons(int_t, Nil), Cons(ev_record, Nil), adapter_body_ty)
+    let wrong_kind_ty = T.TyEvidence(mid, Cons(int_t, Nil), Cons(bad_record, Nil), adapter_body_ty)
+    let wrong_head_ty = T.TyEvidence(mid, Cons(T.ty_bool (), Nil), Cons(ev_record, Nil), adapter_body_ty)
+    let result = C.CExprVal(C.CValInt("42", int_t, prov))
+    let body = C.CExprVal(C.CValLambda(local_bid, "ignored", T.TyVar(tv), result, actual_body_ty, prov))
+    let sch = T.Scheme(Cons(tv_record, Nil), Nil, actual_body_ty)
+    let method_global = C.CoreImplementationMethod(impl_method, C.CoreGlobal(bid, "_impl_method", sch, body, false, prov))
+    let other_global = C.CoreImplementationMethod(wrong_impl_method, C.CoreGlobal(wrong_bid, "_impl_method", sch, body, false, prov))
+    let consumer_ty = T.ty_fun_pure((ev_ty, int_t))
+    let consumer = C.CExprVal(C.CValLambda(ev_bid, "$ev", ev_ty, result, consumer_ty, prov))
+    let consumer_global = C.CoreGlobal(consumer_bid, "consume", T.mono_scheme(consumer_ty), consumer, false, prov)
+    let globals = Cons(method_global, Cons(other_global, Cons(consumer_global, Nil)))
+    let target = C.CExprVal(C.CValVar(consumer_bid, consumer_ty, prov))
+    let proper_ref = C.CExprVal(C.CValVar(bid, adapter_body_ty, prov))
+    let wrong_ref = C.CExprVal(C.CValVar(wrong_bid, adapter_body_ty, prov))
+    let good = evidence_application((globals, target, impl_method, proper_ref, ev_ty, prov))
+    let wrong_producer = evidence_application((globals, target, impl_method, wrong_ref, ev_ty, prov))
+    let wrong_kind = evidence_application((globals, target, impl_method, proper_ref, wrong_kind_ty, prov))
+    let wrong_head = evidence_application((globals, target, impl_method, proper_ref, wrong_head_ty, prov))
+    let valid = is_valid(good)
+    let rejects_producer = has_err_code((wrong_producer, "core.evidence-producer"))
+    let rejects_kind = has_err_code((wrong_kind, "core.application-type"))
+    let rejects_head = has_err_code((wrong_head, "core.application-type"))
+    let adapter = C.CExprEvidence(impl_method, proper_ref, ev_ty, prov)
+    let escaped_bid = ID.BinderId(owner, 99)
+    let escaped = C.CoreGlobal(escaped_bid, "escape", T.mono_scheme(ev_ty), adapter, false, prov)
+    let tuple_ty = T.TyTuple(Cons(ev_ty, Cons(int_t, Nil)))
+    let tuple = C.CExprTuple(Cons(adapter, Cons(result, Nil)), tuple_ty, prov)
+    let packed = C.CoreGlobal(escaped_bid, "pack", T.mono_scheme(tuple_ty), tuple, false, prov)
+    let returned_ty = T.ty_fun_pure((int_t, ev_ty))
+    let returned = C.CExprVal(C.CValLambda(local_bid, "n", int_t, adapter, returned_ty, prov))
+    let returning = C.CoreGlobal(escaped_bid, "returning", T.mono_scheme(returned_ty), returned, false, prov)
+    let fake_ty = T.ty_fun_pure((T.TyVar(tv), int_t))
+    let fake_body = C.CExprVal(C.CValLambda(local_bid, "ignored", T.TyVar(tv), result, fake_ty, prov))
+    let fake_global = C.CoreGlobal(escaped_bid, "fake", T.Scheme(Cons(tv_record, Nil), Nil, fake_ty), fake_body, false, prov)
+    let fake_ref = C.CExprVal(C.CValVar(escaped_bid, consumer_ty, prov))
+    let fake_call = C.CExprApp(fake_ref, adapter, int_t, prov)
+    let forged = C.CoreGlobal(ID.BinderId(owner, 98), "forged", T.mono_scheme(int_t), fake_call, false, prov)
+    let rejects_escaped = rejects_evidence_position((globals, escaped))
+    let rejects_packed = rejects_evidence_position((globals, packed))
+    let rejects_returned = rejects_evidence_position((globals, returning))
+    let rejects_forged = rejects_evidence_position((Cons(fake_global, globals), forged))
+    all_true(Cons(valid, Cons(rejects_producer, Cons(rejects_kind, Cons(rejects_head,
+        Cons(rejects_escaped, Cons(rejects_packed, Cons(rejects_returned, Cons(rejects_forged, Nil)))))))))
+}
+
+rejects_evidence_position : (List<C.CoreGlobal>, C.CoreGlobal) -> Bool
+rejects_evidence_position (globals, g) = {
+    let program = C.CoreProgram(C.DialectPure, Nil, Cons(g, globals), false)
+    has_err_code((V.validate_program((program, true)), "core.evidence-position"))
+}
+
+evidence_application : (List<C.CoreGlobal>, C.CoreExpr, ID.ImplMethodId, C.CoreExpr, T.Ty, C.CoreProvenance) -> V.ValidationOutcome
+evidence_application (globals, target, impl_method, producer, ty, prov) = {
+    let adapter = C.CExprEvidence(impl_method, producer, ty, prov)
+    let call = C.CExprApp(target, adapter, T.ty_int (), prov)
+    let main = C.CoreGlobal(ID.BinderId(ID.ModuleId(2), 99), "main", T.mono_scheme(T.ty_int ()), call, false, prov)
+    V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(main, globals), false), true))
+}
 
 main : Unit -> Bool
 main () = {
@@ -110,5 +193,6 @@ main () = {
     let ok_poly_meta = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(g_poly, Cons(bad_poly_meta, Nil)), false), true)), "core.type-mismatch"))
     let ok_poly_inst = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(g_poly, Cons(bad_poly_inst, Nil)), false), true)), "core.type-mismatch"))
 
-    all_true(Cons(ok_valid, Cons(ok_transforms, Cons(ok_unbound, Cons(ok_ty, Cons(ok_app, Cons(ok_dialect_rej, Cons(ok_dialect_ok, Cons(ok_prov, Cons(ok_assume_deny, Cons(ok_assume_allow, Cons(ok_poly_err, Cons(ok_poly_meta, Cons(ok_poly_inst, Nil))))))))))))))
+    let ok_evidence = test_evidence_admission ()
+    all_true(Cons(ok_evidence, Cons(ok_valid, Cons(ok_transforms, Cons(ok_unbound, Cons(ok_ty, Cons(ok_app, Cons(ok_dialect_rej, Cons(ok_dialect_ok, Cons(ok_prov, Cons(ok_assume_deny, Cons(ok_assume_allow, Cons(ok_poly_err, Cons(ok_poly_meta, Cons(ok_poly_inst, Nil)))))))))))))))
 }

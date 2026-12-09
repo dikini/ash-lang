@@ -9,8 +9,10 @@ import @stage1.resolve.resolved as R
 import @stage1.types.ty as T
 import @stage1.types.unify as U
 import @stage1.types.env as E
+import @stage1.types.env (ActiveSlot)
+import @stage1.types.determine as D
 import @stage1.types.pattern as P
-import @stage1.types.effect_handlers (ActiveSlot, zip_tv_list, propagate_fixed_alias, lookup_active_slot,
+import @stage1.types.effect_handlers (zip_tv_list, propagate_fixed_alias, lookup_active_slot,
     exact_effect_keys, HandlerProbe, required_effects, check_exact_selectors, singleton_groups, fresh_handler_types,
     select_predicate_groups, check_handler_uses, subtract_effect_keys, flatten_effect_groups,
     alloc_handler_binders, bind_handler_groups, fixed_slot_keys, BackingMethod, backing_method)
@@ -193,7 +195,10 @@ synth_app (env, st, callee, arg, sp) = {
     let callee_ty = U.apply_subst_ty((E.state_subst(st1), C.core_expr_ty(c_callee)))
     match U.expose_function((E.state_subst(st1), callee_ty)) {
         Some((dom, cod, eff)) => {
-            let (c_arg, st2) = check_expr((env, st1, arg, dom))
+            let (c_arg, checked) = check_expr((env, st1, arg, dom))
+            let arg_sp = C.prov_span(C.core_expr_prov(c_arg))
+            let callee_sp = C.prov_span(C.core_expr_prov(c_callee))
+            let st2 = E.label_argument_mismatch((checked, arg_sp, callee_sp))
             let eff_z = U.apply_subst_row((E.state_subst(st2), eff))
             let st3 = match is_pure_row(eff_z) {
                 true => st2
@@ -316,7 +321,8 @@ synth_block_item (env, st, item, rest, final_e, sp, exp_opt) = match item {
         let rhs_ty = U.apply_subst_ty((E.state_subst(st1), C.core_expr_ty(c_rhs)))
         let (c_pat, binds, st2) = P.check_pattern((env, st1, pat, rhs_ty, C.OriginLetBinding))
         let env2 = propagate_fixed_alias((E.env_bind_many((env, binds)), pat, rhs))
-        let (c_body, st3) = synth_block((env2, st2, rest, final_e, sp, exp_opt))
+        let checked = P.check_binding_coverage((env, st2, c_pat, rhs_ty, item_sp))
+        let (c_body, st3) = synth_block((env2, checked, rest, final_e, sp, exp_opt))
         (C.CExprLet(c_pat, c_rhs, c_body, C.core_expr_ty(c_body), C.CoreProvenance(item_sp, C.OriginLetBinding)), st3)
     }
     R.RBlockLetRec(recs, item_sp) => {
@@ -387,22 +393,28 @@ synth_match (env, st, scrut, arms, sp, exp_opt) = {
         None => E.fresh_meta(st1)
         Some(exp) => (exp, st1)
     }
-    let (c_arms, c_pats, st3) = check_match_arms((env, st2, arms, scrut_ty, res_ty, Nil, Nil))
-    let st4 = P.check_coverage((env, st3, c_pats, scrut_ty, sp))
+    let (c_arms, rows, st3) = check_match_arms((env, st2, arms, scrut_ty, res_ty, Nil, P.start_coverage ()))
+    let st4 = P.finish_coverage((env, st3, rows, scrut_ty, sp))
     let final_ty = U.apply_subst_ty((E.state_subst(st4), res_ty))
     (C.CExprMatch(c_scrut, c_arms, final_ty, C.CoreProvenance(sp, C.OriginMatchArm)), st4)
 }
 
-check_match_arms : (E.TypeEnv, E.CheckState, List<R.ResolvedMatchArm>, T.Ty, T.Ty, List<C.CoreMatchArm>, List<C.CorePattern>) -> (List<C.CoreMatchArm>, List<C.CorePattern>, E.CheckState)
-check_match_arms (env, st, arms, scrut_ty, res_ty, acc_a, acc_p) = match arms {
-    Nil => (reverse(acc_a), reverse(acc_p), st)
+check_match_arms : (E.TypeEnv, E.CheckState, List<R.ResolvedMatchArm>, T.Ty, T.Ty, List<C.CoreMatchArm>, P.CoverageRows) -> (List<C.CoreMatchArm>, P.CoverageRows, E.CheckState)
+check_match_arms (env, st, arms, scrut_ty, res_ty, acc_a, rows) = match arms {
+    Nil => (reverse(acc_a), rows, st)
     Cons(arm, rest) => {
         let R.ResolvedMatchArm(pat, body, arm_sp) = arm
         let (c_pat, binds, st1) = P.check_pattern((env, st, pat, scrut_ty, C.OriginMatchArm))
         let env2 = E.env_bind_many((env, binds))
-        let (c_body, st2) = check_expr((env2, st1, body, res_ty))
-        let c_arm = C.CoreMatchArm(c_pat, c_body, C.CoreProvenance(arm_sp, C.OriginMatchArm))
-        check_match_arms((env, st2, rest, scrut_ty, res_ty, Cons(c_arm, acc_a), Cons(c_pat, acc_p)))
+        let (covered, next) = P.add_coverage((env, st1, rows, c_pat, scrut_ty, arm_sp))
+        match E.state_diags(covered) {
+            Cons(_, _) => (reverse(acc_a), next, covered)
+            Nil => {
+                let (c_body, st2) = check_expr((env2, covered, body, res_ty))
+                let c_arm = C.CoreMatchArm(c_pat, c_body, C.CoreProvenance(arm_sp, C.OriginMatchArm))
+                check_match_arms((env, st2, rest, scrut_ty, res_ty, Cons(c_arm, acc_a), next))
+            }
+        }
     }
 }
 
@@ -440,83 +452,151 @@ presentation_origin : A.GlobalPresentation -> C.CoreOrigin
 presentation_origin A.EquationalPresentation = C.OriginEquationalClause
 presentation_origin A.InlineOperationalPresentation = C.OriginInlineOperational
 
-/// Elaborates equational or inline operational clauses against `decl_ty`, sharing pattern/coverage rules
-/// while retaining presentation-specific `CoreOrigin`.
+type EquationArg = EquationArg(ID.BinderId, T.Ty, T.Ty, T.EffectRowTy)
+
+same_pattern_count : (List<R.ResolvedPattern>, List<R.ResolvedPattern>) -> Bool
+same_pattern_count (left, right) = match left {
+    Nil => match right {
+        Nil => true
+        Cons(_, _) => false
+    }
+    Cons(_, ls) => match right {
+        Nil => false
+        Cons(_, rs) => same_pattern_count((ls, rs))
+    }
+}
+
+equations_have_arity : (List<R.ResolvedPattern>, List<R.ResolvedEquation>) -> Bool
+equations_have_arity (pats, eqs) = match eqs {
+    Nil => true
+    Cons(eq, rest) => {
+        let R.ResolvedEquation(other, _, _) = eq
+        match same_pattern_count((pats, other)) {
+            true => equations_have_arity((pats, rest))
+            false => false
+        }
+    }
+}
+
+equation_args : (E.CheckState, T.Ty, List<R.ResolvedPattern>, List<EquationArg>) -> (Option<(List<EquationArg>, T.Ty, T.EffectRowTy)>, E.CheckState)
+equation_args (st, ty, pats, acc) = match U.expose_function((E.state_subst(st), ty)) {
+    None => (None, st)
+    Some((dom, cod, eff)) => {
+        let (bid, st1) = E.fresh_synth_binder(st)
+        let args = Cons(EquationArg(bid, dom, cod, eff), acc)
+        match pats {
+            Nil => (Some((reverse(args), cod, eff)), st1)
+            Cons(_, rest) => equation_args((st1, cod, rest, args))
+        }
+    }
+}
+
+equation_arg_types : List<EquationArg> -> List<T.Ty>
+equation_arg_types args = match args {
+    Nil => Nil
+    Cons(EquationArg(_, dom, _, _), rest) => Cons(dom, equation_arg_types(rest))
+}
+
+equation_arg_values : (List<EquationArg>, C.CoreProvenance) -> List<C.CoreExpr>
+equation_arg_values (args, prov) = match args {
+    Nil => Nil
+    Cons(EquationArg(bid, dom, _, _), rest) => Cons(C.CExprVal(C.CValVar(bid, dom, prov)), equation_arg_values((rest, prov)))
+}
+
+wrap_equation_args : (List<EquationArg>, C.CoreExpr, C.CoreProvenance) -> C.CoreExpr
+wrap_equation_args (args, body, prov) = match args {
+    Nil => body
+    Cons(EquationArg(bid, dom, cod, eff), rest) => {
+        let inner = wrap_equation_args((rest, body, prov))
+        C.CExprVal(C.CValLambda(bid, "_p", dom, inner, T.TyFun(dom, cod, eff), prov))
+    }
+}
+
+check_equation_patterns : (E.TypeEnv, E.CheckState, List<R.ResolvedPattern>, List<T.Ty>, C.CoreOrigin, List<C.CorePattern>) -> (List<C.CorePattern>, E.TypeEnv, E.CheckState)
+check_equation_patterns (env, st, pats, tys, origin, acc) = match pats {
+    Nil => (reverse(acc), env, st)
+    Cons(pat, rest) => match tys {
+        Nil => (reverse(acc), env, st)
+        Cons(ty, domains) => {
+            let (checked, binds, st1) = P.check_pattern((env, st, pat, ty, origin))
+            check_equation_patterns((E.env_bind_many((env, binds)), st1, rest, domains, origin, Cons(checked, acc)))
+        }
+    }
+}
+
+check_equation_arms : (E.TypeEnv, E.CheckState, List<R.ResolvedEquation>, List<T.Ty>, T.Ty, T.Ty, C.CoreOrigin, List<C.CoreMatchArm>, P.CoverageRows) -> (List<C.CoreMatchArm>, P.CoverageRows, E.CheckState)
+check_equation_arms (env, st, eqs, domains, scrut_ty, result_ty, origin, acc, rows) = match eqs {
+    Nil => (reverse(acc), rows, st)
+    Cons(eq, rest) => {
+        let R.ResolvedEquation(pats, body, sp) = eq
+        let prov = C.CoreProvenance(sp, origin)
+        let (checked, env1, st1) = check_equation_patterns((env, st, pats, domains, origin, Nil))
+        let arm_pat = match checked {
+            Cons(pat, Nil) => pat
+            _ => C.CPatTuple(checked, scrut_ty, prov)
+        }
+        let (covered, next) = P.add_coverage((env, st1, rows, arm_pat, scrut_ty, sp))
+        match E.state_diags(covered) {
+            Cons(_, _) => (reverse(acc), next, covered)
+            Nil => {
+                let (inner, st2) = check_expr((env1, covered, body, result_ty))
+                let arm = C.CoreMatchArm(arm_pat, inner, prov)
+                check_equation_arms((env, st2, rest, domains, scrut_ty, result_ty, origin, Cons(arm, acc), next))
+            }
+        }
+    }
+}
+
+equation_shape_failure : (E.CheckState, T.Ty, ByteSpan, C.CoreOrigin, String, String) -> (C.CoreExpr, E.CheckState)
+equation_shape_failure (st, ty, sp, origin, code, message) = {
+    let checked = E.add_diag((st, T.diag_simple((code, sp, message))))
+    (C.CExprHole("equation_shape", ty, C.CoreProvenance(sp, origin)), checked)
+}
+
+elaborate_argument_equations : (E.TypeEnv, E.CheckState, List<R.ResolvedEquation>, List<R.ResolvedPattern>, T.Ty, ByteSpan, C.CoreOrigin) -> (C.CoreExpr, E.CheckState)
+elaborate_argument_equations (env, st, eqs, remaining, decl_ty, sp, origin) = {
+    let (signature, st1) = equation_args((st, decl_ty, remaining, Nil))
+    match signature {
+        None => equation_shape_failure((st1, decl_ty, sp, origin, "equation.arity", "Equation has more parameter patterns than function arguments"))
+        Some((args, result_ty, eff)) => {
+            let prov = C.CoreProvenance(sp, origin)
+            let domains = equation_arg_types(args)
+            let scrut = match equation_arg_values((args, prov)) {
+                Cons(value, Nil) => value
+                values => C.CExprTuple(values, T.TyTuple(domains), prov)
+            }
+            let scrut_ty = C.core_expr_ty(scrut)
+            let env_eff = E.env_with_row((env, eff))
+            let (arms, rows, st2) = check_equation_arms((env_eff, st1, eqs, domains, scrut_ty, result_ty, origin, Nil, P.start_coverage ()))
+            let st3 = P.finish_coverage((env_eff, st2, rows, scrut_ty, sp))
+            let dispatch = C.CExprMatch(scrut, arms, result_ty, prov)
+            (wrap_equation_args((args, dispatch, prov)), st3)
+        }
+    }
+}
+
+/// Checks the whole vector before selecting a curried equation clause.
 pub elaborate_equations : (E.TypeEnv, E.CheckState, A.GlobalPresentation, List<R.ResolvedEquation>, T.Ty, ByteSpan) -> (C.CoreExpr, E.CheckState)
 elaborate_equations (env, st, pres, eqs, decl_ty, sp) = {
     let origin = presentation_origin(pres)
     match eqs {
-        Nil => {
-            let st1 = E.add_diag((st, T.diag_simple(("type.missing-equation", sp, "Global declaration has no defining equation"))))
-            (C.CExprHole("missing_equation", decl_ty, C.CoreProvenance(sp, origin)), st1)
-        }
-        Cons(eq, rest) => match rest {
-            Nil => elaborate_single_eq((env, st, eq, decl_ty, origin))
-            Cons(_, _) => elaborate_multi_eq((env, st, eqs, decl_ty, sp, origin))
+        Nil => equation_shape_failure((st, decl_ty, sp, origin, "type.missing-equation", "Global declaration has no defining equation"))
+        Cons(eq, rest) => {
+            let R.ResolvedEquation(pats, body, _) = eq
+            elaborate_equation_group((env, st, pats, body, eqs, rest, decl_ty, sp, origin))
         }
     }
 }
 
-elaborate_single_eq : (E.TypeEnv, E.CheckState, R.ResolvedEquation, T.Ty, C.CoreOrigin) -> (C.CoreExpr, E.CheckState)
-elaborate_single_eq (env, st, eq, decl_ty, origin) = {
-    let R.ResolvedEquation(pats, body, eq_sp) = eq
-    elaborate_clause_pats((env, st, pats, body, decl_ty, eq_sp, origin))
-}
-
-elaborate_clause_pats : (E.TypeEnv, E.CheckState, List<R.ResolvedPattern>, R.ResolvedExpr, T.Ty, ByteSpan, C.CoreOrigin) -> (C.CoreExpr, E.CheckState)
-elaborate_clause_pats (env, st, pats, body, expected_ty, sp, origin) = match pats {
-    Nil => check_expr((env, st, body, expected_ty))
-    Cons(p, rest) => match U.expose_function((E.state_subst(st), expected_ty)) {
-        Some((dom, cod, eff)) => {
-            let (cp, binds, st1) = P.check_pattern((env, st, p, dom, origin))
-            let env2 = E.env_with_row((E.env_bind_many((env, binds)), eff))
-            let (inner, st2) = elaborate_clause_pats((env2, st1, rest, body, cod, sp, origin))
-            wrap_pat_lambda_eff((st2, cp, inner, eff, sp, origin))
-        }
-        None => {
-            let st1 = E.add_diag((st, T.mk_diag(("type.extra-pattern", sp, Nil, Some(expected_ty), None, "Equation has more parameter patterns than function arguments"))))
-            (C.CExprHole("extra_pattern", T.TyError, C.CoreProvenance(sp, origin)), st1)
-        }
+elaborate_equation_group : (E.TypeEnv, E.CheckState, List<R.ResolvedPattern>, R.ResolvedExpr, List<R.ResolvedEquation>, List<R.ResolvedEquation>, T.Ty, ByteSpan, C.CoreOrigin) -> (C.CoreExpr, E.CheckState)
+elaborate_equation_group (env, st, pats, body, eqs, rest, decl_ty, sp, origin) = match pats {
+    Nil => match rest {
+        Nil => check_expr((env, st, body, decl_ty))
+        Cons(_, _) => equation_shape_failure((st, decl_ty, sp, origin, "equation.arity", "Multiple equations require parameter patterns"))
     }
-}
-
-elaborate_multi_eq : (E.TypeEnv, E.CheckState, List<R.ResolvedEquation>, T.Ty, ByteSpan, C.CoreOrigin) -> (C.CoreExpr, E.CheckState)
-elaborate_multi_eq (env, st, eqs, decl_ty, sp, origin) = match U.expose_function((E.state_subst(st), decl_ty)) {
-    None => {
-        let st1 = E.add_diag((st, T.mk_diag(("type.extra-pattern", sp, Nil, Some(decl_ty), None, "Multi-clause definition requires a function type"))))
-        (C.CExprHole("multi_eq_non_fun", T.TyError, C.CoreProvenance(sp, origin)), st1)
-    }
-    Some((dom, cod, eff)) => {
-        let (param_bid, st1) = E.fresh_synth_binder(st)
-        let env_eff = E.env_with_row((env, eff))
-        let (arms, pats, st2) = elaborate_eq_arms((env_eff, st1, eqs, dom, cod, origin, Nil, Nil))
-        let st3 = P.check_coverage((env_eff, st2, pats, dom, sp))
-        let prov = C.CoreProvenance(sp, origin)
-        let scrut = C.CExprVal(C.CValVar(param_bid, dom, prov))
-        let match_expr = C.CExprMatch(scrut, arms, cod, prov)
-        let lam_ty = T.TyFun(dom, cod, eff)
-        (C.CExprVal(C.CValLambda(param_bid, "_p", dom, match_expr, lam_ty, prov)), st3)
-    }
-}
-
-elaborate_eq_arms : (E.TypeEnv, E.CheckState, List<R.ResolvedEquation>, T.Ty, T.Ty, C.CoreOrigin, List<C.CoreMatchArm>, List<C.CorePattern>) -> (List<C.CoreMatchArm>, List<C.CorePattern>, E.CheckState)
-elaborate_eq_arms (env, st, eqs, dom, cod, origin, acc_a, acc_p) = match eqs {
-    Nil => (reverse(acc_a), reverse(acc_p), st)
-    Cons(eq, rest) => {
-        let R.ResolvedEquation(pats, body, eq_sp) = eq
-        match pats {
-            Nil => {
-                let st1 = E.add_diag((st, T.diag_simple(("type.pattern-arity", eq_sp, "Equation clause missing parameter pattern"))))
-                elaborate_eq_arms((env, st1, rest, dom, cod, origin, acc_a, acc_p))
-            }
-            Cons(p0, prest) => {
-                let (cp, binds, st1) = P.check_pattern((env, st, p0, dom, origin))
-                let env2 = E.env_bind_many((env, binds))
-                let (c_body, st2) = elaborate_clause_pats((env2, st1, prest, body, cod, eq_sp, origin))
-                let arm = C.CoreMatchArm(cp, c_body, C.CoreProvenance(eq_sp, origin))
-                elaborate_eq_arms((env, st2, rest, dom, cod, origin, Cons(arm, acc_a), Cons(cp, acc_p)))
-            }
-        }
+    Cons(_, remaining) => match equations_have_arity((pats, rest)) {
+        true => elaborate_argument_equations((env, st, eqs, remaining, decl_ty, sp, origin))
+        false => equation_shape_failure((st, decl_ty, sp, origin, "equation.arity", "Equations must have the same number of parameter patterns"))
     }
 }
 
@@ -567,13 +647,19 @@ instantiate_fixed (st, sch, slots, ans, sp) = {
 probe_fixed_call_keys : E.CheckState -> (E.TypeEnv, R.ResolvedExpr, R.ResolvedExpr, Option<T.Ty>, ByteSpan) -> List<T.EffectInstanceTy>
 probe_fixed_call_keys st call = {
     let (env, callee, arg, expected, sp) = call
-    match callee {
-        R.RExprRef(R.RefBinder(bid, _, _)) => match E.lookup_fixed_callable((env, bid)) {
-            None => Nil
-            Some((_, slots, ans)) => probe_fixed_binder_keys((st, env, bid, slots, ans, arg, expected, sp))
-        }
-        _ => Nil
+    match probe_keys_at((U.empty_subst (), E.env_handler_hints(env), sp, Nil)) {
+        Nil => discover_fixed_callee((st, env, callee, arg, expected, sp))
+        hints => hints
     }
+}
+
+discover_fixed_callee : (E.CheckState, E.TypeEnv, R.ResolvedExpr, R.ResolvedExpr, Option<T.Ty>, ByteSpan) -> List<T.EffectInstanceTy>
+discover_fixed_callee (st, env, callee, arg, expected, sp) = match callee {
+    R.RExprRef(R.RefBinder(bid, _, _)) => match E.lookup_fixed_callable((env, bid)) {
+        None => Nil
+        Some((_, slots, ans)) => probe_fixed_binder_keys((st, env, bid, slots, ans, arg, expected, sp))
+    }
+    _ => Nil
 }
 
 probe_fixed_binder_keys : (E.CheckState, E.TypeEnv, ID.BinderId, List<E.FixedSlotInfo>, T.Ty, R.ResolvedExpr, Option<T.Ty>, ByteSpan) -> List<T.EffectInstanceTy>
@@ -609,7 +695,8 @@ probe_polymorphic_keys (st, env, scheme, slots, ans, arg, expected, sp) = {
             Some(ty) => E.unify_or_diag((st2, dom, ty, sp, "Fixed call argument type"))
         }
     }
-    apply_slot_key_subst((E.state_subst(st3), fixed_slot_keys(inst_slots)))
+    let improved = D.improve((env, st3))
+    apply_slot_key_subst((E.state_subst(improved), fixed_slot_keys(inst_slots)))
 }
 
 isolated_probe : (E.CheckState, ByteSpan) -> E.CheckState
@@ -626,8 +713,9 @@ probe_expr_type st input = {
         true => probe_computation_type((env, probe, expr, sp))
         false => {
             let (core, st1) = synth_expr((env, probe, expr))
-            match E.state_diags(st1) {
-                Nil => Some(U.apply_subst_ty((E.state_subst(st1), C.core_expr_ty(core))))
+            let checked = D.improve((env, st1))
+            match E.state_diags(checked) {
+                Nil => Some(U.apply_subst_ty((E.state_subst(checked), C.core_expr_ty(core))))
                 Cons(_, _) => None
             }
         }
@@ -644,7 +732,8 @@ probe_computation_type (env, st, expr, sp) = {
     // The probe has no installed slots. Keep only the inferred result shape.
     // The real lowering checks all operations, slots, and diagnostics again.
     let (_, checked) = cps_expr((env, st3, expr, result, CpsCtx(Nil, answer), k))
-    match U.apply_subst_ty((E.state_subst(checked), result)) {
+    let improved = D.improve((env, checked))
+    match U.apply_subst_ty((E.state_subst(improved), result)) {
         T.TyError => None
         T.TyMeta(_) => None
         inferred => Some(inferred)
@@ -945,10 +1034,11 @@ lower_handler (env, st, sels, preds, is_cont, c_runner, body, exp_ty, ctx, k, sp
                 _ => false
             }
             let candidates = match exact {
-                Nil => handler_requirements((env, st5, runner_ty, body, is_cont))
+                Nil => handler_requirements((env, st5, runner_ty, body, is_cont, sp))
                 Cons(_, _) => exact
             }
-            select_predicate_groups((env, st5, preds, h_tys, candidates, ans_ty, allow_group))
+            let discovery = note_open_predicate((st5, candidates))
+            select_predicate_groups((env, discovery, preds, h_tys, candidates, ans_ty, allow_group))
         }
     }
     let st7 = match subtract_effect_keys((exact, flatten_effect_groups(groups))) {
@@ -976,11 +1066,96 @@ lower_handler (env, st, sels, preds, is_cont, c_runner, body, exp_ty, ctx, k, sp
     }
 }
 
-handler_requirements : (E.TypeEnv, E.CheckState, T.Ty, R.ResolvedExpr, Bool) -> List<T.EffectInstanceTy>
-handler_requirements (env, st, runner_ty, body, is_cont) = {
+note_open_predicate : (E.CheckState, List<T.EffectInstanceTy>) -> E.CheckState
+note_open_predicate (st, keys) = match all_known_keys(keys) {
+    true => st
+    false => E.add_handler_use((st, E.OpenPredicate))
+}
+
+handler_requirements : (E.TypeEnv, E.CheckState, T.Ty, R.ResolvedExpr, Bool, ByteSpan) -> List<T.EffectInstanceTy>
+handler_requirements (env, st, runner_ty, body, is_cont, sp) = {
     let body_hint = handler_body_hint((E.state_subst(st), runner_ty, is_cont))
     let probe = HandlerProbe(probe_fixed_call_keys st, probe_runner_shape st, probe_expr_type st, probe_bind_pattern st)
-    required_effects((probe, env, body, body_hint, Nil))
+    let initial = required_effects((probe, env, body, body_hint, Nil))
+    match E.env_is_handler_probe(env) {
+        true => initial
+        false => match all_known_keys(initial) {
+            true => initial
+            false => close_predicate_probe((env, st, body, body_hint, probe, sp))
+        }
+    }
+}
+
+all_known_keys : List<T.EffectInstanceTy> -> Bool
+all_known_keys keys = match keys {
+    Nil => true
+    Cons(T.EffectInstanceTy(_, args), rest) => match D.known_types(args) {
+        true => all_known_keys(rest)
+        false => false
+    }
+}
+
+close_predicate_probe : (E.TypeEnv, E.CheckState, R.ResolvedExpr, Option<T.Ty>, HandlerProbe, ByteSpan) -> List<T.EffectInstanceTy>
+close_predicate_probe (env, st, body, hint, probe, sp) = {
+    let probed = probe_pending_slots((env, st, body, hint, sp))
+    let uses = E.state_handler_uses(probed)
+    let HandlerProbe(call_keys, runner_shape, expr_type, bind_pat) = probe
+    let complete = HandlerProbe(replay_probe_call_keys (E.state_subst(probed)) uses call_keys, runner_shape, expr_type, bind_pat)
+    required_effects((complete, env, body, hint, Nil))
+}
+
+probe_pending_slots : (E.TypeEnv, E.CheckState, R.ResolvedExpr, Option<T.Ty>, ByteSpan) -> E.CheckState
+probe_pending_slots (env, st, body, hint, sp) = {
+    // Recheck the whole body only when the isolated occurrence probes leave
+    // an open key. No substitutions, slots or diagnostics escape the trial.
+    let probe = isolated_probe((st, sp))
+    let (result, st1) = match hint {
+        Some(ty) => (ty, probe)
+        None => E.fresh_meta(probe)
+    }
+    let (answer, st2) = E.fresh_meta(st1)
+    let (k_bid, st3) = E.fresh_synth_binder(st2)
+    let prov = C.CoreProvenance(sp, C.OriginSynthetic)
+    let k = C.CExprVal(C.CValVar(k_bid, T.ty_fun_pure((result, answer)), prov))
+    let (_, checked) = cps_expr((E.env_for_handler_probe(env), st3, body, result, CpsCtx(Nil, answer), k))
+    D.improve((env, checked))
+}
+
+replay_probe_call_keys : U.Subst -> List<E.HandlerUse> -> ((E.TypeEnv, R.ResolvedExpr, R.ResolvedExpr, Option<T.Ty>, ByteSpan) -> List<T.EffectInstanceTy>) -> (E.TypeEnv, R.ResolvedExpr, R.ResolvedExpr, Option<T.Ty>, ByteSpan) -> List<T.EffectInstanceTy>
+replay_probe_call_keys sub uses fallback input = {
+    let (_, _, _, _, sp) = input
+    match probe_keys_at((sub, uses, sp, Nil)) {
+        Nil => fallback(input)
+        known => known
+    }
+}
+
+probe_keys_at : (U.Subst, List<E.HandlerUse>, ByteSpan, List<T.EffectInstanceTy>) -> List<T.EffectInstanceTy>
+probe_keys_at (sub, uses, sp, acc) = match uses {
+    Nil => acc
+    Cons(event, rest) => {
+        let keys = collect_probe_key((sub, event, sp, acc))
+        probe_keys_at((sub, rest, sp, keys))
+    }
+}
+
+collect_probe_key : (U.Subst, E.HandlerUse, ByteSpan, List<T.EffectInstanceTy>) -> List<T.EffectInstanceTy>
+collect_probe_key (sub, event, sp, acc) = match event {
+    E.ProbedCallKeys(location, keys) => match same_call_span((location, sp)) {
+        true => append((apply_slot_key_subst((sub, keys)), acc))
+        false => acc
+    }
+    _ => acc
+}
+
+same_call_span : (ByteSpan, ByteSpan) -> Bool
+same_call_span (a, b) = {
+    let ByteSpan(al, ar) = a
+    let ByteSpan(bl, br) = b
+    match I.equal((al, bl)) {
+        true => I.equal((ar, br))
+        false => false
+    }
 }
 
 // --- `perform E<args>.op (payload)` CPS lowering ---
@@ -1133,24 +1308,16 @@ cps_eff_request_abortive (env, st, mref, slot_bid, slot_hty, p_ty, payload_expr,
 
 // --- CPS application & fixed effectful callable invocation ---
 
-match_fixed_slots : (E.CheckState, List<E.FixedSlotInfo>, List<ActiveSlot>, ByteSpan, List<C.CoreExpr>) -> (List<C.CoreExpr>, E.CheckState)
-match_fixed_slots (st, req_slots, active, sp, acc) = match req_slots {
+queue_fixed_slots : (E.CheckState, List<E.FixedSlotInfo>, List<ActiveSlot>, ByteSpan, List<C.CoreExpr>) -> (List<C.CoreExpr>, E.CheckState)
+queue_fixed_slots (st, slots, active, sp, acc) = match slots {
     Nil => (reverse(acc), st)
-    Cons(rs, rest) => {
-        let E.FixedSlotInfo(eid, eargs, req_hty) = rs
-        let prov = C.CoreProvenance(sp, C.OriginExpr)
-        match lookup_active_slot((E.state_subst(st), eid, eargs, active)) {
-            None => {
-                let st1 = E.add_diag((st, T.diag_simple(("type.unhandled-effect-request", sp, "Fixed effectful call requires an active handler slot"))))
-                match_fixed_slots((st1, rest, active, sp, Cons(C.CExprHole("missing_slot", req_hty, prov), acc)))
-            }
-            Some((shty, sbid, sub1)) => {
-                let st1 = E.unify_or_diag((E.set_subst((st, sub1)), req_hty, shty, sp, "Active handler type disagrees with fixed effectful callable slot"))
-                let h_expr = C.CExprVal(C.CValVar(sbid, req_hty, prov))
-                let checked = E.record_handler_use((st1, sbid, T.EffectInstanceTy(eid, eargs)))
-                match_fixed_slots((checked, rest, active, sp, Cons(h_expr, acc)))
-            }
-        }
+    Cons(slot, rest) => {
+        let E.FixedSlotInfo(eid, args, handler_ty) = slot
+        let (placeholder, st1) = E.fresh_synth_binder(st)
+        let pending = E.PendingSlot(placeholder, T.EffectInstanceTy(eid, args), handler_ty, active, sp)
+        let st2 = E.add_handler_use((st1, pending))
+        let expr = C.CExprVal(C.CValVar(placeholder, handler_ty, C.CoreProvenance(sp, C.OriginExpr)))
+        queue_fixed_slots((st2, rest, active, sp, Cons(expr, acc)))
     }
 }
 
@@ -1199,7 +1366,10 @@ slot_expr_tys xs = match xs {
 emit_fixed_call : (E.CheckState, C.CoreExpr, List<E.FixedSlotInfo>, C.CoreExpr, T.Ty, CpsCtx, C.CoreExpr, ByteSpan) -> (C.CoreExpr, E.CheckState)
 emit_fixed_call (st, fn_ref, slots, arg, k_ty, ctx, k, sp) = {
     let CpsCtx(active, ans_ty) = ctx
-    let (h_exprs, st1) = match_fixed_slots((st, slots, active, sp, Nil))
+    // The owning source body closes its ordinary substitution before
+    // selecting any fixed slots.
+    let recorded = E.add_handler_use((st, E.ProbedCallKeys(sp, fixed_slot_keys(slots))))
+    let (h_exprs, st1) = queue_fixed_slots((recorded, slots, active, sp, Nil))
     let prov = C.CoreProvenance(sp, C.OriginExpr)
     let tup_ty = T.TyTuple(append((slot_expr_tys(h_exprs), Cons(C.core_expr_ty(arg), Cons(k_ty, Nil)))))
     let call_tup = C.CExprTuple(append((h_exprs, Cons(arg, Cons(k, Nil)))), tup_ty, prov)
@@ -1321,7 +1491,8 @@ cps_block_let (env, st, pat, ann_opt, rhs, isp, rest, final_e, exp_ty, ctx, k, s
             let rhs_ty = U.apply_subst_ty((E.state_subst(st1), C.core_expr_ty(c_rhs)))
             let (c_pat, binds, st2) = P.check_pattern((env, st1, pat, rhs_ty, C.OriginLetBinding))
             let env2 = propagate_fixed_alias((E.env_bind_many((env, binds)), pat, rhs))
-            let (c_body, st3) = cps_block((env2, st2, rest, final_e, exp_ty, ctx, k, sp))
+            let checked = P.check_binding_coverage((env, st2, c_pat, rhs_ty, isp))
+            let (c_body, st3) = cps_block((env2, checked, rest, final_e, exp_ty, ctx, k, sp))
             (C.CExprLet(c_pat, c_rhs, c_body, ans_ty, prov), st3)
         }
         true => cps_effectful_let((env, st, pat, ann_opt, rhs, isp, rest, final_e, exp_ty, ctx, k, sp))
@@ -1343,7 +1514,8 @@ cps_effectful_let (env, st, pat, ann_opt, rhs, isp, rest, final_e, exp_ty, ctx, 
     let inferred = U.apply_subst_ty((E.state_subst(st3), rhs_ty))
     let (c_pat, binds, st4) = P.check_pattern((env, st3, pat, inferred, C.OriginLetBinding))
     let env2 = E.env_bind_many((env, binds))
-    let (c_rest, st5) = cps_block((env2, st4, rest, final_e, exp_ty, ctx, k, sp))
+    let checked = P.check_binding_coverage((env, st4, c_pat, inferred, isp))
+    let (c_rest, st5) = cps_block((env2, checked, rest, final_e, exp_ty, ctx, k, sp))
     let (v_bid, st6) = E.fresh_synth_binder(st5)
     let let_body = C.CExprLet(c_pat, C.CExprVal(C.CValVar(v_bid, inferred, prov)), c_rest, ans_ty, prov)
     let k_let = C.CExprVal(C.CValLambda(v_bid, "$let", inferred, let_body, k_ty, prov))
@@ -1374,8 +1546,8 @@ cps_match_with_k (env, st, scrut, arms, exp_ty, ctx, k_var, sp) = {
         false => {
             let (c_scrut, st1) = synth_expr((env, st, scrut))
             let scrut_ty = U.apply_subst_ty((E.state_subst(st1), C.core_expr_ty(c_scrut)))
-            let (c_arms, c_pats, st2) = cps_match_arms((env, st1, arms, scrut_ty, exp_ty, ctx, k_var, Nil, Nil))
-            let st3 = P.check_coverage((env, st2, c_pats, scrut_ty, sp))
+            let (c_arms, rows, st2) = cps_match_arms((env, st1, arms, scrut_ty, exp_ty, ctx, k_var, Nil, P.start_coverage ()))
+            let st3 = P.finish_coverage((env, st2, rows, scrut_ty, sp))
             (C.CExprMatch(c_scrut, c_arms, ans_ty, prov), st3)
         }
         true => {
@@ -1385,8 +1557,8 @@ cps_match_with_k (env, st, scrut, arms, exp_ty, ctx, k_var, sp) = {
             let scrut_k = C.CExprVal(C.CValVar(scrut_k_bid, scrut_k_ty, prov))
             let (c_scrut, st3) = cps_expr((env, st2, scrut, scrut_ty, ctx, scrut_k))
             let inferred = U.apply_subst_ty((E.state_subst(st3), scrut_ty))
-            let (c_arms, c_pats, st4) = cps_match_arms((env, st3, arms, inferred, exp_ty, ctx, k_var, Nil, Nil))
-            let st5 = P.check_coverage((env, st4, c_pats, U.apply_subst_ty((E.state_subst(st4), inferred)), sp))
+            let (c_arms, rows, st4) = cps_match_arms((env, st3, arms, inferred, exp_ty, ctx, k_var, Nil, P.start_coverage ()))
+            let st5 = P.finish_coverage((env, st4, rows, inferred, sp))
             let (s_bid, st6) = E.fresh_synth_binder(st5)
             let m_expr = C.CExprMatch(C.CExprVal(C.CValVar(s_bid, inferred, prov)), c_arms, ans_ty, prov)
             let k_scrut = C.CExprVal(C.CValLambda(s_bid, "$s", inferred, m_expr, scrut_k_ty, prov))
@@ -1395,16 +1567,22 @@ cps_match_with_k (env, st, scrut, arms, exp_ty, ctx, k_var, sp) = {
     }
 }
 
-cps_match_arms : (E.TypeEnv, E.CheckState, List<R.ResolvedMatchArm>, T.Ty, T.Ty, CpsCtx, C.CoreExpr, List<C.CoreMatchArm>, List<C.CorePattern>) -> (List<C.CoreMatchArm>, List<C.CorePattern>, E.CheckState)
-cps_match_arms (env, st, arms, scrut_ty, exp_ty, ctx, k_var, acc_a, acc_p) = match arms {
-    Nil => (reverse(acc_a), reverse(acc_p), st)
+cps_match_arms : (E.TypeEnv, E.CheckState, List<R.ResolvedMatchArm>, T.Ty, T.Ty, CpsCtx, C.CoreExpr, List<C.CoreMatchArm>, P.CoverageRows) -> (List<C.CoreMatchArm>, P.CoverageRows, E.CheckState)
+cps_match_arms (env, st, arms, scrut_ty, exp_ty, ctx, k_var, acc_a, rows) = match arms {
+    Nil => (reverse(acc_a), rows, st)
     Cons(arm, rest) => {
         let R.ResolvedMatchArm(pat, body, arm_sp) = arm
         let (c_pat, binds, st1) = P.check_pattern((env, st, pat, scrut_ty, C.OriginMatchArm))
         let env2 = E.env_bind_many((env, binds))
-        let (c_body, st2) = cps_expr((env2, st1, body, exp_ty, ctx, k_var))
-        let c_arm = C.CoreMatchArm(c_pat, c_body, C.CoreProvenance(arm_sp, C.OriginMatchArm))
-        cps_match_arms((env, st2, rest, scrut_ty, exp_ty, ctx, k_var, Cons(c_arm, acc_a), Cons(c_pat, acc_p)))
+        let (covered, next) = P.add_coverage((env, st1, rows, c_pat, scrut_ty, arm_sp))
+        match E.state_diags(covered) {
+            Cons(_, _) => (reverse(acc_a), next, covered)
+            Nil => {
+                let (c_body, st2) = cps_expr((env2, covered, body, exp_ty, ctx, k_var))
+                let c_arm = C.CoreMatchArm(c_pat, c_body, C.CoreProvenance(arm_sp, C.OriginMatchArm))
+                cps_match_arms((env, st2, rest, scrut_ty, exp_ty, ctx, k_var, Cons(c_arm, acc_a), next))
+            }
+        }
     }
 }
 
@@ -1521,8 +1699,8 @@ elaborate_fixed_equations (env, st, pres, eqs, decl_ty, slots, ans_ty, sp) = {
             let k_ty = T.ty_fun_pure((cod, ans_ty))
             let k_var = C.CExprVal(C.CValVar(k_bid, k_ty, prov))
             let ctx = CpsCtx(active_slots, ans_ty)
-            let (arms, pats, st5) = elaborate_fixed_eq_arms((env_eff, st4, eqs, dom, cod, ctx, k_var, origin, Nil, Nil))
-            let st6 = P.check_coverage((env_eff, st5, pats, dom, sp))
+            let (arms, rows, st5) = elaborate_fixed_eq_arms((env_eff, st4, eqs, dom, cod, ctx, k_var, origin, Nil, P.start_coverage ()))
+            let st6 = P.finish_coverage((env_eff, st5, rows, dom, sp))
             let match_expr = C.CExprMatch(C.CExprVal(C.CValVar(arg_bid, dom, prov)), arms, ans_ty, prov)
             let tuple_dom = T.TyTuple(append((h_tys, Cons(dom, Cons(k_ty, Nil)))))
             let h_pats = make_handler_pats((h_bids, h_tys, prov))
@@ -1548,15 +1726,15 @@ check_fixed_slots (st, source, residual, slots, sp) = {
     }
 }
 
-elaborate_fixed_eq_arms : (E.TypeEnv, E.CheckState, List<R.ResolvedEquation>, T.Ty, T.Ty, CpsCtx, C.CoreExpr, C.CoreOrigin, List<C.CoreMatchArm>, List<C.CorePattern>) -> (List<C.CoreMatchArm>, List<C.CorePattern>, E.CheckState)
-elaborate_fixed_eq_arms (env, st, eqs, dom, cod, ctx, k_var, origin, acc_a, acc_p) = match eqs {
-    Nil => (reverse(acc_a), reverse(acc_p), st)
+elaborate_fixed_eq_arms : (E.TypeEnv, E.CheckState, List<R.ResolvedEquation>, T.Ty, T.Ty, CpsCtx, C.CoreExpr, C.CoreOrigin, List<C.CoreMatchArm>, P.CoverageRows) -> (List<C.CoreMatchArm>, P.CoverageRows, E.CheckState)
+elaborate_fixed_eq_arms (env, st, eqs, dom, cod, ctx, k_var, origin, acc_a, rows) = match eqs {
+    Nil => (reverse(acc_a), rows, st)
     Cons(eq, rest) => {
         let R.ResolvedEquation(pats, body, eq_sp) = eq
         match pats {
             Nil => {
                 let st1 = E.add_diag((st, T.diag_simple(("type.pattern-arity", eq_sp, "Fixed effectful equation missing parameter pattern"))))
-                elaborate_fixed_eq_arms((env, st1, rest, dom, cod, ctx, k_var, origin, acc_a, acc_p))
+                elaborate_fixed_eq_arms((env, st1, rest, dom, cod, ctx, k_var, origin, acc_a, rows))
             }
             Cons(p0, more) => {
                 let st0 = match more {
@@ -1565,10 +1743,20 @@ elaborate_fixed_eq_arms (env, st, eqs, dom, cod, ctx, k_var, origin, acc_a, acc_
                 }
                 let (cp, binds, st1) = P.check_pattern((env, st0, p0, dom, origin))
                 let env2 = E.env_bind_many((env, binds))
-                let (c_body, st2) = cps_expr((env2, st1, body, cod, ctx, k_var))
-                let arm = C.CoreMatchArm(cp, c_body, C.CoreProvenance(eq_sp, origin))
-                elaborate_fixed_eq_arms((env, st2, rest, dom, cod, ctx, k_var, origin, Cons(arm, acc_a), Cons(cp, acc_p)))
+                let (covered, next) = P.add_coverage((env, st1, rows, cp, dom, eq_sp))
+                continue_fixed_equation((env, env2, covered, rest, dom, cod, ctx, k_var, origin, acc_a, next, cp, eq_sp, body))
             }
         }
+    }
+}
+
+
+continue_fixed_equation : (E.TypeEnv, E.TypeEnv, E.CheckState, List<R.ResolvedEquation>, T.Ty, T.Ty, CpsCtx, C.CoreExpr, C.CoreOrigin, List<C.CoreMatchArm>, P.CoverageRows, C.CorePattern, ByteSpan, R.ResolvedExpr) -> (List<C.CoreMatchArm>, P.CoverageRows, E.CheckState)
+continue_fixed_equation (env, body_env, st, rest, dom, cod, ctx, k, origin, acc, rows, pat, sp, body) = match E.state_diags(st) {
+    Cons(_, _) => (reverse(acc), rows, st)
+    Nil => {
+        let (c_body, checked) = cps_expr((body_env, st, body, cod, ctx, k))
+        let arm = C.CoreMatchArm(pat, c_body, C.CoreProvenance(sp, origin))
+        elaborate_fixed_eq_arms((env, checked, rest, dom, cod, ctx, k, origin, Cons(arm, acc), rows))
     }
 }

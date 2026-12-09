@@ -222,6 +222,7 @@ step_eval (expr, env, frames, ctors, budget, steps, cur_d, max_d) = {
         }
         C.CExprMatch(scrut, arms, _, _) => push_frame((F.CtrlEval(scrut, env), F.FrameMatchArms(arms, env, sp), frames, ctors, budget, steps, cur_d, max_d))
         C.CExprScope(nid, body, _, _) => push_frame((F.CtrlEval(body, env), F.FrameScopeExit(nid, sp), frames, ctors, budget, steps, cur_d, max_d))
+        C.CExprEvidence(_, body, _, _) => StepContinue(F.MachineState(F.CtrlEval(body, env), frames, ctors, budget, steps, cur_d, max_d))
         C.CExprAssume(_, _) => StepContinue(F.MachineState(F.CtrlReturn(V.VUnit), frames, ctors, budget, steps, cur_d, max_d))
         C.CExprHole(name, _, _) => StepFail(V.RuntimeFailure("runtime.hole", sp, name), steps, max_d)
         C.CExprMethodCall(_, _, _, _, _) => StepFail(V.RuntimeFailure("runtime.unsupported-method-call", sp, "Unresolved interface method call in pure evaluator"), steps, max_d)
@@ -349,7 +350,7 @@ globals_to_rec_defs : (List<C.CoreGlobal>, List<C.CoreRecDef>) -> List<C.CoreRec
 globals_to_rec_defs (gs, acc) = match gs {
     Nil => reverse(acc)
     Cons(g, rest) => {
-        let C.CoreGlobal(bid, name, sch, body, _, prov) = g
+        let C.GlobalFields(bid, name, sch, body, _, prov) = C.global_fields(g)
         let T.Scheme(_, _, ty) = sch
         globals_to_rec_defs((rest, Cons(C.CoreRecDef(bid, name, ty, body, prov), acc)))
     }
@@ -375,7 +376,7 @@ eval_non_lambda_globals : (List<C.CoreGlobal>, List<C.CoreRecDef>, List<C.CoreCt
 eval_non_lambda_globals (gs, rec_defs, ctors, env, budget, steps, max_d) = match gs {
     Nil => InitEnvOk(bind_rec_defs((rec_defs, env, rec_defs, env)), steps, max_d)
     Cons(g, rest) => {
-        let C.CoreGlobal(bid, _, _, body, _, _) = g
+        let C.GlobalFields(bid, _, _, body, _, _) = C.global_fields(g)
         match is_lambda_expr(body) {
             true => eval_non_lambda_globals((rest, rec_defs, ctors, env, budget, steps, max_d))
             false => {
@@ -403,7 +404,7 @@ find_module_main : (List<C.CoreGlobal>, ID.ModuleId) -> Option<C.CoreGlobal>
 find_module_main (gs, entry_mid) = match gs {
     Nil => None
     Cons(g, rest) => {
-        let C.CoreGlobal(ID.BinderId(gmid, _), name, _, _, _, _) = g
+        let C.GlobalFields(ID.BinderId(gmid, _), name, _, _, _, _) = C.global_fields(g)
         match S.equal((name, "main")) {
             true => match ID.module_id_equal((gmid, entry_mid)) {
                 true => Some(g)
@@ -418,7 +419,7 @@ last_global_module_id : (List<C.CoreGlobal>, ID.ModuleId) -> ID.ModuleId
 last_global_module_id (gs, cur) = match gs {
     Nil => cur
     Cons(g, rest) => {
-        let C.CoreGlobal(ID.BinderId(mid, _), _, _, _, _, _) = g
+        let C.GlobalFields(ID.BinderId(mid, _), _, _, _, _, _) = C.global_fields(g)
         last_global_module_id((rest, mid))
     }
 }
@@ -447,7 +448,7 @@ eval_entry_main (validated, entry_mid, budget) = {
     match find_module_main((globals, entry_mid)) {
         None => MainMissing
         Some(main_g) => {
-            let C.CoreGlobal(bid, _, sch, _, _, prov) = main_g
+            let C.GlobalFields(bid, _, sch, _, _, prov) = C.global_fields(main_g)
             let T.Scheme(_, _, main_ty) = sch
             match init_global_env((globals, all_ctors, budget)) {
                 InitEnvFailed(err, s, d) => MainEvalFailed(err, s, d)

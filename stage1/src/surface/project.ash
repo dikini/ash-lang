@@ -353,12 +353,42 @@ project_interface_decl (tokens, node) = {
     let vis = visibility_of((tokens, idxs))
     let uppers = U.collect_upper_tokens((tokens, idxs))
     let name = U.first_spanned((uppers, sp))
-    let dets = U.tail_spanned(uppers)
+    let dets = project_determination((tokens, idxs))
     let (params, _) = PT.project_type_params_opt((tokens, nodes))
     let implies_apps = PT.project_interface_apps((tokens, U.filter_child_kind((nodes, "InterfaceApplication"))))
     let methods = project_interface_methods((tokens, U.filter_child_kind((nodes, "InterfaceMethod"))))
     let laws = project_interface_laws((tokens, U.filter_child_kind((nodes, "InterfaceLaw"))))
     A.DeclInterface(vis, name, params, dets, implies_apps, methods, laws, sp)
+}
+
+project_determination : (List<T.Token>, List<Int>) -> Option<(List<A.SpannedName>, List<A.SpannedName>)>
+project_determination (tokens, idxs) = match idxs {
+    Nil => None
+    Cons(i, rest) => match U.token_is_tag((tokens, i, "Where")) {
+        true => Some(project_determinant_side((tokens, rest, Nil)))
+        false => project_determination((tokens, rest))
+    }
+}
+
+project_determinant_side : (List<T.Token>, List<Int>, List<Int>) -> (List<A.SpannedName>, List<A.SpannedName>)
+project_determinant_side (tokens, idxs, acc) = match idxs {
+    Nil => (Nil, Nil)
+    Cons(i, rest) => match U.token_is_tag((tokens, i, "Arrow")) {
+        true => (U.collect_upper_tokens((tokens, reverse(acc))), project_dependent_side((tokens, rest, Nil)))
+        false => project_determinant_side((tokens, rest, Cons(i, acc)))
+    }
+}
+
+project_dependent_side : (List<T.Token>, List<Int>, List<Int>) -> List<A.SpannedName>
+project_dependent_side (tokens, idxs, acc) = match idxs {
+    Nil => U.collect_upper_tokens((tokens, reverse(acc)))
+    Cons(i, rest) => match U.token_is_tag((tokens, i, "LeftBrace")) {
+        true => U.collect_upper_tokens((tokens, reverse(acc)))
+        false => match U.token_is_word((tokens, i, "implies")) {
+            true => U.collect_upper_tokens((tokens, reverse(acc)))
+            false => project_dependent_side((tokens, rest, Cons(i, acc)))
+        }
+    }
 }
 
 project_interface_methods : (List<T.Token>, List<C.ConcreteNode>) -> List<A.InterfaceMethod>
@@ -601,7 +631,16 @@ project_index_decl (tokens, node) = {
     let sp = U.node_span((tokens, node))
     let vis = visibility_of((tokens, idxs))
     let name = U.first_spanned((U.collect_upper_tokens((tokens, idxs)), sp))
-    A.DeclIndex(vis, name, sp)
+    A.DeclIndex(vis, name, has_index_event((tokens, idxs)), sp)
+}
+
+has_index_event : (List<T.Token>, List<Int>) -> Bool
+has_index_event (tokens, idxs) = match idxs {
+    Nil => false
+    Cons(i, rest) => match U.token_is_word((tokens, i, "event")) {
+        true => true
+        false => has_index_event((tokens, rest))
+    }
 }
 
 project_law_decl : (List<T.Token>, C.ConcreteNode) -> A.Decl

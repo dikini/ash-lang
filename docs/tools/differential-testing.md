@@ -137,6 +137,33 @@ implementation-specific noise:
   `--message-format json`), incremental cache state (`--no-cache`), compiler
   work counts, cache hashes, and non-normative secondary/related label ordering.
 
+### Same-spelled trace events
+
+The [focused regression](../../stage1/scripts/test_run_parity.py) passes a
+local `P<[R]>` to a function whose domain is `P<[Codes.R]>`. The events
+have different defining modules and both stages reject the call. Stage-0
+reports `type.argument` and displays both types as `P<[R]>` in the human
+message. Stage-1's normalized JSON reports `type.mismatch` on the exact
+`source` reference. The focused test accepts this reason and span difference
+for this case. The shared comparator still compares both fields strictly.
+
+To see Stage-1's human diagnostic, run
+`stage1/scripts/ash1 run --message-format human FILE`. It prints the
+diagnostic to stdout and returns the program exit status. In this example the
+message points to `source`, gives its type as `P<[R]>`, gives the domain as
+`P<[Codes.R]>`, and names both defining modules. The default `run` mode
+continues to use the candidate JSON schema. The Stage-0 human diagnostic
+still renders both types as `P<[R]>`.
+
+### Implementation selection
+
+The focused visibility tests require both stages to reject a call that imports
+only the method. An explicit `impl Convert` selection makes the implementation
+available. For the name-only case Stage-0 reports `constraint.unsatisfied`
+and Stage-1 reports `type.unsatisfied-constraint`. The focused test checks
+both source rejections and the shared comparator continues to compare the
+reason codes strictly. See [TASK-0107](../tasks/TASK-0107-stage-1-import-visibility-and-trace-diagnostics.md).
+
 ## Self-Diff Verification
 
 [`tests/stage1_diff.rs`](../../tests/stage1_diff.rs) verifies Stage-0 against

@@ -55,16 +55,30 @@ map_expr_children (f, e) = match e {
     C.CExprScope(nid, body, ty, p) => C.CExprScope(nid, f(body), ty, p)
     C.CExprMethodCall(mid, iid, args, ty, p) => C.CExprMethodCall(mid, iid, map_expr_list((f, args)), ty, p)
     C.CExprHole(name, ty, p) => C.CExprHole(name, ty, p)
+    C.CExprEvidence(method, body, ty, p) => C.CExprEvidence(method, f(body), ty, p)
     C.CExprAssume(ty, p) => C.CExprAssume(ty, p)
     C.CExprOp(op, ty, p) => C.CExprOp(map_op((f, op)), ty, p)
 }
 
+map_global : (C.CoreExpr -> C.CoreExpr, C.CoreGlobal) -> C.CoreGlobal
+map_global (f, C.CoreGlobal(bid, name, sch, body, ua, prov)) = C.CoreGlobal(bid, name, sch, f(body), ua, prov)
+map_global (f, C.CoreImplementationMethod(method, global)) = C.CoreImplementationMethod(method, map_global((f, global)))
+
 map_globals : (C.CoreExpr -> C.CoreExpr, List<C.CoreGlobal>) -> List<C.CoreGlobal>
 map_globals (f, gs) = match gs {
     Nil => Nil
-    Cons(g, rest) => {
-        let C.CoreGlobal(bid, name, sch, body, ua, prov) = g
-        Cons(C.CoreGlobal(bid, name, sch, f(body), ua, prov), map_globals((f, rest)))
+    Cons(g, rest) => Cons(map_global((f, g)), map_globals((f, rest)))
+}
+
+/// Replaces variable occurrences while preserving binders and every node type.
+pub map_value_binders : ((ID.BinderId -> ID.BinderId), C.CoreExpr) -> C.CoreExpr
+map_value_binders (f, e) = match e {
+    C.CExprVal(C.CValVar(bid, ty, prov)) => C.CExprVal(C.CValVar(f(bid), ty, prov))
+    _ => {
+        let map_child : C.CoreExpr -> C.CoreExpr = fn(child) {
+            map_value_binders((f, child))
+        }
+        map_expr_children((map_child, e))
     }
 }
 

@@ -9,6 +9,11 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Pending deliveries
 
+- [TASK-0106](TASK-0106-stage-1-run-parity-repairs.md) repairs Stage-1 inference,
+  Core evidence, source admission, and observation divergences in the implemented
+  `run` profile.
+- [TASK-0107](TASK-0107-stage-1-import-visibility-and-trace-diagnostics.md) plans
+  the Stage-1 implementation visibility repair and human trace diagnostic.
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
   plans a separate source proposal over the accepted ordinary foundation.
 - [TASK-0069: Effects and Resources Foundation Proofs](TASK-0069-effects-foundation-proof-correspondence.md)

@@ -29,7 +29,7 @@ resolve_named_kind : A.SpannedName -> ID.ResolvedKind
 resolve_named_kind (A.SpannedName(name, _, _)) = match S.equal((name, "Trace")) {
     true => ID.RKindIndex
     false => match S.equal((name, "Dimension")) {
-        true => ID.RKindIndex
+        true => ID.RKindDimension
         false => ID.RKindType
     }
 }
@@ -136,6 +136,7 @@ collect_free_type_vars : (E.ResolveEnv, A.TypeExpr, List<FreeCand>) -> List<Free
 collect_free_type_vars (env, ty, acc) = match ty {
     A.TypePrimitive(_, _) => acc
     A.TypeTrace(_, _) => acc
+    A.TypeTraceConcat(_, _) => acc
     A.TypeNamed(head, args, _) => {
         let acc1 = maybe_add_free_head((env, head, ID.RKindType, acc))
         collect_free_in_types((env, args, acc1))
@@ -241,7 +242,14 @@ check_unused_params (env, recs, used) = match recs {
 pub resolve_type : (E.ResolveEnv, A.TypeExpr, String) -> (R.ResolvedType, List<ID.TypeVariableId>, E.ResolveEnv)
 resolve_type (env, ty, unknown_reason) = match ty {
     A.TypePrimitive(p, sp) => (R.RTypeHead(R.RefPrimitive(p, sp), sp), Nil, env)
-    A.TypeTrace(s, sp) => (R.RTypeTrace(s, sp), Nil, env)
+    A.TypeTrace(events, sp) => {
+        let (atoms, env1) = resolve_trace_events((env, events, Nil))
+        (R.RTypeTrace(atoms, sp), Nil, env1)
+    }
+    A.TypeTraceConcat(parts, sp) => {
+        let (atoms, used, env1) = resolve_trace_parts((env, parts, sp, Nil))
+        (R.RTypeTrace(atoms, sp), used, env1)
+    }
     A.TypeNamed(head, args, sp) => resolve_named_type((env, head, args, sp, unknown_reason))
     A.TypeTuple(items, sp) => {
         let (ritems, used, env1) = resolve_type_list((env, items, unknown_reason, Nil, Nil))
@@ -252,6 +260,78 @@ resolve_type (env, ty, unknown_reason) = match ty {
     A.TypeUsage(body, _) => resolve_type((env, body, unknown_reason))
     A.TypeSupport(bounds, body, sp) => resolve_support_type((env, bounds, body, sp, unknown_reason))
     A.TypeAuthority(_, body, _) => resolve_type((env, body, unknown_reason))
+}
+
+resolve_trace_events : (E.ResolveEnv, List<A.NameRef>, List<R.TraceAtom>) -> (List<R.TraceAtom>, E.ResolveEnv)
+resolve_trace_events (env, events, acc) = match events {
+    Nil => (reverse(acc), env)
+    Cons(event, rest) => {
+        let (atom, env1) = resolve_trace_event((env, event))
+        match atom {
+            None => resolve_trace_events((env1, rest, acc))
+            Some(id) => resolve_trace_events((env1, rest, Cons(R.TraceEvent(id), acc)))
+        }
+    }
+}
+
+resolve_trace_event : (E.ResolveEnv, A.NameRef) -> (Option<ID.NominalId>, E.ResolveEnv)
+resolve_trace_event (env, event) = match event {
+    A.Unqualified(sn) => {
+        let A.SpannedName(name, sp, _) = sn
+        match E.lookup_type((env, name)) {
+            Some(E.TypeEntry(_, E.TNominal(nid, ID.RKindEvent), _, _)) => (Some(nid), env)
+            Some(_) => invalid_trace_event((env, name, sp))
+            None => (None, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", sp, Nil, name))))
+        }
+    }
+    A.Qualified(al, member, _) => resolve_qualified_trace_event((env, al, member))
+}
+
+resolve_qualified_trace_event : (E.ResolveEnv, A.SpannedName, A.SpannedName) -> (Option<ID.NominalId>, E.ResolveEnv)
+resolve_qualified_trace_event (env, alias, member) = {
+    let A.SpannedName(al, asp, _) = alias
+    let A.SpannedName(name, sp, _) = member
+    match E.lookup_alias((env, al)) {
+        None => (None, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", asp, Nil, al))))
+        Some(E.AliasEntry(_, summary, _)) => match E.summary_find_nominal((summary, name)) {
+            Some(ID.NominalExport(_, nid, _, _, _, true, _)) => (Some(nid), env)
+            Some(_) => invalid_trace_event((env, name, sp))
+            None => (None, E.add_diag((env, R.ResolveDiagnostic("resolve.unavailable-export", sp, Nil, name))))
+        }
+    }
+}
+
+invalid_trace_event : (E.ResolveEnv, String, ByteSpan) -> (Option<ID.NominalId>, E.ResolveEnv)
+invalid_trace_event (env, name, sp) = (None, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, name))))
+
+trace_variable_kind : (ID.TypeVariableId, List<ID.TypeVarRecord>) -> Bool
+trace_variable_kind (tv, vars) = match vars {
+    Nil => false
+    Cons(ID.TypeVarRecord(other, _, kind, _), rest) => match ID.type_var_id_equal((tv, other)) {
+        true => ID.kind_equal((kind, ID.RKindIndex))
+        false => trace_variable_kind((tv, rest))
+    }
+}
+
+resolve_trace_part : (R.ResolvedType, ByteSpan, E.ResolveEnv) -> (List<R.TraceAtom>, E.ResolveEnv)
+resolve_trace_part (resolved, sp, env) = match resolved {
+    R.RTypeTrace(atoms, _) => (atoms, env)
+    R.RTypeHead(R.RefTypeVar(tv, var_sp), _) => match trace_variable_kind((tv, E.env_type_vars(env))) {
+        true => (Cons(R.TraceVariable(tv), Nil), env)
+        false => (Nil, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", var_sp, Nil, "Trace"))))
+    }
+    _ => (Nil, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, "Trace"))))
+}
+
+resolve_trace_parts : (E.ResolveEnv, List<A.TypeExpr>, ByteSpan, List<ID.TypeVariableId>) -> (List<R.TraceAtom>, List<ID.TypeVariableId>, E.ResolveEnv)
+resolve_trace_parts (env, parts, sp, used) = match parts {
+    Nil => (Nil, used, env)
+    Cons(part, rest) => {
+        let (resolved, from_part, env1) = resolve_type((env, part, "resolve.unknown-type"))
+        let (atoms, env2) = resolve_trace_part((resolved, sp, env1))
+        let (tail, all_used, env3) = resolve_trace_parts((env2, rest, sp, append((used, from_part))))
+        (append((atoms, tail)), all_used, env3)
+    }
 }
 
 resolve_named_type : (E.ResolveEnv, A.NameRef, List<A.TypeExpr>, ByteSpan, String) -> (R.ResolvedType, List<ID.TypeVariableId>, E.ResolveEnv)
@@ -308,7 +388,7 @@ resolve_qualified_type_head (env, al, asp, mem, msp, qsp) = match E.lookup_alias
         let E.AliasEntry(_, summary, _) = al_entry
         match E.summary_find_nominal((summary, mem)) {
             Some(nom_exp) => {
-                let ID.NominalExport(_, nid, _, _, _, _) = nom_exp
+                let ID.NominalExport(_, nid, _, _, _, _, _) = nom_exp
                 (R.RefNominal(nid, qsp), Nil, env)
             }
             None => resolve_qualified_non_nominal((env, summary, mem, msp, qsp))
@@ -393,6 +473,7 @@ synth_argument_kind : (E.ResolveEnv, A.TypeExpr) -> Option<ID.ResolvedKind>
 synth_argument_kind (env, ty) = match ty {
     A.TypePrimitive(_, _) => Some(ID.RKindType)
     A.TypeTrace(_, _) => None
+    A.TypeTraceConcat(_, _) => None
     A.TypeNamed(ref, args, _) => apply_argument_kinds((env, type_head_kind((env, ref)), args))
     A.TypeTuple(items, _) => value_argument_kind((env, items))
     A.TypeFunction(dom, cod, _, _) => value_argument_kind((env, Cons(dom, Cons(cod, Nil))))
@@ -423,6 +504,8 @@ apply_argument_kinds (env, head, args) = match head {
 kind_is_index_free : ID.ResolvedKind -> Bool
 kind_is_index_free kind = match kind {
     ID.RKindIndex => false
+    ID.RKindDimension => false
+    ID.RKindEvent => false
     ID.RKindArrow(dom, cod) => match kind_is_index_free(dom) {
         false => false
         true => kind_is_index_free(cod)
@@ -472,7 +555,7 @@ qualified_nominal_kind (env, al, member) = {
             match E.summary_find_nominal((summary, name)) {
                 None => None
                 Some(nominal) => {
-                    let ID.NominalExport(_, _, _, params, _, _) = nominal
+                    let ID.NominalExport(_, _, _, params, _, _, _) = nominal
                     Some(ID.nominal_kind(ID.parameter_kinds(params)))
                 }
             }

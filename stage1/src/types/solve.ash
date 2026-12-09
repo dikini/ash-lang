@@ -12,7 +12,7 @@ import @stage1.types.env as E
 /// Resolved evidence derivation tree for a satisfied interface constraint.
 pub type EvidenceTerm =
     EvGiven(ID.InterfaceId, List<T.Ty>)
-    | EvImpl(ID.ImplId, List<(T.ConstraintTy, EvidenceTerm)>)
+    | EvImpl(ID.ImplId, List<T.Ty>, List<(T.ConstraintTy, EvidenceTerm)>)
     | EvError
 
 /// Resolved evidence entry mapping a call-site `(span, interface_id, args)` to its `EvidenceTerm`.
@@ -92,12 +92,12 @@ constraint_in (sub, target, xs) = match xs {
     }
 }
 
-direct_implied : (U.Subst, T.ConstraintTy, List<E.ImpliesInfo>, List<T.ConstraintTy>) -> List<T.ConstraintTy>
+direct_implied : (U.Subst, T.ConstraintTy, List<E.InterfaceRule>, List<T.ConstraintTy>) -> List<T.ConstraintTy>
 direct_implied (sub, c, imps, acc) = match imps {
     Nil => reverse(acc)
-    Cons(info, rest) => {
+    Cons(E.Determines(_, _), rest) => direct_implied((sub, c, rest, acc))
+    Cons(E.ImpliesInfo(child_i, child_tvs, parent_c), rest) => {
         let T.ConstraintTy(ci, cargs, sp) = c
-        let E.ImpliesInfo(child_i, child_tvs, parent_c) = info
         match ID.interface_id_equal((ci, child_i)) {
             false => direct_implied((sub, c, rest, acc))
             true => {
@@ -124,7 +124,7 @@ expand_wave : (E.TypeEnv, U.Subst, List<T.ConstraintTy>, List<T.ConstraintTy>, L
 expand_wave (env, sub, frontier, all_seen, next_acc) = match frontier {
     Nil => (all_seen, reverse(next_acc))
     Cons(c, rest) => {
-        let parents = direct_implied((sub, c, E.env_implies(env), Nil))
+        let parents = direct_implied((sub, c, E.env_interface_rules(env), Nil))
         let (all2, next2) = add_new_parents((sub, parents, all_seen, next_acc))
         expand_wave((env, sub, rest, all2, next2))
     }
@@ -221,8 +221,34 @@ pick_best (cands, cur) = match cands {
     }
 }
 
-solve_one_term : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, T.ConstraintTy, Int) -> (E.CheckState, EvidenceTerm)
-solve_one_term (env, st, givens, wanted, fuel) = {
+pub type CurrentEvidence = CurrentEvidence(ID.ImplId, T.ConstraintTy)
+
+type SolveContext = SolveContext(E.TypeEnv, List<T.ConstraintTy>, Option<CurrentEvidence>)
+
+abstract_prerequisites : List<T.ConstraintTy> -> List<(T.ConstraintTy, EvidenceTerm)>
+abstract_prerequisites cs = match cs {
+    Nil => Nil
+    Cons(c, rest) => {
+        let T.ConstraintTy(iid, args, _) = c
+        Cons((c, EvGiven(iid, args)), abstract_prerequisites(rest))
+    }
+}
+
+exact_current : (SolveContext, U.Subst, T.ConstraintTy) -> Option<EvidenceTerm>
+exact_current (SolveContext(_, givens, current), sub, wanted) = match current {
+    None => None
+    Some(CurrentEvidence(imp_id, head)) => match constraint_in((sub, wanted, Cons(head, Nil))) {
+        false => None
+        true => {
+            let T.ConstraintTy(_, args, _) = U.apply_subst_constraint((sub, head))
+            Some(EvImpl(imp_id, args, abstract_prerequisites(givens)))
+        }
+    }
+}
+
+solve_one_term : (SolveContext, E.CheckState, T.ConstraintTy, Int) -> (E.CheckState, EvidenceTerm)
+solve_one_term (ctx, st, wanted, fuel) = {
+    let SolveContext(_, givens, _) = ctx
     let T.ConstraintTy(wi, wargs, sp) = wanted
     match I.equal((fuel, 0)) {
         true => (E.add_diag((st, T.diag_simple(("type.constraint-depth", sp, "Constraint resolution exceeded bounded recursion depth")))), EvError)
@@ -230,15 +256,22 @@ solve_one_term (env, st, givens, wanted, fuel) = {
             let sub = E.state_subst(st)
             match matches_given((sub, wanted, givens)) {
                 true => (st, EvGiven(wi, U.apply_subst_ty_list((sub, wargs))))
-                false => solve_from_impls((env, st, givens, wanted, fuel))
+                false => solve_nonabstract((ctx, st, wanted, fuel))
             }
         }
     }
 }
 
-solve_from_impls : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, T.ConstraintTy, Int) -> (E.CheckState, EvidenceTerm)
-solve_from_impls (env, st, givens, wanted, fuel) = {
-    let T.ConstraintTy(_, _, sp) = wanted
+solve_nonabstract : (SolveContext, E.CheckState, T.ConstraintTy, Int) -> (E.CheckState, EvidenceTerm)
+solve_nonabstract (ctx, st, wanted, fuel) = match exact_current((ctx, E.state_subst(st), wanted)) {
+    Some(ev) => (st, ev)
+    None => solve_from_impls((ctx, st, wanted, fuel))
+}
+
+solve_from_impls : (SolveContext, E.CheckState, T.ConstraintTy, Int) -> (E.CheckState, EvidenceTerm)
+solve_from_impls (ctx, st, wanted, fuel) = {
+    let SolveContext(env, _, _) = ctx
+    let T.ConstraintTy(_, args, sp) = wanted
     let cands = collect_matching_impls((env, E.state_subst(st), E.state_next_meta(st), wanted, E.env_impls(env), Nil))
     match pick_best((cands, BestNone)) {
         BestNone => (E.add_diag((st, T.diag_simple(("type.unsatisfied-constraint", sp, "No matching implementation or scoped evidence satisfies this constraint")))), EvError)
@@ -246,46 +279,58 @@ solve_from_impls (env, st, givens, wanted, fuel) = {
         BestUnique(MatchCand(imp, sub2, sub_reqs, nm2)) => {
             let E.ImplInfo(imp_id, _, _, _, _, _, _, _, _) = imp
             let st1 = E.set_next_meta((E.set_subst((st, sub2)), nm2))
-            let (st2, sub_terms) = solve_prereq_terms((env, st1, givens, sub_reqs, sub_int((fuel, 1)), Nil))
-            (st2, EvImpl(imp_id, reverse(sub_terms)))
+            let (st2, sub_terms) = solve_prereq_terms((ctx, st1, sub_reqs, sub_int((fuel, 1)), Nil))
+            let selected_args = U.apply_subst_ty_list((E.state_subst(st2), args))
+            (st2, EvImpl(imp_id, selected_args, reverse(sub_terms)))
         }
     }
 }
 
-solve_prereq_terms : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, List<T.ConstraintTy>, Int, List<(T.ConstraintTy, EvidenceTerm)>) -> (E.CheckState, List<(T.ConstraintTy, EvidenceTerm)>)
-solve_prereq_terms (env, st, givens, reqs, fuel, acc) = match reqs {
+solve_prereq_terms : (SolveContext, E.CheckState, List<T.ConstraintTy>, Int, List<(T.ConstraintTy, EvidenceTerm)>) -> (E.CheckState, List<(T.ConstraintTy, EvidenceTerm)>)
+solve_prereq_terms (ctx, st, reqs, fuel, acc) = match reqs {
     Nil => (st, acc)
     Cons(r, rest) => {
-        let (st1, term) = solve_one_term((env, st, givens, r, fuel))
+        let (st1, term) = solve_one_term((ctx, st, r, fuel))
         let T.ConstraintTy(ri, rargs, rsp) = r
         let zr = T.ConstraintTy(ri, U.apply_subst_ty_list((E.state_subst(st1), rargs)), rsp)
-        solve_prereq_terms((env, st1, givens, rest, fuel, Cons((zr, term), acc)))
+        solve_prereq_terms((ctx, st1, rest, fuel, Cons((zr, term), acc)))
     }
 }
 
-solve_list : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, List<T.ConstraintTy>, Int, List<EvidenceEntry>) -> (E.CheckState, List<EvidenceEntry>)
-solve_list (env, st, givens, wanted_list, fuel, evs) = match wanted_list {
+solve_list : (SolveContext, E.CheckState, List<T.ConstraintTy>, Int, List<EvidenceEntry>) -> (E.CheckState, List<EvidenceEntry>)
+solve_list (ctx, st, wanted_list, fuel, evs) = match wanted_list {
     Nil => (st, reverse(evs))
     Cons(w, rest) => {
         let T.ConstraintTy(wi, wargs, sp) = w
-        let (st1, term) = solve_one_term((env, st, givens, w, fuel))
+        let (st1, term) = solve_one_term((ctx, st, w, fuel))
         let zargs = U.apply_subst_ty_list((E.state_subst(st1), wargs))
-        solve_list((env, st1, givens, rest, fuel, Cons(EvidenceEntry(sp, wi, zargs, term), evs)))
+        solve_list((ctx, st1, rest, fuel, Cons(EvidenceEntry(sp, wi, zargs, term), evs)))
     }
 }
 
 /// Resolves a single zonked constraint against expanded `givens` and in-scope `impl`s into an `EvidenceTerm` for Core lowering.
 pub resolve_evidence_term : (E.TypeEnv, List<T.ConstraintTy>, T.ConstraintTy) -> EvidenceTerm
 resolve_evidence_term (env, expanded_givens, wanted) = {
-    let (_, term) = solve_one_term((env, E.init_state(ID.ModuleId(0)), expanded_givens, wanted, 16))
+    resolve_evidence_in_scope((env, expanded_givens, None, wanted))
+}
+
+pub resolve_evidence_in_scope : (E.TypeEnv, List<T.ConstraintTy>, Option<CurrentEvidence>, T.ConstraintTy) -> EvidenceTerm
+resolve_evidence_in_scope (env, expanded_givens, current, wanted) = {
+    let ctx = SolveContext(env, expanded_givens, current)
+    let (_, term) = solve_one_term((ctx, E.init_state(ID.ModuleId(0)), wanted, 16))
     term
 }
 
 /// Solves all wanted constraints against `implies`-expanded `givens` and in-scope implementations, returning resolved evidence.
 pub solve_constraints_with_evidence : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, List<T.ConstraintTy>) -> (E.CheckState, List<EvidenceEntry>)
 solve_constraints_with_evidence (env, st, givens, wanted_list) = {
+    solve_constraints_in_scope((env, st, givens, None, wanted_list))
+}
+
+pub solve_constraints_in_scope : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, Option<CurrentEvidence>, List<T.ConstraintTy>) -> (E.CheckState, List<EvidenceEntry>)
+solve_constraints_in_scope (env, st, givens, current, wanted_list) = {
     let expanded_givens = expand_constraints((env, E.state_subst(st), givens))
-    solve_list((env, st, expanded_givens, reverse(wanted_list), 16, Nil))
+    solve_list((SolveContext(env, expanded_givens, current), st, reverse(wanted_list), 16, Nil))
 }
 
 /// Solves all wanted constraints against `givens` and in-scope implementations.

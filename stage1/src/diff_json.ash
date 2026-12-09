@@ -314,7 +314,7 @@ push_run_primary (bb, prim_opt) = match prim_opt {
 
 encode_run_diag_chunk : (LD.LoadDiagnostic, Bool) -> Bytes
 encode_run_diag_chunk (diag, first) = {
-    let LD.LoadDiagnostic(reason, resp, prim_opt) = diag
+    let (reason, resp, prim_opt) = LD.diagnostic_fields(diag)
     let bb0 = match first {
         true => BB.empty(())
         false => BB.push_byte((BB.empty(()), 44))

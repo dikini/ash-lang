@@ -41,11 +41,8 @@ test_dep_main_not_entry_main () = {
         LD.load_and_compile(("entry.ash", Nil, true))
     }
     match out {
-        D.LoadOk(vc, _, entry_mid, _, _) => match M.eval_entry_main((vc, entry_mid, 500)) {
-            M.MainMissing => true
-            _ => false
-        }
-        D.LoadFailed(_, _) => false
+        D.LoadFailed(code, Cons(D.LoadDiagnostic(reason, resp, _), Nil)) => both((I.equal((code, 1)), both((S.equal((reason, "entry.missing-main")), S.equal((resp, "source"))))))
+        _ => false
     }
 }
 

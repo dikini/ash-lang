@@ -61,7 +61,7 @@ main : Unit -> Bool
 main () = {
     let ok_src = "no prelude\ntype Color =\n    Red\n    | Green\neq_code : Color -> Int\neq_code Red = 1\neq_code Green = 2\nmatch_code : Color -> Int\nmatch_code c = match c {\n    Red => 1\n    Green => 2\n}\n"
     let t1 = is_checked_and_valid(check_src(ok_src))
-    let nonex_eq = "no prelude\ntype Color =\n    Red\n    | Green\nf : Color -> Int\nf Red = 1\nf Red = 2\n"
-    let t2 = has_code((check_src(nonex_eq), "type.non-exhaustive"))
+    let nonex_eq = "no prelude\ntype Color =\n    Red\n    | Green\nf : Color -> Int\nf Red = 1\n"
+    let t2 = has_code((check_src(nonex_eq), "coverage.non-exhaustive"))
     both((t1, t2))
 }

@@ -46,7 +46,7 @@ mk_dep () = {
     let m2 = ID.ModuleId(2)
     let tid = ID.NominalId(m2, 1, false)
     let tc = ID.ConstructorExport("Secret", ID.ConstructorId(tid, 0), tid, false, z)
-    let tn = ID.NominalExport("Secret", tid, true, Nil, Cons(tc, Nil), z)
+    let tn = ID.NominalExport("Secret", tid, true, Nil, Cons(tc, Nil), false, z)
     let g = ID.GlobalExport("foo", ID.BinderId(m2, 1), z)
     Cons(ID.ModuleSummary(m2, RootedModule("", Cons("dep", Nil)), Cons(tn, Nil), Cons(tc, Nil), Nil, Nil, Nil, Cons(g, Nil), Nil, Nil), Nil)
 }
@@ -90,7 +90,7 @@ test_decl_diags () = {
     let ty_miss = A.TypeNamed(A.Unqualified(sn("Missing")), Nil, sp ())
     let g_unk = A.DeclGlobal(A.Private, A.EquationalPresentation, sn("k"), Cons(tp_a, Nil), true, ty_miss, Nil, A.Contract(None, None, Nil, None), Nil, sp ())
     let d5 = has_reason((mod_of((Nil, Cons(g_unk, Nil))), Nil, "resolve.unknown-type"))
-    let iface = A.DeclInterface(A.Private, sn("Eq"), Cons(tp_a, Nil), Nil, Nil, Nil, Nil, sp ())
+    let iface = A.DeclInterface(A.Private, sn("Eq"), Cons(tp_a, Nil), None, Nil, Nil, Nil, sp ())
     let g_kind = A.DeclGlobal(A.Private, A.EquationalPresentation, sn("q"), Nil, true, A.TypeNamed(A.Unqualified(sn("Eq")), Nil, sp ()), Nil, A.Contract(None, None, Nil, None), Nil, sp ())
     let d6 = has_reason((mod_of((Nil, Cons(iface, Cons(g_kind, Nil)))), Nil, "resolve.type-kind"))
     let nt_bad = A.DeclNewtype(A.Private, sn("Id"), Nil, sn("Wrong"), A.TypePrimitive(A.PrimInt, sp ()), Nil, sp ())

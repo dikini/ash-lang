@@ -39,5 +39,5 @@ is_rejected_with (MC.CheckFailed(ds), code) = has_code((ds, code))
 main : Unit -> Bool
 main () = {
     let bad_nested_src = "no prelude\ntype Opt = N\n    | S(Bool)\ng : Opt -> Int\ng N = 0\ng (S(true)) = 1\n"
-    is_rejected_with((check_src(bad_nested_src), "type.non-exhaustive"))
+    is_rejected_with((check_src(bad_nested_src), "coverage.non-exhaustive"))
 }

@@ -2,6 +2,7 @@
 
 import @builtin.foreign as F
 import @builtin.machine as M
+import @builtin.integer as I
 import @std.core.result (Result, Ok, Err)
 import @std.sys.env (Env, impl IEnv)
 import @std.sys.fs (Fs, impl IFs)
@@ -22,6 +23,7 @@ import @stage1.cli (
     write_stderr_message,
     lex_to_json_chunks,
     parse_to_json_chunks,
+    encode_loaded_run_human,
     encode_loaded_run_with_cwd
 )
 
@@ -80,16 +82,23 @@ main () = {
                 }
             }
         }
-        CmdRun(path, roots) => {
+        CmdRun(path, roots, human) => {
             let cwd = handle (Env) using (Posix.run_env) {
                 resolve_cwd ()
             }
             let loaded = handle (Fs) using (Posix.run_fs) {
                 LD.load_and_compile((path, roots, false))
             }
-            let json_chunks = encode_loaded_run_with_cwd((loaded, cwd))
-            handle (Io) using (Posix.run_io) {
-                write_stdout_chunks(json_chunks)
+            let (exit_code, chunks) = match human {
+                true => encode_loaded_run_human((loaded, cwd))
+                false => (0, encode_loaded_run_with_cwd((loaded, cwd)))
+            }
+            let write_code = handle (Io) using (Posix.run_io) {
+                write_stdout_chunks(chunks)
+            }
+            match I.equal((write_code, 0)) {
+                true => exit_code
+                false => write_code
             }
         }
     }

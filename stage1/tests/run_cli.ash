@@ -24,7 +24,7 @@ test_parse_run_argv : Unit -> Bool
 test_parse_run_argv () = {
     let args = Cons("ash1", Cons("run", Cons("entry.ash", Cons("--root", Cons("std=libraries/std", Nil)))))
     let ok1 = match parse_argv(args) {
-        CmdRun(p, Cons(H.RootConfig(rn, rp), Nil)) => both((S.equal((p, "entry.ash")), both((S.equal((rn, "std")), S.equal((rp, "libraries/std"))))))
+        CmdRun(p, Cons(H.RootConfig(rn, rp), Nil), false) => both((S.equal((p, "entry.ash")), both((S.equal((rn, "std")), S.equal((rp, "libraries/std"))))))
         _ => false
     }
     let bad = Cons("ash1", Cons("run", Cons("--root", Cons("badspec", Cons("entry.ash", Nil)))))

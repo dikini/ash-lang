@@ -42,7 +42,7 @@ test_resumable_and_fixed () = {
     let th = R.RTypeHead(R.RefTypeVar(tv_h, sp ()), sp ())
     let ta = R.RTypeHead(R.RefTypeVar(tv_a, sp ()), sp ())
     let ask_ty = R.RTypeFunction(R.RTypeTuple(Cons(th, Cons(int_t, Cons(R.RTypeFunction(int_t, ta, None, sp ()), Nil))), sp ()), ta, None, sp ())
-    let d_iface = R.RDeclInterface(A.Private, iid, "IAdd", Cons(tvr_h, Cons(tvr_a, Nil)), Nil, Cons(R.ResolvedMethod(meth_ask, "ask", Nil, ask_ty, sp ()), Nil), sp ())
+    let d_iface = R.RDeclInterface(A.Private, iid, "IAdd", Cons(tvr_h, Cons(tvr_a, Nil)), None, Nil, Cons(R.ResolvedMethod(meth_ask, "ask", Nil, ask_ty, sp ()), Nil), sp ())
     // effect Ask handler<H2, A2> uses IAdd<H2, A2>
     let eid = ID.EffectId(mid, 1)
     let tv_h2 = ID.TypeVariableId(mid, 3)
@@ -113,7 +113,7 @@ test_abortive_effect () = {
     let th = R.RTypeHead(R.RefTypeVar(tv_h, sp ()), sp ())
     let ta = R.RTypeHead(R.RefTypeVar(tv_a, sp ()), sp ())
     let fail_ty = R.RTypeFunction(R.RTypeTuple(Cons(th, Cons(int_t, Nil)), sp ()), ta, None, sp ())
-    let d_iface = R.RDeclInterface(A.Private, iid, "IFail", Cons(tvr_h, Cons(tvr_a, Nil)), Nil, Cons(R.ResolvedMethod(meth_fail, "fail", Nil, fail_ty, sp ()), Nil), sp ())
+    let d_iface = R.RDeclInterface(A.Private, iid, "IFail", Cons(tvr_h, Cons(tvr_a, Nil)), None, Nil, Cons(R.ResolvedMethod(meth_fail, "fail", Nil, fail_ty, sp ()), Nil), sp ())
     let eid = ID.EffectId(mid, 1)
     let tv_h2 = ID.TypeVariableId(mid, 3)
     let tv_a2 = ID.TypeVariableId(mid, 4)

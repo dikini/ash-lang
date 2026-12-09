@@ -40,6 +40,11 @@ pub type ResolvedSupportBound =
 /// Resolved interface application retaining its complete ordered argument vector.
 pub type ResolvedInterfaceApp = ResolvedInterfaceApp(ID.InterfaceId, List<ResolvedType>, ByteSpan)
 
+/// Resolved trace event identity or rigid trace variable.
+pub type TraceAtom =
+    TraceEvent(ID.NominalId)
+    | TraceVariable(ID.TypeVariableId)
+
 /// Resolved surface type (with named type applications folded left into unary `RTypeApp`).
 pub type ResolvedType =
     RTypeHead(ResolvedTypeRef, ByteSpan)
@@ -48,7 +53,7 @@ pub type ResolvedType =
     | RTypeFunction(ResolvedType, ResolvedType, Option<ResolvedEffectRow>, ByteSpan)
     | RTypeQualified(List<ResolvedInterfaceApp>, ResolvedType, ByteSpan)
     | RTypeSupport(List<ResolvedSupportBound>, ResolvedType, ByteSpan)
-    | RTypeTrace(String, ByteSpan)
+    | RTypeTrace(List<TraceAtom>, ByteSpan)
 
 /// Resolved pattern with stable binder and constructor identities.
 pub type ResolvedPattern =
@@ -123,12 +128,12 @@ pub type ResolvedRequirement = ResolvedRequirement(ID.RequirementId, ResolvedInt
 pub type ResolvedDecl =
     RDeclType(A.Visibility, ID.NominalId, String, List<ID.TypeVarRecord>, List<ResolvedConstructor>, ByteSpan)
     | RDeclNewtype(A.Visibility, ID.NominalId, ID.ConstructorId, String, List<ID.TypeVarRecord>, ResolvedType, ByteSpan)
-    | RDeclInterface(A.Visibility, ID.InterfaceId, String, List<ID.TypeVarRecord>, List<ResolvedInterfaceApp>, List<ResolvedMethod>, ByteSpan)
+    | RDeclInterface(A.Visibility, ID.InterfaceId, String, List<ID.TypeVarRecord>, Option<List<Bool>>, List<ResolvedInterfaceApp>, List<ResolvedMethod>, ByteSpan)
     | RDeclEffect(A.Visibility, ID.EffectId, String, List<ID.TypeVarRecord>, Option<ResolvedEffectHandlerSpec>, ByteSpan)
     | RDeclImpl(A.Visibility, ID.ImplId, List<ID.TypeVarRecord>, ResolvedInterfaceApp, List<ResolvedRequirement>, List<ResolvedImplMethod>, ByteSpan)
     | RDeclGlobal(A.Visibility, A.GlobalPresentation, ID.BinderId, String, List<ID.TypeVarRecord>, ResolvedType, List<ResolvedRequirement>, Option<ResolvedFixedEffectContract>, List<ResolvedEquation>, ByteSpan)
     | RDeclForeignAbstract(A.Visibility, ID.NominalId, String, List<ID.TypeVarRecord>, ByteSpan)
-    | RDeclIndex(A.Visibility, ID.NominalId, String, ByteSpan)
+    | RDeclIndex(A.Visibility, ID.NominalId, String, Bool, ByteSpan)
     | RDeclLaw(A.Visibility, ID.LawId, String, List<ID.TypeVarRecord>, ByteSpan)
     | RDeclReexport(List<ID.NominalExport>, List<ID.ConstructorExport>, List<ID.InterfaceExport>, List<ID.MethodExport>, List<ID.EffectExport>, List<ID.GlobalExport>)
     | RDeclOther(ByteSpan)

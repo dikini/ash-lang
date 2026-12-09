@@ -1,4 +1,4 @@
-//! Pure tests for interface constraint satisfaction and named source holes (AD-0006).
+//! Pure tests for interface constraint satisfaction (AD-0006).
 import @builtin.string as S
 import @std.data.list (List, Nil, Cons)
 import @stage1.lex.lexer (lex_string)
@@ -17,12 +17,6 @@ import @stage1.core.validate as V
 both : (Bool, Bool) -> Bool
 both (true, true) = true
 both _ = false
-
-all_true : List<Bool> -> Bool
-all_true xs = match xs {
-    Nil => true
-    Cons(x, rest) => both((x, all_true(rest)))
-}
 
 check_src : String -> MC.CheckOutcome
 check_src src = match project(parse(lex_string(src))) {
@@ -73,9 +67,5 @@ main () = {
     let bad_iface = "interface I<A> {\n    m : A -> Int\n}\nf : Bool -> Int\nf b = m b\n"
     let t2 = has_code((check_src(bad_iface), "type.unsatisfied-constraint"))
 
-    // 3. Named source hole checks against expected type and validates
-    let ok_hole = "f : Int -> Int\nf x = ?todo\n"
-    let t3 = is_checked_and_valid(check_src(ok_hole))
-
-    all_true(Cons(t1, Cons(t2, Cons(t3, Nil))))
+    both((t1, t2))
 }

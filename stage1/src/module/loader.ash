@@ -18,7 +18,9 @@ import @stage1.parse.parser (parse)
 import @stage1.surface.ast as A
 import @stage1.surface.project as PR
 import @stage1.module.header as H
-import @stage1.module.diag (LoadDiagnostic, LoadOutcome, LoadOk, LoadFailed)
+import @stage1.module.entry (source_entry_failure)
+import @stage1.module.diag (LoadDiagnostic, LoadTypeDiagnostic, LoadOutcome, LoadOk, LoadFailed, diagnostic_fields)
+import @stage1.module.diagnostic_render as DR
 import @stage1.expand.syntax_env as SE
 import @stage1.expand.expand as EX
 import @stage1.resolve.ids as ID
@@ -335,12 +337,16 @@ resolve_diags_to_load (path, ds) = match ds {
     }
 }
 
-type_diags_to_load : (String, List<T.TypeDiagnostic>) -> List<LoadDiagnostic>
-type_diags_to_load (path, ds) = match ds {
+type_diags_to_load : (String, DR.SourceContext, FM.NameTable, List<T.TypeDiagnostic>) -> List<LoadDiagnostic>
+type_diags_to_load (path, context, names, ds) = match ds {
     Nil => Nil
     Cons(d, rest) => {
-        let T.TypeDiagnostic(reason, sp, _, _, _, _) = d
-        Cons(LoadDiagnostic(reason, "source", Some((path, sp))), type_diags_to_load((path, rest)))
+        let T.TypeDiagnostic(reason, _, _, _, _, _) = d
+        let tail = type_diags_to_load((path, context, names, rest))
+        match S.equal((reason, "internal.resource.coverage")) {
+            true => Cons(LoadDiagnostic(reason, "compiler", None), tail)
+            false => Cons(LoadTypeDiagnostic(path, context, names, d), tail)
+        }
     }
 }
 
@@ -373,7 +379,7 @@ collect_decl_names (decls, nt) = match decls {
             R.RDeclType(_, nid, name, _, rctors, _) => FM.NameTable(Cons((nid, name, false), noms), collect_ctor_names((rctors, ctors)))
             R.RDeclNewtype(_, nid, cid, name, _, _, _) => FM.NameTable(Cons((nid, name, true), noms), Cons((cid, name, true), ctors))
             R.RDeclForeignAbstract(_, nid, name, _, _) => FM.NameTable(Cons((nid, name, false), noms), ctors)
-            R.RDeclIndex(_, nid, name, _) => FM.NameTable(Cons((nid, name, false), noms), ctors)
+            R.RDeclIndex(_, nid, name, _, _) => FM.NameTable(Cons((nid, name, false), noms), ctors)
             _ => nt
         }
         collect_decl_names((rest, nt2))
@@ -456,24 +462,50 @@ type CompileOneOutcome =
     CompileOneOk(E.CheckedModuleExport, FM.NameTable)
     | CompileOneErr(List<LoadDiagnostic>)
 
-check_resolved_one : (H.CanonicalModulePath, String, R.ResolvedModule, List<E.CheckedModuleExport>, FM.NameTable) -> CompileOneOutcome
-check_resolved_one (mp, file_path, rmod, checked_deps, nt) = {
+check_resolved_one : (String, R.ResolvedModule, List<E.CheckedModuleExport>, FM.NameTable, A.SurfaceModule, DR.SourceContext) -> CompileOneOutcome
+check_resolved_one (file_path, rmod, checked_deps, nt, surface, context) = {
     let R.ResolvedModule(_, rdecls, _, _, _, _) = rmod
     let nt2 = collect_decl_names((rdecls, nt))
-    match MC.check_resolved_module((mp, rmod, checked_deps)) {
-        MC.CheckFailed(tds) => CompileOneErr(type_diags_to_load((file_path, tds)))
-        MC.Checked(exp) => CompileOneOk(exp, nt2)
+    match MC.check_resolved_module((source_module(context), rmod, checked_deps)) {
+        MC.CheckFailed(tds) => CompileOneErr(type_diags_to_load((file_path, context, nt2, tds)))
+        MC.Checked(exp) => admit_checked_source((file_path, rdecls, surface, exp, nt2, context))
     }
 }
 
-compile_one_surface : (ID.ModuleId, H.CanonicalModulePath, String, List<String>, A.SurfaceModule, List<E.CheckedModuleExport>, FM.NameTable) -> CompileOneOutcome
-compile_one_surface (mod_id, mp, file_path, mod_dir, surface, checked_deps, nt) = match EX.expand_module((surface, SE.empty_matcher_env ())) {
+source_module : DR.SourceContext -> H.CanonicalModulePath
+source_module (DR.SourceContext(_, mp, _, _, _, _)) = mp
+
+admit_checked_source : (String, List<R.ResolvedDecl>, A.SurfaceModule, E.CheckedModuleExport, FM.NameTable, DR.SourceContext) -> CompileOneOutcome
+admit_checked_source (path, decls, surface, exp, names, context) = {
+    let DR.SourceContext(_, mp, _, raw, _, _) = context
+    admit_source_entry((mp, path, decls, surface, B.length(raw), exp, names))
+}
+
+admit_source_entry : (H.CanonicalModulePath, String, List<R.ResolvedDecl>, A.SurfaceModule, Int, E.CheckedModuleExport, FM.NameTable) -> CompileOneOutcome
+admit_source_entry (mp, path, rdecls, surface, file_len, exp, nt) = match mp {
+    H.EntryModule(_) => {
+        let A.SurfaceModule(_, decls, _) = surface
+        match source_entry_failure((rdecls, decls, ByteSpan(0, file_len))) {
+            None => CompileOneOk(exp, nt)
+            Some((reason, sp)) => CompileOneErr(Cons(LoadDiagnostic(reason, "source", Some((path, sp))), Nil))
+        }
+    }
+    _ => CompileOneOk(exp, nt)
+}
+
+compile_one_surface : (ID.ModuleId, H.CanonicalModulePath, String, List<String>, A.SurfaceModule, List<E.CheckedModuleExport>, FM.NameTable, Bytes) -> CompileOneOutcome
+compile_one_surface (mod_id, mp, file_path, mod_dir, surface, checked_deps, nt, raw) = match EX.expand_module((surface, SE.empty_matcher_env ())) {
     EX.ExpandFailed(sds) => CompileOneErr(syntax_diags_to_load((file_path, sds)))
     EX.ExpandedModule(expanded, _) => {
         let summaries = alias_same_root_summaries((module_root_name(mp), MC.extract_summaries(checked_deps)))
         match resolve_module((mod_id, expanded, mod_dir, summaries)) {
             R.ResolveFailed(rds) => CompileOneErr(resolve_diags_to_load((file_path, rds)))
-            R.Resolved(rmod) => check_resolved_one((mp, file_path, rmod, checked_deps, nt))
+            R.Resolved(rmod) => {
+                let A.SurfaceModule(header, _, _) = expanded
+                let A.ModuleHeader(_, imports) = header
+                let context = DR.SourceContext(mod_id, mp, mod_dir, raw, imports, summaries)
+                check_resolved_one((file_path, rmod, checked_deps, nt, expanded, context))
+            }
         }
     }
 }
@@ -490,7 +522,7 @@ proj_failure_to_load (path, pf) = match pf {
 
 compile_one_source : (ID.ModuleId, LoadedSource, List<E.CheckedModuleExport>, FM.NameTable) -> CompileOneOutcome
 compile_one_source (mod_id, ls, checked_deps, nt) = {
-    let LoadedSource(mp, file_path, mod_dir, _, lexed, _) = ls
+    let LoadedSource(mp, file_path, mod_dir, raw, lexed, _) = ls
     let parsed = parse(lexed)
     let CST.Parsed(_, lex_ds, parse_ds, _, _) = parsed
     match parse_ds {
@@ -499,7 +531,7 @@ compile_one_source (mod_id, ls, checked_deps, nt) = {
             Cons(_, _) => CompileOneErr(lex_diags_to_load((file_path, lex_ds)))
             Nil => match PR.project(parsed) {
                 PR.ProjectionFailed(pf) => CompileOneErr(proj_failure_to_load((file_path, pf)))
-                PR.Projected(surface) => compile_one_surface((mod_id, mp, file_path, mod_dir, surface, checked_deps, nt))
+                PR.Projected(surface) => compile_one_surface((mod_id, mp, file_path, mod_dir, surface, checked_deps, nt, raw))
             }
         }
     }
@@ -553,13 +585,25 @@ find_entry_module_id (entry_path, exports) = match exports {
     }
 }
 
+compile_failure_exit : List<LoadDiagnostic> -> Int
+compile_failure_exit ds = match ds {
+    Nil => 1
+    Cons(d, rest) => {
+        let (reason, _, _) = diagnostic_fields(d)
+        match S.equal((reason, "internal.resource.coverage")) {
+            true => 2
+            false => compile_failure_exit(rest)
+        }
+    }
+}
+
 compile_graph : (String, List<LoadedSource>, Bool) -> LoadOutcome
 compile_graph (entry_path, sources, deny_assumed) = {
     let nodes = sources_to_nodes(sources)
     match H.build_module_graph(nodes) {
         H.GraphFailed(H.ModuleDiagnostic(reason, sp, _)) => LoadFailed(1, Cons(LoadDiagnostic(reason, "source", Some((entry_path, sp))), Nil))
         H.GraphOk(H.ModuleGraph(ordered)) => match compile_ordered((ordered, sources, 1, Nil, builtin_name_table ())) {
-            CompileAllErr(ds) => LoadFailed(1, ds)
+            CompileAllErr(ds) => LoadFailed(compile_failure_exit(ds), ds)
             CompileAllOk(exports, nt) => {
                 let frags = MC.extract_fragments(exports)
                 let entry_mid = find_entry_module_id((entry_path, exports))

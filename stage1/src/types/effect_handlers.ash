@@ -7,11 +7,14 @@ import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.resolve.resolved as R
 import @stage1.types.ty as T
+import @stage1.types.determine as D
+import @stage1.core.core as C
+import @stage1.core.transform as X
 import @stage1.types.unify as U
 import @stage1.types.env as E
+import @stage1.types.env (ActiveSlot)
 
 /// A handler binder can serve several exact effect keys when its runner shares a slot.
-pub type ActiveSlot = ActiveSlot(ID.EffectId, List<T.Ty>, T.Ty, ID.BinderId)
 
 /// A checked backing method has a handler, payload, answer, and optional reply.
 pub type BackingMethod = BackingMethod(T.Ty, T.Ty, T.Ty, Option<T.Ty>)
@@ -143,6 +146,19 @@ pub exact_effect_keys : List<R.ResolvedEffectInstance> -> List<T.EffectInstanceT
 exact_effect_keys sels = match sels {
     Nil => Nil
     Cons(sel, rest) => Cons(effect_key(sel), exact_effect_keys(rest))
+}
+
+/// Finds a slot whose fully inferred effect key already equals the requested key.
+pub lookup_checked_slot : (U.Subst, ID.EffectId, List<T.Ty>, List<ActiveSlot>) -> Option<(T.Ty, ID.BinderId)>
+lookup_checked_slot (sub, eid, args, slots) = match slots {
+    Nil => None
+    Cons(ActiveSlot(other, keys, ty, bid), rest) => match ID.effect_id_equal((eid, other)) {
+        false => lookup_checked_slot((sub, eid, args, rest))
+        true => match U.ty_equal((T.TyTuple(args), T.TyTuple(U.apply_subst_ty_list((sub, keys))))) {
+            true => Some((ty, bid))
+            false => lookup_checked_slot((sub, eid, args, rest))
+        }
+    }
 }
 
 /// Supplies keys from a fixed call's ordinary argument and result checking.
@@ -294,30 +310,154 @@ subtract_effect_keys (keys, removed) = match keys {
     }
 }
 
-/// Recheck exact selectors against the slots actually used during body checking.
+/// Run exact coverage once unresolved fixed uses have been closed.
 pub check_handler_uses : (E.CheckState, List<T.EffectInstanceTy>, List<ID.BinderId>, ByteSpan) -> E.CheckState
 check_handler_uses (st, exact, bids, sp) = match exact {
     Nil => st
-    Cons(_, _) => {
-        let known = owned_handler_keys((E.state_subst(st), bids, E.state_handler_uses(st)))
-        check_exact_selectors((st, exact, known, Nil, sp))
-    }
+    Cons(_, _) => E.add_handler_use((st, E.ExactSelectorAudit(exact, bids, sp)))
 }
 
 owned_handler_keys : (U.Subst, List<ID.BinderId>, List<E.HandlerUse>) -> List<T.EffectInstanceTy>
-owned_handler_keys (sub, bids, uses) = match uses {
+owned_handler_keys (sub, bids, events) = match events {
     Nil => Nil
     Cons(used, rest) => {
-        let E.HandlerUse(bid, key) = used
         let tail = owned_handler_keys((sub, bids, rest))
-        match owns_slot((bids, bid)) {
-            false => tail
-            true => {
-                let T.EffectInstanceTy(eid, args) = key
-                Cons(T.EffectInstanceTy(eid, U.apply_subst_ty_list((sub, args))), tail)
+        match used {
+            E.HandlerUse(bid, key) => match owns_slot((bids, bid)) {
+                false => tail
+                true => {
+                    let T.EffectInstanceTy(eid, args) = key
+                    Cons(T.EffectInstanceTy(eid, U.apply_subst_ty_list((sub, args))), tail)
+                }
+            }
+            _ => tail
+        }
+    }
+}
+
+/// Supplies only closed keys from the owning body's ordinary inference.
+pub predicate_replay_hints : (E.TypeEnv, E.CheckState) -> List<E.HandlerUse>
+predicate_replay_hints (env, st) = {
+    let uses = E.state_handler_uses(st)
+    match has_open_predicate(uses) {
+        false => Nil
+        true => {
+            let checked = D.improve((env, st))
+            close_call_hints((E.state_subst(checked), uses, Nil))
+        }
+    }
+}
+
+has_open_predicate : List<E.HandlerUse> -> Bool
+has_open_predicate uses = match uses {
+    Nil => false
+    Cons(event, rest) => match event {
+        E.OpenPredicate => true
+        _ => has_open_predicate(rest)
+    }
+}
+
+close_call_hints : (U.Subst, List<E.HandlerUse>, List<E.HandlerUse>) -> List<E.HandlerUse>
+close_call_hints (sub, uses, acc) = match uses {
+    Nil => acc
+    Cons(event, rest) => {
+        let next = add_closed_hint((sub, event, acc))
+        close_call_hints((sub, rest, next))
+    }
+}
+
+add_closed_hint : (U.Subst, E.HandlerUse, List<E.HandlerUse>) -> List<E.HandlerUse>
+add_closed_hint (sub, event, acc) = match event {
+    E.ProbedCallKeys(sp, keys) => match close_call_keys((sub, keys, Nil)) {
+        Some(known) => Cons(E.ProbedCallKeys(sp, known), acc)
+        None => acc
+    }
+    _ => acc
+}
+
+close_call_keys : (U.Subst, List<T.EffectInstanceTy>, List<T.EffectInstanceTy>) -> Option<List<T.EffectInstanceTy>>
+close_call_keys (sub, keys, acc) = match keys {
+    Nil => Some(reverse(acc))
+    Cons(key, rest) => {
+        let T.EffectInstanceTy(eid, args) = key
+        let inferred = U.apply_subst_ty_list((sub, args))
+        match D.known_types(inferred) {
+            true => close_call_keys((sub, rest, Cons(T.EffectInstanceTy(eid, inferred), acc)))
+            false => None
+        }
+    }
+}
+
+type SlotAlias = SlotAlias(ID.BinderId, ID.BinderId)
+
+/// Replaces pending uses by validated local binders after ordinary unification
+/// and interface improvement, then checks the owning handler's selected keys.
+pub close_slots : (E.CheckState, C.CoreExpr) -> (C.CoreExpr, E.CheckState)
+close_slots (st, expr) = {
+    let events = reverse(E.state_handler_uses(st))
+    let (resolved, aliases) = resolve_pending((st, events, Nil))
+    let checked = audit_exact((resolved, events))
+    match aliases {
+        Nil => (expr, checked)
+        Cons(_, _) => (X.map_value_binders((slot_alias aliases, expr)), checked)
+    }
+}
+
+resolve_pending : (E.CheckState, List<E.HandlerUse>, List<SlotAlias>) -> (E.CheckState, List<SlotAlias>)
+resolve_pending (st, events, aliases) = match events {
+    Nil => (st, aliases)
+    Cons(event, rest) => match event {
+        E.PendingSlot(placeholder, key, hty, active, sp) => {
+            let (next, new_aliases) = resolve_slot((st, placeholder, key, hty, active, sp, aliases))
+            resolve_pending((next, rest, new_aliases))
+        }
+        _ => resolve_pending((st, rest, aliases))
+    }
+}
+
+resolve_slot : (E.CheckState, ID.BinderId, T.EffectInstanceTy, T.Ty, List<ActiveSlot>, ByteSpan, List<SlotAlias>) -> (E.CheckState, List<SlotAlias>)
+resolve_slot (st, placeholder, key, hty, active, sp, aliases) = {
+    let T.EffectInstanceTy(eid, args) = key
+    let sub = E.state_subst(st)
+    let known = U.apply_subst_ty_list((sub, args))
+    match D.known_types(known) {
+        false => (E.add_diag((st, T.diag_simple(("constraint.ambiguous", sp, "The fixed effect slot key is still unknown after ordinary argument and result checking")))), aliases)
+        true => match lookup_checked_slot((sub, eid, known, active)) {
+            None => (E.add_diag((st, T.diag_simple(("type.unhandled-effect-request", sp, "Fixed effectful call requires an active handler slot")))), aliases)
+            Some((slot_ty, bid)) => {
+                let unified = E.unify_or_diag((st, hty, slot_ty, sp, "Active handler type disagrees with fixed effectful callable slot"))
+                let used = E.record_handler_use((unified, bid, T.EffectInstanceTy(eid, known)))
+                (used, Cons(SlotAlias(placeholder, bid), aliases))
             }
         }
     }
+}
+
+slot_alias : List<SlotAlias> -> ID.BinderId -> ID.BinderId
+slot_alias aliases id = match aliases {
+    Nil => id
+    Cons(SlotAlias(placeholder, actual), rest) => match ID.binder_id_equal((placeholder, id)) {
+        true => actual
+        false => slot_alias rest id
+    }
+}
+
+audit_exact : (E.CheckState, List<E.HandlerUse>) -> E.CheckState
+audit_exact (st, events) = match events {
+    Nil => st
+    Cons(event, rest) => {
+        let checked = audit_event((st, event))
+        audit_exact((checked, rest))
+    }
+}
+
+audit_event : (E.CheckState, E.HandlerUse) -> E.CheckState
+audit_event (st, event) = match event {
+    E.ExactSelectorAudit(exact, bids, sp) => {
+        let known = owned_handler_keys((E.state_subst(st), bids, E.state_handler_uses(st)))
+        check_exact_selectors((st, exact, known, Nil, sp))
+    }
+    _ => st
 }
 
 owns_slot : (List<ID.BinderId>, ID.BinderId) -> Bool

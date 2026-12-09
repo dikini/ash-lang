@@ -65,7 +65,7 @@ allocate_one_decl (decl, env, c) = match decl {
     A.DeclImpl(_, _, _, _, _, _, _, _) => alloc_impl_decl((decl, env, c))
     A.DeclGlobal(_, _, name, _, _, _, _, _, _, _) => alloc_global_decl((decl, name, env, c))
     A.DeclForeignAbstract(_, name, params, _) => alloc_foreign_abstract((decl, name, params, env, c))
-    A.DeclIndex(_, name, _) => alloc_index_decl((decl, name, env, c))
+    A.DeclIndex(_, name, is_event, _) => alloc_index_decl((decl, name, is_event, env, c))
     A.DeclLaw(_, _, _, _, _, _) => alloc_law_decl((decl, env, c))
     _ => (PreOther(decl), env, c)
 }
@@ -163,12 +163,16 @@ alloc_foreign_abstract (decl, sn, params, env, c) = {
     (PreForeignAbstract(decl, nid), env1, Counters(I.add((no, 1)), io, eo, mo, ro, lo, lx, le))
 }
 
-alloc_index_decl : (A.Decl, A.SpannedName, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
-alloc_index_decl (decl, sn, env, c) = {
+alloc_index_decl : (A.Decl, A.SpannedName, Bool, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_index_decl (decl, sn, is_event, env, c) = {
     let A.SpannedName(w, sp, _) = sn
     let Counters(no, io, eo, mo, ro, lo, lx, le) = c
     let nid = ID.NominalId(E.env_module_id(env), no, false)
-    let env1 = E.define_module_type((env, w, E.TNominal(nid, ID.RKindIndex), sp, false))
+    let kind = match is_event {
+        true => ID.RKindEvent
+        false => ID.RKindDimension
+    }
+    let env1 = E.define_module_type((env, w, E.TNominal(nid, kind), sp, false))
     (PreIndex(decl, nid), env1, Counters(I.add((no, 1)), io, eo, mo, ro, lo, lx, le))
 }
 
@@ -248,7 +252,7 @@ resolve_newtype_decl (decl, nid, cid, env, c) = match decl {
 
 resolve_interface_decl : (A.Decl, ID.InterfaceId, List<ID.MethodId>, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
 resolve_interface_decl (decl, iid, mids, env, c) = match decl {
-    A.DeclInterface(vis, sn, params, _, implies_list, methods, _, sp) => {
+    A.DeclInterface(vis, sn, params, edge, implies_list, methods, _, sp) => {
         let A.SpannedName(w, _, _) = sn
         let saved_ty = E.snapshot_types(env)
         let saved_tm = E.snapshot_terms(env)
@@ -256,10 +260,44 @@ resolve_interface_decl (decl, iid, mids, env, c) = match decl {
         let (rimplies, _, env2) = RT.resolve_interface_app_list((env1, implies_list, "resolve.unknown-type", Nil, Nil))
         let iface_names = tv_rec_names(tv_recs)
         let (rmethods, env3) = resolve_methods((methods, mids, iface_names, env2, Nil))
-        let env4 = E.restore_scopes((env3, saved_ty, saved_tm))
-        (R.RDeclInterface(vis, iid, w, tv_recs, reverse(rimplies), reverse(rmethods), sp), env4, c)
+        let (determines, env4) = resolve_determination((env3, iface_names, edge, sp))
+        let env5 = E.restore_scopes((env4, saved_ty, saved_tm))
+        (R.RDeclInterface(vis, iid, w, tv_recs, determines, reverse(rimplies), reverse(rmethods), sp), env5, c)
     }
     _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+resolve_determination : (E.ResolveEnv, List<String>, Option<(List<A.SpannedName>, List<A.SpannedName>)>, ByteSpan) -> (Option<List<Bool>>, E.ResolveEnv)
+resolve_determination (env, params, edge, sp) = match edge {
+    None => (None, env)
+    Some((key, result)) => match determination_partition((params, key, result, Nil)) {
+        Some(mask) => (Some(mask), env)
+        None => (None, E.add_diag((env, R.ResolveDiagnostic("interface.determination-parameter", sp, Nil, "Determination must partition the interface parameters in declaration order"))))
+    }
+}
+
+determination_partition : (List<String>, List<A.SpannedName>, List<A.SpannedName>, List<Bool>) -> Option<List<Bool>>
+determination_partition (params, key, result, acc) = match params {
+    Nil => match (key, result) {
+        (Nil, Nil) => Some(reverse(acc))
+        _ => None
+    }
+    Cons(param, rest) => match key {
+        Cons(A.SpannedName(k, _, _), ks) => match S.equal((k, param)) {
+            true => determination_partition((rest, ks, result, Cons(true, acc)))
+            false => determination_dep_position((param, rest, key, result, acc))
+        }
+        Nil => determination_dep_position((param, rest, key, result, acc))
+    }
+}
+
+determination_dep_position : (String, List<String>, List<A.SpannedName>, List<A.SpannedName>, List<Bool>) -> Option<List<Bool>>
+determination_dep_position (param, params, key, result, acc) = match result {
+    Nil => None
+    Cons(A.SpannedName(r, _, _), rs) => match S.equal((r, param)) {
+        true => determination_partition((params, key, rs, Cons(false, acc)))
+        false => None
+    }
 }
 
 resolve_methods : (List<A.InterfaceMethod>, List<ID.MethodId>, List<String>, E.ResolveEnv, List<R.ResolvedMethod>) -> (List<R.ResolvedMethod>, E.ResolveEnv)
@@ -478,9 +516,9 @@ resolve_foreign_abstract_decl (decl, nid, env, c) = match decl {
 
 resolve_index_decl : (A.Decl, ID.NominalId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
 resolve_index_decl (decl, nid, env, c) = match decl {
-    A.DeclIndex(vis, sn, sp) => {
+    A.DeclIndex(vis, sn, is_event, sp) => {
         let A.SpannedName(w, _, _) = sn
-        (R.RDeclIndex(vis, nid, w, sp), env, c)
+        (R.RDeclIndex(vis, nid, w, is_event, sp), env, c)
     }
     _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
 }

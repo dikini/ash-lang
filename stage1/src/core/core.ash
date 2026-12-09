@@ -59,6 +59,7 @@ pub type CoreExpr =
     CExprVal(CoreValue)
     | CExprTuple(List<CoreExpr>, T.Ty, CoreProvenance)
     | CExprApp(CoreExpr, CoreExpr, T.Ty, CoreProvenance)
+    | CExprEvidence(ID.ImplMethodId, CoreExpr, T.Ty, CoreProvenance)
     | CExprInfix(A.InfixOp, CoreExpr, CoreExpr, T.Ty, CoreProvenance)
     | CExprLet(CorePattern, CoreExpr, CoreExpr, T.Ty, CoreProvenance)
     | CExprLetRec(List<CoreRecDef>, CoreExpr, T.Ty, CoreProvenance)
@@ -73,7 +74,16 @@ pub type CoreExpr =
 pub type CoreCtorSig = CoreCtorSig(ID.ConstructorId, ID.NominalId, Option<T.Ty>, T.Ty)
 
 /// Lowered top-level global binding in typed Core.
-pub type CoreGlobal = CoreGlobal(ID.BinderId, String, T.Scheme, CoreExpr, Bool, CoreProvenance)
+pub type CoreGlobal =
+    CoreGlobal(ID.BinderId, String, T.Scheme, CoreExpr, Bool, CoreProvenance)
+    | CoreImplementationMethod(ID.ImplMethodId, CoreGlobal)
+
+/// The normal executable fields of a global, independent of method identity.
+pub type GlobalFields = GlobalFields(ID.BinderId, String, T.Scheme, CoreExpr, Bool, CoreProvenance)
+
+pub global_fields : CoreGlobal -> GlobalFields
+global_fields (CoreGlobal(bid, name, sch, body, ua, prov)) = GlobalFields(bid, name, sch, body, ua, prov)
+global_fields (CoreImplementationMethod(_, global)) = global_fields(global)
 
 /// Checked module's lowered Core fragment before linking (AD-0006, AD-0007).
 pub type CoreModuleFragment = CoreModuleFragment(ID.ModuleId, CoreDialect, List<CoreCtorSig>, List<CoreGlobal>, Bool)
@@ -132,6 +142,7 @@ core_expr_ty e = match e {
     CExprVal(v) => core_val_ty(v)
     CExprTuple(_, ty, _) => ty
     CExprApp(_, _, ty, _) => ty
+    CExprEvidence(_, _, ty, _) => ty
     CExprInfix(_, _, _, ty, _) => ty
     CExprLet(_, _, _, ty, _) => ty
     CExprLetRec(_, _, ty, _) => ty
@@ -148,6 +159,7 @@ core_expr_prov e = match e {
     CExprVal(v) => core_val_prov(v)
     CExprTuple(_, _, p) => p
     CExprApp(_, _, _, p) => p
+    CExprEvidence(_, _, _, p) => p
     CExprInfix(_, _, _, _, p) => p
     CExprLet(_, _, _, _, p) => p
     CExprLetRec(_, _, _, p) => p
