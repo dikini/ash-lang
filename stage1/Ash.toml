@@ -66,4 +66,7 @@ entries = [
     "tests/props_machine_i32.ash",
     "tests/eval_method_and_indices.ash",
     "tests/eval_trace_indices.ash",
+    "tests/types_patterns_nested.ash",
+    "tests/types_patterns_non_exhaustive.ash",
+    "tests/types_trace_concat.ash",
 ]

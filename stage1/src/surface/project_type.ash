@@ -197,12 +197,27 @@ project_type_node (tokens, nodes, sp) = {
     wrap_type_contracts((tokens, nodes, inner, sp))
 }
 
+project_type_atomics : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.TypeExpr
+project_type_atomics (tokens, nodes, sp) = {
+    let ats = U.filter_child_kind((nodes, "AtomicType"))
+    match ats {
+        Cons(at, rest) => match rest {
+            Nil => project_type((tokens, at))
+            Cons(_, _) => A.TypeTuple(project_types((tokens, ats)), sp)
+        }
+        Nil => project_type_trace_fallback((tokens, nodes, sp))
+    }
+}
+
 project_type_base : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.TypeExpr
-project_type_base (tokens, nodes, sp) = match U.find_child_kind((nodes, "QualifiedType")) {
-    Some(qt) => project_type((tokens, qt))
-    None => match U.find_child_kind((nodes, "AtomicType")) {
-        Some(at) => project_type((tokens, at))
-        None => project_type_trace_fallback((tokens, nodes, sp))
+project_type_base (tokens, nodes, sp) = {
+    let qts = U.filter_child_kind((nodes, "QualifiedType"))
+    match qts {
+        Cons(qt, rest) => match rest {
+            Nil => project_type((tokens, qt))
+            Cons(_, _) => A.TypeTuple(project_types((tokens, qts)), sp)
+        }
+        Nil => project_type_atomics((tokens, nodes, sp))
     }
 }
 

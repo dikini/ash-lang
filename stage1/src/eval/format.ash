@@ -122,7 +122,10 @@ format_ctor_value (nt, cid, payload_opt) = {
         None => name
         Some(pv) => match is_nt {
             true => format_value((nt, pv))
-            false => concat((name, concat(("(", concat((format_value((nt, pv)), ")"))))))
+            false => match pv {
+                V.VTuple(xs) => concat((name, concat(("(", concat((join((", ", format_val_list((nt, xs)))), ")"))))))
+                _ => concat((name, concat(("(", concat((format_value((nt, pv)), ")"))))))
+            }
         }
     }
 }

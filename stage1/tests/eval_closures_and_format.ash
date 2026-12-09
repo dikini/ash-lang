@@ -75,8 +75,12 @@ test_let_rec_and_newtype_format () = {
     }
     let uid_nid = ID.NominalId(mid, 5, false)
     let uid_cid = ID.ConstructorId(uid_nid, 0)
-    let nt = FM.NameTable(Cons((uid_nid, "UserId", true), Nil), Cons((uid_cid, "UserId", true), Nil))
-    let ok_fmt = S.equal((FM.format_result((nt, EV.VConstructor(uid_cid, Some(EV.VInt(42))), T.TyNominal(uid_nid, Nil))), "42 : UserId"))
+    let pair_cid = ID.ConstructorId(uid_nid, 1)
+    let nt = FM.NameTable(Cons((uid_nid, "UserId", true), Nil), Cons((uid_cid, "UserId", true), Cons((pair_cid, "Pair", false), Nil)))
+    let ok_fmt = both((
+        S.equal((FM.format_result((nt, EV.VConstructor(uid_cid, Some(EV.VInt(42))), T.TyNominal(uid_nid, Nil))), "42 : UserId")),
+        S.equal((FM.format_value((nt, EV.VConstructor(pair_cid, Some(EV.VTuple(Cons(EV.VInt(1), Cons(EV.VInt(2), Nil))))))), "Pair(1, 2)"))
+    ))
     both((ok_rec, ok_fmt))
 }
 

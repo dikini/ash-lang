@@ -1,5 +1,7 @@
 //! Shared pattern typing, exhaustiveness, and redundancy checking for clauses and matches (AD-0006).
+import @builtin.integer as I
 import @std.core.option (Option, None, Some)
+import @std.core.ord (sub_int)
 import @std.data.list (List, Nil, Cons, append, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
@@ -78,29 +80,47 @@ check_ctor_pattern (env, st, cid, subpats, expected_ty, sp, origin) = match E.lo
     }
     Some(ci) => {
         let E.CtorInfo(_, _, tvs, payload_opt, res_ty) = ci
-        let (inst_res, _, nm2) = U.instantiate_scheme((T.Scheme(tvs, Nil, res_ty), E.state_next_meta(st)))
-        let st1 = E.set_next_meta((st, nm2))
-        let st2 = E.unify_or_diag((st1, expected_ty, inst_res, sp, "Constructor pattern type disagrees with scrutinee"))
-        check_ctor_payload((env, st2, cid, tvs, payload_opt, subpats, expected_ty, sp, origin))
+        check_ctor_payload((env, st, cid, tvs, res_ty, payload_opt, subpats, expected_ty, sp, origin))
     }
 }
 
-check_ctor_payload : (E.TypeEnv, E.CheckState, ID.ConstructorId, List<ID.TypeVarRecord>, Option<T.Ty>, List<R.ResolvedPattern>, T.Ty, ByteSpan, C.CoreOrigin) -> (C.CorePattern, List<(ID.BinderId, T.Scheme)>, E.CheckState)
-check_ctor_payload (env, st, cid, tvs, payload_opt, subpats, expected_ty, sp, origin) = match payload_opt {
-    None => match subpats {
-        Nil => {
-            let ty = U.apply_subst_ty((E.state_subst(st), expected_ty))
-            (C.CPatConstructor(cid, Nil, ty, C.CoreProvenance(sp, origin)), Nil, st)
+unpack_inst_ctor : (T.Ty, T.Ty, T.Ty) -> (T.Ty, T.Ty)
+unpack_inst_ctor (pair_ty, fallback_res, fallback_pay) = match pair_ty {
+    T.TyTuple(xs) => match xs {
+        Cons(r, rest) => match rest {
+            Cons(p, _) => (r, p)
+            Nil => (fallback_res, fallback_pay)
         }
-        Cons(_, _) => {
-            let st2 = E.add_diag((st, T.diag_simple(("type.pattern-arity", sp, "Nullary constructor pattern cannot carry arguments"))))
-            (C.CPatConstructor(cid, Nil, T.TyError, C.CoreProvenance(sp, origin)), Nil, st2)
+        Nil => (fallback_res, fallback_pay)
+    }
+    _ => (fallback_res, fallback_pay)
+}
+
+check_ctor_payload : (E.TypeEnv, E.CheckState, ID.ConstructorId, List<ID.TypeVarRecord>, T.Ty, Option<T.Ty>, List<R.ResolvedPattern>, T.Ty, ByteSpan, C.CoreOrigin) -> (C.CorePattern, List<(ID.BinderId, T.Scheme)>, E.CheckState)
+check_ctor_payload (env, st, cid, tvs, res_ty, payload_opt, subpats, expected_ty, sp, origin) = match payload_opt {
+    None => {
+        let (inst_res, _, nm2) = U.instantiate_scheme((T.Scheme(tvs, Nil, res_ty), E.state_next_meta(st)))
+        let st1 = E.set_next_meta((st, nm2))
+        let st2 = E.unify_or_diag((st1, expected_ty, inst_res, sp, "Constructor pattern type disagrees with scrutinee"))
+        match subpats {
+            Nil => {
+                let ty = U.apply_subst_ty((E.state_subst(st2), expected_ty))
+                (C.CPatConstructor(cid, Nil, ty, C.CoreProvenance(sp, origin)), Nil, st2)
+            }
+            Cons(_, _) => {
+                let st3 = E.add_diag((st2, T.diag_simple(("type.pattern-arity", sp, "Nullary constructor pattern cannot carry arguments"))))
+                (C.CPatConstructor(cid, Nil, T.TyError, C.CoreProvenance(sp, origin)), Nil, st3)
+            }
         }
     }
     Some(payload_ty) => {
-        let (inst_payload, _, nm2) = U.instantiate_scheme((T.Scheme(tvs, Nil, payload_ty), E.state_next_meta(st)))
+        let pair_ty = T.TyTuple(Cons(res_ty, Cons(payload_ty, Nil)))
+        let (inst_pair, _, nm2) = U.instantiate_scheme((T.Scheme(tvs, Nil, pair_ty), E.state_next_meta(st)))
+        let (inst_res, inst_payload) = unpack_inst_ctor((inst_pair, res_ty, payload_ty))
         let st1 = E.set_next_meta((st, nm2))
-        check_ctor_payload_args((env, st1, cid, inst_payload, subpats, expected_ty, sp, origin))
+        let st2 = E.unify_or_diag((st1, expected_ty, inst_res, sp, "Constructor pattern type disagrees with scrutinee"))
+        let resolved_payload = U.apply_subst_ty((E.state_subst(st2), inst_payload))
+        check_ctor_payload_args((env, st2, cid, resolved_payload, subpats, expected_ty, sp, origin))
     }
 }
 
@@ -150,51 +170,235 @@ all_irrefutable ps = match ps {
     }
 }
 
-has_irrefutable : List<C.CorePattern> -> Bool
-has_irrefutable ps = match ps {
-    Nil => false
-    Cons(p, rest) => match is_irrefutable(p) {
-        true => true
-        false => has_irrefutable(rest)
-    }
-}
-
 bool_eq : (Bool, Bool) -> Bool
 bool_eq (true, true) = true
 bool_eq (false, false) = true
 bool_eq _ = false
 
-has_bool_pat : (Bool, List<C.CorePattern>) -> Bool
-has_bool_pat (target, ps) = match ps {
-    Nil => false
-    Cons(p, rest) => match p {
-        C.CPatBool(b, _, _) => match bool_eq((target, b)) {
-            true => true
-            false => has_bool_pat((target, rest))
+is_wild_or_var : C.CorePattern -> Bool
+is_wild_or_var pat = match pat {
+    C.CPatWildcard(_, _) => true
+    C.CPatVar(_, _, _, _) => true
+    _ => false
+}
+
+mk_wildcards : (List<T.Ty>, ByteSpan) -> List<C.CorePattern>
+mk_wildcards (tys, sp) = match tys {
+    Nil => Nil
+    Cons(t, rest) => Cons(C.CPatWildcard(t, C.CoreProvenance(sp, C.OriginSynthetic)), mk_wildcards((rest, sp)))
+}
+
+zip_tv_subs : (List<ID.TypeVarRecord>, List<T.Ty>) -> List<(ID.TypeVariableId, T.Ty)>
+zip_tv_subs (tvs, args) = match tvs {
+    Nil => Nil
+    Cons(r, tr) => match args {
+        Nil => Nil
+        Cons(a, ar) => {
+            let ID.TypeVarRecord(tv, _, _, _) = r
+            Cons((tv, a), zip_tv_subs((tr, ar)))
         }
-        _ => has_bool_pat((target, rest))
     }
 }
 
-has_ctor_pat : (ID.ConstructorId, List<C.CorePattern>) -> Bool
-has_ctor_pat (cid, ps) = match ps {
-    Nil => false
-    Cons(p, rest) => match p {
-        C.CPatConstructor(other, _, _, _) => match ID.constructor_id_equal((cid, other)) {
-            true => true
-            false => has_ctor_pat((cid, rest))
-        }
-        _ => has_ctor_pat((cid, rest))
+specialize_tuple_one : (C.CorePattern, List<C.CorePattern>, List<T.Ty>, ByteSpan) -> Option<List<C.CorePattern>>
+specialize_tuple_one (p0, prest, elem_tys, sp) = match p0 {
+    C.CPatTuple(subps, _, _) => Some(append((subps, prest)))
+    _ => match is_wild_or_var(p0) {
+        true => Some(append((mk_wildcards((elem_tys, sp)), prest)))
+        false => None
     }
 }
 
-all_ctors_covered : (List<ID.ConstructorId>, List<C.CorePattern>) -> Bool
-all_ctors_covered (cids, ps) = match cids {
+specialize_tuple_rows : (List<List<C.CorePattern>>, List<T.Ty>, ByteSpan) -> List<List<C.CorePattern>>
+specialize_tuple_rows (rows, elem_tys, sp) = match rows {
+    Nil => Nil
+    Cons(row, rest) => {
+        let tail = specialize_tuple_rows((rest, elem_tys, sp))
+        match row {
+            Nil => tail
+            Cons(p0, prest) => match specialize_tuple_one((p0, prest, elem_tys, sp)) {
+                Some(r) => Cons(r, tail)
+                None => tail
+            }
+        }
+    }
+}
+
+drop_col0_rows : List<List<C.CorePattern>> -> List<List<C.CorePattern>>
+drop_col0_rows rows = match rows {
+    Nil => Nil
+    Cons(row, rest) => match row {
+        Nil => drop_col0_rows(rest)
+        Cons(_, prest) => Cons(prest, drop_col0_rows(rest))
+    }
+}
+
+default_matrix : List<List<C.CorePattern>> -> List<List<C.CorePattern>>
+default_matrix rows = match rows {
+    Nil => Nil
+    Cons(row, rest) => {
+        let tail = default_matrix(rest)
+        match row {
+            Nil => tail
+            Cons(p0, prest) => match is_wild_or_var(p0) {
+                true => Cons(prest, tail)
+                false => tail
+            }
+        }
+    }
+}
+
+specialize_bool_one : (Bool, C.CorePattern, List<C.CorePattern>) -> Option<List<C.CorePattern>>
+specialize_bool_one (target, p0, prest) = match p0 {
+    C.CPatBool(b, _, _) => match bool_eq((target, b)) {
+        true => Some(prest)
+        false => None
+    }
+    _ => match is_wild_or_var(p0) {
+        true => Some(prest)
+        false => None
+    }
+}
+
+specialize_bool_rows : (Bool, List<List<C.CorePattern>>) -> List<List<C.CorePattern>>
+specialize_bool_rows (target, rows) = match rows {
+    Nil => Nil
+    Cons(row, rest) => {
+        let tail = specialize_bool_rows((target, rest))
+        match row {
+            Nil => tail
+            Cons(p0, prest) => match specialize_bool_one((target, p0, prest)) {
+                Some(r) => Cons(r, tail)
+                None => tail
+            }
+        }
+    }
+}
+
+normalize_ctor_subpats : (List<C.CorePattern>, Option<T.Ty>, ByteSpan) -> List<C.CorePattern>
+normalize_ctor_subpats (subpats, payload_opt, sp) = match payload_opt {
+    None => Nil
+    Some(pty) => normalize_ctor_payload_list((subpats, pty, sp))
+}
+
+normalize_ctor_payload_list : (List<C.CorePattern>, T.Ty, ByteSpan) -> List<C.CorePattern>
+normalize_ctor_payload_list (subpats, pty, sp) = match subpats {
+    Nil => Cons(C.CPatWildcard(pty, C.CoreProvenance(sp, C.OriginSynthetic)), Nil)
+    Cons(p, rest) => match rest {
+        Nil => Cons(p, Nil)
+        Cons(_, _) => Cons(C.CPatTuple(subpats, pty, C.CoreProvenance(sp, C.OriginSynthetic)), Nil)
+    }
+}
+
+specialize_ctor_row : (ID.ConstructorId, Option<T.Ty>, C.CorePattern, List<C.CorePattern>, ByteSpan) -> Option<List<C.CorePattern>>
+specialize_ctor_row (cid, payload_opt, p0, prest, sp) = match p0 {
+    C.CPatConstructor(other, subpats, _, _) => match ID.constructor_id_equal((cid, other)) {
+        true => Some(append((normalize_ctor_subpats((subpats, payload_opt, sp)), prest)))
+        false => None
+    }
+    _ => match is_wild_or_var(p0) {
+        true => match payload_opt {
+            None => Some(prest)
+            Some(pty) => Some(Cons(C.CPatWildcard(pty, C.CoreProvenance(sp, C.OriginSynthetic)), prest))
+        }
+        false => None
+    }
+}
+
+specialize_ctor_rows : (ID.ConstructorId, Option<T.Ty>, List<List<C.CorePattern>>, ByteSpan) -> List<List<C.CorePattern>>
+specialize_ctor_rows (cid, payload_opt, rows, sp) = match rows {
+    Nil => Nil
+    Cons(row, rest) => {
+        let tail = specialize_ctor_rows((cid, payload_opt, rest, sp))
+        match row {
+            Nil => tail
+            Cons(p0, prest) => match specialize_ctor_row((cid, payload_opt, p0, prest, sp)) {
+                Some(r) => Cons(r, tail)
+                None => tail
+            }
+        }
+    }
+}
+
+ctor_payload_for_args : (E.TypeEnv, ID.ConstructorId, List<T.Ty>) -> Option<T.Ty>
+ctor_payload_for_args (env, cid, ty_args) = match E.lookup_ctor((env, cid)) {
+    None => None
+    Some(ci) => {
+        let E.CtorInfo(_, _, tvs, payload_opt, _) = ci
+        match payload_opt {
+            None => None
+            Some(pty) => Some(U.subst_tv_ty((zip_tv_subs((tvs, ty_args)), Nil, pty)))
+        }
+    }
+}
+
+matrix_covers_ctors : (E.TypeEnv, U.Subst, List<ID.ConstructorId>, List<T.Ty>, List<List<C.CorePattern>>, List<T.Ty>, ByteSpan, Int) -> Bool
+matrix_covers_ctors (env, sub, cids, ty_args, rows, trest, sp, fuel) = match cids {
     Nil => true
-    Cons(cid, rest) => match has_ctor_pat((cid, ps)) {
-        true => all_ctors_covered((rest, ps))
+    Cons(cid, rest) => {
+        let p_opt = ctor_payload_for_args((env, cid, ty_args))
+        let spec_rows = specialize_ctor_rows((cid, p_opt, rows, sp))
+        let next_tys = match p_opt {
+            None => trest
+            Some(pty) => Cons(pty, trest)
+        }
+        match matrix_covers((env, sub, spec_rows, next_tys, sp, sub_int((fuel, 1)))) {
+            true => matrix_covers_ctors((env, sub, rest, ty_args, rows, trest, sp, fuel))
+            false => false
+        }
+    }
+}
+
+matrix_covers_prim : (E.TypeEnv, U.Subst, A.PrimitiveType, List<List<C.CorePattern>>, List<T.Ty>, ByteSpan, Int) -> Bool
+matrix_covers_prim (env, sub, prim, rows, trest, sp, fuel) = match prim {
+    A.PrimUnit => matrix_covers((env, sub, drop_col0_rows(rows), trest, sp, sub_int((fuel, 1))))
+    A.PrimBool => match matrix_covers((env, sub, specialize_bool_rows((true, rows)), trest, sp, sub_int((fuel, 1)))) {
+        true => matrix_covers((env, sub, specialize_bool_rows((false, rows)), trest, sp, sub_int((fuel, 1))))
         false => false
     }
+    _ => matrix_covers((env, sub, default_matrix(rows), trest, sp, sub_int((fuel, 1))))
+}
+
+matrix_covers_nominal : (E.TypeEnv, U.Subst, ID.NominalId, List<T.Ty>, List<List<C.CorePattern>>, List<T.Ty>, ByteSpan, Int) -> Bool
+matrix_covers_nominal (env, sub, nid, ty_args, rows, trest, sp, fuel) = match E.lookup_nominal((env, nid)) {
+    None => matrix_covers((env, sub, default_matrix(rows), trest, sp, sub_int((fuel, 1))))
+    Some(ni) => {
+        let E.NominalInfo(_, _, _, cids) = ni
+        match cids {
+            Nil => matrix_covers((env, sub, default_matrix(rows), trest, sp, sub_int((fuel, 1))))
+            Cons(_, _) => matrix_covers_ctors((env, sub, cids, ty_args, rows, trest, sp, fuel))
+        }
+    }
+}
+
+matrix_covers : (E.TypeEnv, U.Subst, List<List<C.CorePattern>>, List<T.Ty>, ByteSpan, Int) -> Bool
+matrix_covers (env, sub, rows, tys, sp, fuel) = match rows {
+    Nil => false
+    Cons(_, _) => match tys {
+        Nil => true
+        Cons(t0, trest) => match I.equal((fuel, 0)) {
+            true => true
+            false => matrix_covers_head((env, sub, U.apply_subst_ty((sub, t0)), rows, trest, sp, fuel))
+        }
+    }
+}
+
+matrix_covers_head : (E.TypeEnv, U.Subst, T.Ty, List<List<C.CorePattern>>, List<T.Ty>, ByteSpan, Int) -> Bool
+matrix_covers_head (env, sub, t0, rows, trest, sp, fuel) = match t0 {
+    T.TyError => true
+    T.TyTuple(elem_tys) => {
+        let exp_rows = specialize_tuple_rows((rows, elem_tys, sp))
+        matrix_covers((env, sub, exp_rows, append((elem_tys, trest)), sp, sub_int((fuel, 1))))
+    }
+    T.TyPrim(p) => matrix_covers_prim((env, sub, p, rows, trest, sp, fuel))
+    T.TyNominal(nid, ty_args) => matrix_covers_nominal((env, sub, nid, ty_args, rows, trest, sp, fuel))
+    _ => matrix_covers((env, sub, default_matrix(rows), trest, sp, sub_int((fuel, 1))))
+}
+
+pats_to_rows : List<C.CorePattern> -> List<List<C.CorePattern>>
+pats_to_rows ps = match ps {
+    Nil => Nil
+    Cons(p, rest) => Cons(Cons(p, Nil), pats_to_rows(rest))
 }
 
 check_redundancy : (List<C.CorePattern>, Bool, E.CheckState) -> E.CheckState
@@ -211,42 +415,9 @@ check_redundancy (ps, seen_catchall, st) = match ps {
 }
 
 check_exhaustive_by_ty : (E.TypeEnv, E.CheckState, List<C.CorePattern>, T.Ty, ByteSpan) -> E.CheckState
-check_exhaustive_by_ty (env, st, ps, scrut_ty, sp) = match has_irrefutable(ps) {
+check_exhaustive_by_ty (env, st, ps, scrut_ty, sp) = match matrix_covers((env, E.state_subst(st), pats_to_rows(ps), Cons(scrut_ty, Nil), sp, 32)) {
     true => st
-    false => match U.apply_subst_ty((E.state_subst(st), scrut_ty)) {
-        T.TyPrim(p) => check_exhaustive_prim((st, ps, p, sp))
-        T.TyNominal(nid, _) => check_exhaustive_nominal((env, st, ps, nid, sp))
-        T.TyError => st
-        _ => E.add_diag((st, T.diag_simple(("type.non-exhaustive", sp, "Pattern match is not exhaustive; add a wildcard or cover all cases"))))
-    }
-}
-
-check_exhaustive_prim : (E.CheckState, List<C.CorePattern>, A.PrimitiveType, ByteSpan) -> E.CheckState
-check_exhaustive_prim (st, ps, prim, sp) = match prim {
-    A.PrimBool => match has_bool_pat((true, ps)) {
-        true => match has_bool_pat((false, ps)) {
-            true => st
-            false => E.add_diag((st, T.diag_simple(("type.non-exhaustive", sp, "Bool pattern match does not cover `false`"))))
-        }
-        false => E.add_diag((st, T.diag_simple(("type.non-exhaustive", sp, "Bool pattern match does not cover `true`"))))
-    }
-    A.PrimUnit => E.add_diag((st, T.diag_simple(("type.non-exhaustive", sp, "Unit pattern match has no covering case"))))
-    _ => E.add_diag((st, T.diag_simple(("type.non-exhaustive", sp, "Primitive pattern match requires a wildcard fallback"))))
-}
-
-check_exhaustive_nominal : (E.TypeEnv, E.CheckState, List<C.CorePattern>, ID.NominalId, ByteSpan) -> E.CheckState
-check_exhaustive_nominal (env, st, ps, nid, sp) = match E.lookup_nominal((env, nid)) {
-    None => E.add_diag((st, T.diag_simple(("type.non-exhaustive", sp, "Nominal pattern match requires a wildcard fallback"))))
-    Some(ni) => {
-        let E.NominalInfo(_, _, _, cids) = ni
-        match cids {
-            Nil => E.add_diag((st, T.diag_simple(("type.non-exhaustive", sp, "Opaque or abstract nominal match requires a wildcard fallback"))))
-            Cons(_, _) => match all_ctors_covered((cids, ps)) {
-                true => st
-                false => E.add_diag((st, T.diag_simple(("type.non-exhaustive", sp, "Pattern match does not cover all constructors of the nominal type"))))
-            }
-        }
-    }
+    false => E.add_diag((st, T.diag_simple(("type.non-exhaustive", sp, "Pattern match is not exhaustive; add a wildcard or cover all cases"))))
 }
 
 /// Shared coverage rule called by both equational clauses and explicit `match` expressions (AD-0006).

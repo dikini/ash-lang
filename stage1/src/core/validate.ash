@@ -72,6 +72,30 @@ check_ty_eq (expected, found, sp, code, msg, errs) = match U.ty_equal((expected,
     false => Cons(CoreValidationError(code, sp, msg), errs)
 }
 
+zip_ctor_tv_args : (List<T.Ty>, List<T.Ty>) -> List<(ID.TypeVariableId, T.Ty)>
+zip_ctor_tv_args (res_args, scrut_args) = match res_args {
+    Nil => Nil
+    Cons(ra, rrest) => match scrut_args {
+        Nil => Nil
+        Cons(sa, srest) => match ra {
+            T.TyVar(tv) => Cons((tv, sa), zip_ctor_tv_args((rrest, srest)))
+            _ => zip_ctor_tv_args((rrest, srest))
+        }
+    }
+}
+
+instantiate_ctor_payload : (T.Ty, Option<T.Ty>, T.Ty) -> Option<T.Ty>
+instantiate_ctor_payload (res_ty, payload_opt, scrut_ty) = match payload_opt {
+    None => None
+    Some(pty) => match res_ty {
+        T.TyNominal(_, res_args) => match scrut_ty {
+            T.TyNominal(_, scrut_args) => Some(U.subst_tv_ty((zip_ctor_tv_args((res_args, scrut_args)), Nil, pty)))
+            _ => Some(pty)
+        }
+        _ => Some(pty)
+    }
+}
+
 collect_pat_binders : (ValEnv, C.CorePattern, T.Ty, List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>)
 collect_pat_binders (env, pat, expected_ty, binds, errs) = {
     let prov = C.core_pat_prov(pat)
@@ -93,8 +117,9 @@ collect_pat_binders (env, pat, expected_ty, binds, errs) = {
             match lookup_ctor((cid, ctors)) {
                 None => (binds, Cons(CoreValidationError("core.unknown-constructor", sp, "Constructor is not registered in Core program"), errs2))
                 Some(sig) => {
-                    let C.CoreCtorSig(_, _, payload_opt, _) = sig
-                    validate_ctor_subpats((env, subpats, payload_opt, sp, binds, errs2))
+                    let C.CoreCtorSig(_, _, payload_opt, res_ty) = sig
+                    let inst_payload = instantiate_ctor_payload((res_ty, payload_opt, pty))
+                    validate_ctor_subpats((env, subpats, inst_payload, sp, binds, errs2))
                 }
             }
         }
