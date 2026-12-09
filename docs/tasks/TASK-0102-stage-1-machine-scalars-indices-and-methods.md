@@ -116,6 +116,9 @@ This milestone follows
 | Builtin machine signatures → Validator & Evaluator | `@stage1.resolve.ids` + `@stage1.types.env` | `@stage1.core.validate` + `@stage1.eval.{builtins,machine}` | `I32`, `I32Conversion`, `I32Arithmetic`, `I32Failure`, and `i32_*` binder/constructor/effect IDs under `ModuleId(104)`. | Other machine widths (`I8`, `U8`, `I16`, `U16`, `U32`, `I64`, `U64`, `F32`, `F64`) remain out of scope for `TASK-0102`. | `eval_machine_i32.ash`, `props_machine_i32.ash`, + `ash-diff compare run` (`machine-numerics/checked-i32`). |
 | Constraint solver → Core zonker & Evaluator | `@stage1.types.solve` + `@stage1.types.module_check` | `@stage1.core.validate` + `@stage1.eval.machine` | `ImplInfo` `(MethodId, BinderId)` bindings and `CExprMethodCall` lowered to `CValVar(hidden_bid, ...)` during zonking. | Polymorphic dictionary-passing for `where`-constrained callees (e.g. `Eq.neq`, `Ord.lt` in `@std`) remains deferred to `TASK-0103`. | `eval_method_and_indices.ash` + `ash-diff compare run` (`continuation-control`, `generic-capture`, `amb/*`, `stm`). |
 
+[TASK-0108](TASK-0108-stage-1-u32-for-sha256.md) follows up with the
+`U32` conversions, division, and remainder used by SHA-256.
+
 ## Progress
 
 - Implemented Checkpoint A (`@builtin.machine` I32 scalars and `i32_handle`):

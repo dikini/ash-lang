@@ -171,6 +171,29 @@ OBSERVATION_CASES = {
     ),
 }
 
+U32_CASES = {
+    "u32-conversion-bounds": ("""import @builtin.machine as M
+main : Unit -> (M.U32Conversion, M.U32Conversion, M.U32Conversion)
+main () = (M.u32_from_int(0), M.u32_from_int(4294967295), M.u32_from_int(4294967296))
+""", "(U32Converted(0), U32Converted(4294967295), U32OutOfRange) : "
+      "(U32Conversion, U32Conversion, U32Conversion)"),
+    "u32-div-rem": ("""import @builtin.machine as M
+word : Int -> M.U32
+word n = match M.u32_from_int(n) {
+    M.U32Converted(result) => result
+    M.U32OutOfRange => word(0)
+}
+main : Unit -> (M.U32, Int, M.U32Arithmetic, M.U32Arithmetic, M.U32Arithmetic, M.U32Arithmetic)
+main () = {
+    let high = word(4294967295)
+    let zero = word(0)
+    let two = word(2)
+    (high, M.u32_to_int(high), M.u32_div((high, two)), M.u32_rem((high, two)), M.u32_div((high, zero)), M.u32_rem((high, zero)))
+}
+""", "(4294967295, 4294967295, U32Value(2147483647), U32Value(1), U32ZeroDivisor, U32ZeroDivisor) : "
+      "(U32, Int, U32Arithmetic, U32Arithmetic, U32Arithmetic, U32Arithmetic)"),
+}
+
 EFFECTFUL_LET = """type Maybe =
     None
     | Some(Int)
@@ -288,13 +311,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oracle", default="ash-diff")
     parser.add_argument("--candidate", default=str(ASH1))
-    parser.add_argument("--group", choices=("entry", "pattern", "evidence", "observation", "visibility", "human"))
+    parser.add_argument("--group", choices=("entry", "pattern", "evidence", "observation", "u32", "visibility", "human"))
     args = parser.parse_args()
     groups = {
         "entry": ENTRY_CASES,
         "pattern": PATTERN_CASES,
         "evidence": EVIDENCE_CASES,
         "observation": OBSERVATION_CASES,
+        "u32": U32_CASES,
         "visibility": VISIBILITY_CASES,
         "human": {},
     }

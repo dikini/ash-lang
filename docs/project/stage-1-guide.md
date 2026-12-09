@@ -164,6 +164,11 @@ For source-facing diagnostics, use
 format is the [differential JSON schema](../tools/differential-testing.md#run).
 Verify human messages separately from JSON reason codes and primary spans.
 
+The Stage-1 `run` launcher allows 20,000,000 evaluator steps. The
+[Tier-3 SHA-256 workload](../tasks/TASK-0108-stage-1-u32-for-sha256.md#progress)
+used 19,198,543 steps in the measured native replay. Explicit evaluator
+budgets used by in-memory tests still apply.
+
 ## 4. Stage-0 compiler limits and authoring gotchas
 
 Agents maintaining Stage-1 will save significant time by respecting these

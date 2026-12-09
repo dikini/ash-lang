@@ -433,7 +433,26 @@ builtin_name_table () = {
         )
         )
     )
-    FM.NameTable(noms, ctors)
+    let (u32_noms, u32_ctors, _) = ID.u32_exports ()
+    FM.NameTable(append((noms, display_nominal_exports(u32_noms))), append((ctors, display_constructor_exports(u32_ctors))))
+}
+
+display_nominal_exports : List<ID.NominalExport> -> List<(ID.NominalId, String, Bool)>
+display_nominal_exports exports = match exports {
+    Nil => Nil
+    Cons(export, rest) => {
+        let ID.NominalExport(name, id, _, _, _, _, _) = export
+        Cons((id, name, false), display_nominal_exports(rest))
+    }
+}
+
+display_constructor_exports : List<ID.ConstructorExport> -> List<(ID.ConstructorId, String, Bool)>
+display_constructor_exports exports = match exports {
+    Nil => Nil
+    Cons(export, rest) => {
+        let ID.ConstructorExport(name, id, _, _, _) = export
+        Cons((id, name, false), display_constructor_exports(rest))
+    }
 }
 
 // --- Topological compilation pipeline ---

@@ -8,6 +8,8 @@ import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
+import @stage1.types.machine_u32 as U32
+import @std.data.int_map as Map
 import @stage1.core.core as C
 import @stage1.core.validate as Val
 import @stage1.eval.value as V
@@ -22,10 +24,10 @@ pub type MainEvalOutcome =
 
 // --- Helper lookups ---
 
-max_int : (Int, Int) -> Int
-max_int (a, b) = match compare_int((a, b)) {
-    Gt => a
-    _ => b
+next_frame_high_water : (Int, Int, Int) -> Int
+next_frame_high_water (depth, next, high_water) = match I.equal((depth, high_water)) {
+    true => next
+    false => high_water
 }
 
 bool_eq : (Bool, Bool) -> Bool
@@ -55,27 +57,6 @@ ctor_takes_payload (cid, ctors) = match lookup_ctor_sig((cid, ctors)) {
             Some(_) => true
         }
     }
-}
-
-// --- First-order recursive closure environment binding ---
-
-bind_rec_defs : (List<C.CoreRecDef>, V.Env, List<C.CoreRecDef>, V.Env) -> V.Env
-bind_rec_defs (defs, base_env, all_defs, acc_env) = match defs {
-    Nil => acc_env
-    Cons(def, rest) => {
-        let C.CoreRecDef(bid, _, _, rhs, _) = def
-        let next_env = match rhs {
-            C.CExprVal(v) => bind_rec_val((bid, v, base_env, all_defs, acc_env))
-            _ => acc_env
-        }
-        bind_rec_defs((rest, base_env, all_defs, next_env))
-    }
-}
-
-bind_rec_val : (ID.BinderId, C.CoreValue, V.Env, List<C.CoreRecDef>, V.Env) -> V.Env
-bind_rec_val (bid, v, base_env, all_defs, acc_env) = match v {
-    C.CValLambda(pbid, pname, _, body, _, _) => V.env_extend((acc_env, bid, V.VRecClosure(pbid, pname, body, base_env, all_defs)))
-    _ => acc_env
 }
 
 // --- Pattern matching ---
@@ -197,7 +178,7 @@ eval_core_value (v, env, ctors) = {
 push_frame : (F.Control, F.Frame, List<F.Frame>, List<C.CoreCtorSig>, Int, Int, Int, Int) -> StepResult
 push_frame (ctrl, frame, frames, ctors, budget, steps, cur_d, max_d) = {
     let next_d = I.add((cur_d, 1))
-    let next_max = max_int((max_d, next_d))
+    let next_max = next_frame_high_water((cur_d, next_d, max_d))
     StepContinue(F.MachineState(ctrl, Cons(frame, frames), ctors, budget, steps, next_d, next_max))
 }
 
@@ -217,7 +198,7 @@ step_eval (expr, env, frames, ctors, budget, steps, cur_d, max_d) = {
         C.CExprInfix(op, lhs, rhs, _, _) => push_frame((F.CtrlEval(lhs, env), F.FrameInfixRhs(op, rhs, env, sp), frames, ctors, budget, steps, cur_d, max_d))
         C.CExprLet(pat, rhs, body, _, _) => push_frame((F.CtrlEval(rhs, env), F.FrameLetBody(pat, body, env, sp), frames, ctors, budget, steps, cur_d, max_d))
         C.CExprLetRec(defs, body, _, _) => {
-            let env2 = bind_rec_defs((defs, env, defs, env))
+            let env2 = V.RecursiveEnv(Nil, env, V.recursive_index(defs))
             StepContinue(F.MachineState(F.CtrlEval(body, env2), frames, ctors, budget, steps, cur_d, max_d))
         }
         C.CExprMatch(scrut, arms, _, _) => push_frame((F.CtrlEval(scrut, env), F.FrameMatchArms(arms, env, sp), frames, ctors, budget, steps, cur_d, max_d))
@@ -252,11 +233,6 @@ apply_callable (callee, arg, sp, frames, ctors, budget, steps, cur_d, max_d) = m
         let env2 = V.env_extend((cap_env, pbid, arg))
         StepContinue(F.MachineState(F.CtrlEval(body, env2), frames, ctors, budget, steps, cur_d, max_d))
     }
-    V.VRecClosure(pbid, _, body, base_env, defs) => {
-        let rec_env = bind_rec_defs((defs, base_env, defs, base_env))
-        let env2 = V.env_extend((rec_env, pbid, arg))
-        StepContinue(F.MachineState(F.CtrlEval(body, env2), frames, ctors, budget, steps, cur_d, max_d))
-    }
     V.VCtorFn(cid) => StepContinue(F.MachineState(F.CtrlReturn(V.VConstructor(cid, Some(arg))), frames, ctors, budget, steps, cur_d, max_d))
     V.VBuiltin(op) => match BI.apply_builtin((op, arg, sp)) {
         BI.PrimOk(rv) => StepContinue(F.MachineState(F.CtrlReturn(rv), frames, ctors, budget, steps, cur_d, max_d))
@@ -264,7 +240,7 @@ apply_callable (callee, arg, sp, frames, ctors, budget, steps, cur_d, max_d) = m
         BI.PrimI32Overflow(osp) => unwind_i32_overflow((osp, frames, ctors, budget, steps, cur_d, max_d))
         BI.PrimInvokeThunk(thunk, hsp) => {
             let next_d = I.add((cur_d, 1))
-            let next_max = max_int((max_d, next_d))
+            let next_max = next_frame_high_water((cur_d, next_d, max_d))
             apply_callable((thunk, V.VUnit, hsp, Cons(F.FrameMachineHandle(hsp), frames), ctors, budget, steps, next_d, next_max))
         }
     }
@@ -325,22 +301,36 @@ control_span (F.CtrlReturn(_)) = ByteSpan(0, 0)
 
 run_loop : F.MachineState -> V.EvalOutcome
 run_loop st = {
-    let F.MachineState(ctrl, frames, ctors, budget, steps, cur_d, max_d) = st
+    let F.MachineState(ctrl, _, _, budget, steps, _, max_d) = st
     match compare_int((budget, 0)) {
-        Gt => {
-            let b1 = sub_int((budget, 1))
+        Gt => run_budgeted(sub_int((0, 1)))(st)
+        _ => exhausted((ctrl, steps, max_d))
+    }
+}
+
+exhausted : (F.Control, Int, Int) -> V.EvalOutcome
+exhausted (ctrl, steps, max_d) = V.EvalFailed(V.RuntimeFailure("runtime.work-budget-exhausted", control_span(ctrl), "Evaluator work budget exhausted"), steps, max_d)
+
+// Only run_loop enters from an arbitrary caller-supplied budget. Each
+// subsequent transition consumes one step from a positive budget.
+run_budgeted : Int -> F.MachineState -> V.EvalOutcome
+run_budgeted negative_one st = {
+    let F.MachineState(ctrl, frames, ctors, budget, steps, cur_d, max_d) = st
+    match I.equal((budget, 0)) {
+        true => exhausted((ctrl, steps, max_d))
+        false => {
+            let b1 = I.add((budget, negative_one))
             let s1 = I.add((steps, 1))
             let step_res = match ctrl {
                 F.CtrlEval(expr, env) => step_eval((expr, env, frames, ctors, b1, s1, cur_d, max_d))
                 F.CtrlReturn(val) => step_return((val, frames, ctors, b1, s1, cur_d, max_d))
             }
             match step_res {
-                StepContinue(next_st) => run_loop(next_st)
+                StepContinue(next_st) => run_budgeted negative_one next_st
                 StepDone(rv, final_s, final_d) => V.EvalOk(rv, final_s, final_d)
                 StepFail(err, final_s, final_d) => V.EvalFailed(err, final_s, final_d)
             }
         }
-        _ => V.EvalFailed(V.RuntimeFailure("runtime.work-budget-exhausted", control_span(ctrl), "Evaluator work budget exhausted"), steps, max_d)
     }
 }
 
@@ -372,19 +362,19 @@ is_lambda_expr e = match e {
     _ => false
 }
 
-eval_non_lambda_globals : (List<C.CoreGlobal>, List<C.CoreRecDef>, List<C.CoreCtorSig>, V.Env, Int, Int, Int) -> InitEnvOutcome
-eval_non_lambda_globals (gs, rec_defs, ctors, env, budget, steps, max_d) = match gs {
-    Nil => InitEnvOk(bind_rec_defs((rec_defs, env, rec_defs, env)), steps, max_d)
+eval_non_lambda_globals : (List<C.CoreGlobal>, Map.IntMap<Map.IntMap<V.RecFunction>>, List<C.CoreCtorSig>, V.Env, Int, Int, Int) -> InitEnvOutcome
+eval_non_lambda_globals (gs, recurs, ctors, env, budget, steps, max_d) = match gs {
+    Nil => InitEnvOk(V.RecursiveEnv(Nil, env, recurs), steps, max_d)
     Cons(g, rest) => {
         let C.GlobalFields(bid, _, _, body, _, _) = C.global_fields(g)
         match is_lambda_expr(body) {
-            true => eval_non_lambda_globals((rest, rec_defs, ctors, env, budget, steps, max_d))
+            true => eval_non_lambda_globals((rest, recurs, ctors, env, budget, steps, max_d))
             false => {
-                let eval_env = bind_rec_defs((rec_defs, env, rec_defs, env))
+                let eval_env = V.RecursiveEnv(Nil, env, recurs)
                 match run_loop(F.MachineState(F.CtrlEval(body, eval_env), Nil, ctors, budget, steps, 0, max_d)) {
                     V.EvalOk(rv, s2, d2) => {
                         let rem = sub_int((budget, sub_int((s2, steps))))
-                        eval_non_lambda_globals((rest, rec_defs, ctors, V.env_extend((env, bid, rv)), rem, s2, d2))
+                        eval_non_lambda_globals((rest, recurs, ctors, V.env_extend((env, bid, rv)), rem, s2, d2))
                     }
                     V.EvalFailed(err, s2, d2) => InitEnvFailed(err, s2, d2)
                 }
@@ -393,11 +383,10 @@ eval_non_lambda_globals (gs, rec_defs, ctors, env, budget, steps, max_d) = match
     }
 }
 
-init_global_env : (List<C.CoreGlobal>, List<C.CoreCtorSig>, Int) -> InitEnvOutcome
-init_global_env (globals, ctors, budget) = {
-    let base_env = V.Env(BI.builtin_env_entries ())
+init_global_env : (List<C.CoreGlobal>, List<C.CoreCtorSig>, V.Env, Int) -> InitEnvOutcome
+init_global_env (globals, ctors, base_env, budget) = {
     let rec_defs = globals_to_rec_defs((globals, Nil))
-    eval_non_lambda_globals((globals, rec_defs, ctors, base_env, budget, 0, 0))
+    eval_non_lambda_globals((globals, V.recursive_index(rec_defs), ctors, base_env, budget, 0, 0))
 }
 
 find_module_main : (List<C.CoreGlobal>, ID.ModuleId) -> Option<C.CoreGlobal>
@@ -430,7 +419,8 @@ eval_validated_expr (validated, expr, budget) = {
     let Val.ValidatedCore(prog) = validated
     let C.CoreProgram(_, ctors, globals, _) = prog
     let all_ctors = append((ctors, builtin_ctor_sigs ()))
-    match init_global_env((globals, all_ctors, budget)) {
+    let builtins = V.global_env(BI.builtin_env_entries ())
+    match init_global_env((globals, all_ctors, builtins, budget)) {
         InitEnvFailed(err, s, d) => V.EvalFailed(err, s, d)
         InitEnvOk(env, s0, d0) => {
             let rem = sub_int((budget, s0))
@@ -450,7 +440,8 @@ eval_entry_main (validated, entry_mid, budget) = {
         Some(main_g) => {
             let C.GlobalFields(bid, _, sch, _, _, prov) = C.global_fields(main_g)
             let T.Scheme(_, _, main_ty) = sch
-            match init_global_env((globals, all_ctors, budget)) {
+            let builtins = V.Env(BI.builtin_env_entries ())
+            match init_global_env((globals, all_ctors, builtins, budget)) {
                 InitEnvFailed(err, s, d) => MainEvalFailed(err, s, d)
                 InitEnvOk(env, s0, d0) => {
                     let rem = sub_int((budget, s0))
@@ -531,7 +522,7 @@ builtin_ctor_sigs () = {
         C.CoreCtorSig(ID.ConstructorId(arith_nid, 0), arith_nid, Some(i32_t), arith_ty),
         Cons(
         C.CoreCtorSig(ID.ConstructorId(arith_nid, 1), arith_nid, None, arith_ty),
-        Cons(C.CoreCtorSig(ID.ConstructorId(arith_nid, 2), arith_nid, None, arith_ty), Nil)
+        Cons(C.CoreCtorSig(ID.ConstructorId(arith_nid, 2), arith_nid, None, arith_ty), U32.ctor_sigs ())
         )
         )
         )

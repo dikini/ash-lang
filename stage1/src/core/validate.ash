@@ -9,6 +9,7 @@ import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
+import @stage1.types.machine_u32 as U32
 import @stage1.types.unify as U
 import @stage1.core.core as C
 
@@ -660,7 +661,7 @@ machine_core_ctors () = {
         C.CoreCtorSig(ID.ConstructorId(arith_nid, 0), arith_nid, Some(i32_t), arith_ty),
         Cons(
         C.CoreCtorSig(ID.ConstructorId(arith_nid, 1), arith_nid, None, arith_ty),
-        Cons(C.CoreCtorSig(ID.ConstructorId(arith_nid, 2), arith_nid, None, arith_ty), Nil)
+        Cons(C.CoreCtorSig(ID.ConstructorId(arith_nid, 2), arith_nid, None, arith_ty), U32.ctor_sigs ())
         )
         )
         )
@@ -685,7 +686,7 @@ machine_core_binds () = {
         (ID.BinderId(m_mid, 8), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))),
         Cons(
         (ID.BinderId(m_mid, 9), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))),
-        Cons((ID.BinderId(m_mid, 10), T.mono_scheme(T.ty_fun_pure((T.TyFun(unit_t, i32_t, fail_row), arith_ty)))), Nil)
+        Cons((ID.BinderId(m_mid, 10), T.mono_scheme(T.ty_fun_pure((T.TyFun(unit_t, i32_t, fail_row), arith_ty)))), U32.schemes ())
         )
         )
         )

@@ -1,6 +1,7 @@
 //! Canonical `<value> : <Type>` formatting for Stage-1 evaluation output.
 import @builtin.bytes as B
 import @builtin.integer as I
+import @builtin.machine as M
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
 import @std.core.ord (Ordering, Lt, compare_int, sub_int)
@@ -171,6 +172,7 @@ pub format_value : (NameTable, V.RuntimeValue) -> String
 format_value (nt, val) = match val {
     V.VInt(n) => int_to_string(n)
     V.VMachineI32(n) => int_to_string(n)
+    V.VMachineU32(n) => int_to_string(M.u32_to_int(n))
     V.VFloat(s) => s
     V.VString(s) => format_escaped_string(s)
     V.VBytes(bs) => format_bytes(bs)
@@ -180,7 +182,6 @@ format_value (nt, val) = match val {
     V.VConstructor(cid, payload_opt) => format_ctor_value((nt, cid, payload_opt))
     V.VCtorFn(_) => "<function>"
     V.VClosure(_, _, _, _) => "<function>"
-    V.VRecClosure(_, _, _, _, _) => "<function>"
     V.VBuiltin(_) => "<function>"
 }
 

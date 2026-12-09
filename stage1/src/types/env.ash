@@ -7,6 +7,7 @@ import @std.data.list (List, Nil, Cons, append, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
+import @stage1.types.machine_u32 as U32
 import @stage1.types.unify as U
 import @stage1.core.core as C
 
@@ -670,7 +671,50 @@ with_builtin_env env = {
     let b11 = env_bind((b10, ID.BinderId(str_mid, 2), T.mono_scheme(T.ty_fun_pure((bytes_t, dec_ty)))))
     let b12 = env_bind((b11, ID.BinderId(str_mid, 3), T.mono_scheme(T.ty_fun_pure((str_t, int_t)))))
     let b13 = env_bind((b12, ID.BinderId(str_mid, 4), T.mono_scheme(T.ty_fun_pure((str_pair, bool_t)))))
-    with_machine_i32_env(b13)
+    with_machine_u32_env(with_machine_i32_env(b13))
+}
+
+with_machine_u32_env : TypeEnv -> TypeEnv
+with_machine_u32_env env = {
+    let (nominals, _, _) = ID.u32_exports ()
+    let with_nominals = install_u32_nominals((env, nominals))
+    let with_ctors = install_u32_ctors((with_nominals, U32.ctor_sigs ()))
+    install_u32_schemes((with_ctors, U32.schemes ()))
+}
+
+install_u32_nominals : (TypeEnv, List<ID.NominalExport>) -> TypeEnv
+install_u32_nominals (env, nominals) = match nominals {
+    Nil => env
+    Cons(export, rest) => {
+        let ID.NominalExport(_, id, _, params, ctors, _, _) = export
+        let next = env_add_nominal((env, NominalInfo(id, false, params, exported_ctor_ids(ctors))))
+        install_u32_nominals((next, rest))
+    }
+}
+
+exported_ctor_ids : List<ID.ConstructorExport> -> List<ID.ConstructorId>
+exported_ctor_ids ctors = match ctors {
+    Nil => Nil
+    Cons(export, rest) => {
+        let ID.ConstructorExport(_, id, _, _, _) = export
+        Cons(id, exported_ctor_ids(rest))
+    }
+}
+
+install_u32_ctors : (TypeEnv, List<C.CoreCtorSig>) -> TypeEnv
+install_u32_ctors (env, ctors) = match ctors {
+    Nil => env
+    Cons(sig, rest) => {
+        let C.CoreCtorSig(id, owner, payload, result) = sig
+        let next = env_add_ctor((env, CtorInfo(id, owner, Nil, payload, result)))
+        install_u32_ctors((next, rest))
+    }
+}
+
+install_u32_schemes : (TypeEnv, List<(ID.BinderId, T.Scheme)>) -> TypeEnv
+install_u32_schemes (env, binds) = match binds {
+    Nil => env
+    Cons((id, scheme), rest) => install_u32_schemes((env_bind((env, id, scheme)), rest))
 }
 
 with_machine_i32_env : TypeEnv -> TypeEnv

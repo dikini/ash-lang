@@ -2,7 +2,7 @@
 import @builtin.integer as I
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
-import @std.data.list (List, Nil, Cons)
+import @std.data.list (List, Nil, Cons, append)
 import @stage1.source (ByteSpan)
 import @stage1.module.header (CanonicalModulePath, BuiltinModule, AshPreludeModule)
 
@@ -247,7 +247,43 @@ builtin_foreign_summary () = {
     ModuleSummary(mid, BuiltinModule(Cons("foreign", Nil)), noms, Nil, Nil, Nil, Nil, globs, Nil, Nil)
 }
 
-/// Compiler-owned `@builtin.machine` summary (opaque machine scalar types, `I32Failure`, and I32 operations).
+/// Canonical U32, conversion, and arithmetic type identities.
+pub u32_nominals : Unit -> (NominalId, NominalId, NominalId)
+u32_nominals () = {
+    let mid = ModuleId(104)
+    (NominalId(mid, 6, false), NominalId(mid, 18, false), NominalId(mid, 19, false))
+}
+
+/// Canonical identities for checked construction, widening, division, and remainder.
+pub u32_binders : Unit -> (BinderId, BinderId, BinderId, BinderId)
+u32_binders () = {
+    let mid = ModuleId(104)
+    (BinderId(mid, 11), BinderId(mid, 12), BinderId(mid, 13), BinderId(mid, 14))
+}
+
+pub u32_exports : Unit -> (List<NominalExport>, List<ConstructorExport>, List<GlobalExport>)
+u32_exports () = {
+    let (word, conv, arith) = u32_nominals ()
+    let (from_int, to_int, div, rem) = u32_binders ()
+    let span = z ()
+    let converted = ConstructorExport("U32Converted", ConstructorId(conv, 0), conv, true, span)
+    let out_of_range = ConstructorExport("U32OutOfRange", ConstructorId(conv, 1), conv, true, span)
+    let value = ConstructorExport("U32Value", ConstructorId(arith, 0), arith, true, span)
+    let zero = ConstructorExport("U32ZeroDivisor", ConstructorId(arith, 1), arith, true, span)
+    let unrepresentable = ConstructorExport("U32Unrepresentable", ConstructorId(arith, 2), arith, true, span)
+    let conversion = Cons(converted, Cons(out_of_range, Nil))
+    let arithmetic = Cons(value, Cons(zero, Cons(unrepresentable, Nil)))
+    let word_export = NominalExport("U32", word, true, Nil, Nil, false, span)
+    let conv_export = NominalExport("U32Conversion", conv, false, Nil, conversion, false, span)
+    let arith_export = NominalExport("U32Arithmetic", arith, false, Nil, arithmetic, false, span)
+    let a = GlobalExport("u32_from_int", from_int, span)
+    let b = GlobalExport("u32_to_int", to_int, span)
+    let c = GlobalExport("u32_div", div, span)
+    let d = GlobalExport("u32_rem", rem, span)
+    (Cons(word_export, Cons(conv_export, Cons(arith_export, Nil))), append((conversion, arithmetic)), Cons(a, Cons(b, Cons(c, Cons(d, Nil)))))
+}
+
+/// Compiler-owned `@builtin.machine` summary for the implemented scalar operations.
 pub builtin_machine_summary : Unit -> ModuleSummary
 builtin_machine_summary () = {
     let mid = ModuleId(104)
@@ -263,14 +299,15 @@ builtin_machine_summary () = {
     let arith_ctors = Cons(c3, Cons(c4, Cons(c5, Nil)))
     let all_ctors = Cons(c1, Cons(c2, Cons(c3, Cons(c4, Cons(c5, Nil)))))
     let n1 = Cons(mk_opaque_nom((mid, 1, "I8")), Cons(mk_opaque_nom((mid, 2, "U8")), Cons(mk_opaque_nom((mid, 3, "I16")), Cons(mk_opaque_nom((mid, 4, "U16")), Nil))))
-    let n2 = Cons(mk_opaque_nom((mid, 5, "I32")), Cons(mk_opaque_nom((mid, 6, "U32")), Cons(mk_opaque_nom((mid, 7, "I64")), Cons(mk_opaque_nom((mid, 8, "U64")), n1))))
+    let n2 = Cons(mk_opaque_nom((mid, 5, "I32")), Cons(mk_opaque_nom((mid, 7, "I64")), Cons(mk_opaque_nom((mid, 8, "U64")), n1)))
     let n3 = Cons(mk_opaque_nom((mid, 9, "ISize")), Cons(mk_opaque_nom((mid, 10, "USize")), Cons(mk_opaque_nom((mid, 11, "F32")), Cons(mk_opaque_nom((mid, 12, "F64")), n2))))
     let n4 = Cons(mk_opaque_nom((mid, 13, "CChar")), Cons(mk_opaque_nom((mid, 14, "CLongLong")), Cons(mk_opaque_nom((mid, 15, "CULongLong")), n3)))
     let noms = Cons(NominalExport("I32Conversion", conv_id, false, Nil, conv_ctors, false, z ()), Cons(NominalExport("I32Arithmetic", arith_id, false, Nil, arith_ctors, false, z ()), n4))
     let effs = Cons(EffectExport("I32Failure", fail_eid, Nil, Nil, z ()), Nil)
     let g1 = Cons(mk_global((mid, 6, "i32_eq")), Cons(mk_global((mid, 7, "i32_checked_add")), Cons(mk_global((mid, 8, "i32_checked_sub")), Cons(mk_global((mid, 9, "i32_checked_mul")), Cons(mk_global((mid, 10, "i32_handle")), Nil)))))
     let globs = Cons(mk_global((mid, 1, "i32_from_int")), Cons(mk_global((mid, 2, "i32_to_int")), Cons(mk_global((mid, 3, "i32_add")), Cons(mk_global((mid, 4, "i32_sub")), Cons(mk_global((mid, 5, "i32_mul")), g1)))))
-    ModuleSummary(mid, BuiltinModule(Cons("machine", Nil)), noms, all_ctors, Nil, Nil, effs, globs, Nil, Nil)
+    let (u32_noms, u32_ctors, u32_globals) = u32_exports ()
+    ModuleSummary(mid, BuiltinModule(Cons("machine", Nil)), append((noms, u32_noms)), append((all_ctors, u32_ctors)), Nil, Nil, effs, append((globs, u32_globals)), Nil, Nil)
 }
 
 /// Compiler-owned `@builtin.compiler.syntax` summary (opaque handles and structural types).

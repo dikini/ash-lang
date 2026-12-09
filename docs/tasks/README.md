@@ -36,6 +36,10 @@ workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
 
+[TASK-0108](TASK-0108-stage-1-u32-for-sha256.md#progress) delivered the
+Stage-1 U32 operations used by SHA-256. The Tier-3 fixture matches Stage-0,
+bringing the curated run corpus to 18 of 23.
+
 [TASK-0106](TASK-0106-stage-1-run-parity-repairs.md#progress) repaired Stage-1
 entry and pattern admission, polymorphic method evidence, determined handler
 keys, and canonical observations. [TASK-0107](TASK-0107-stage-1-import-visibility-and-trace-diagnostics.md#progress)

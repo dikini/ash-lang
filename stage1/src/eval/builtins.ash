@@ -1,6 +1,7 @@
 //! Canonical `@builtin.{integer,bytes,string,machine}` and infix primitive evaluation (AD-0004, AD-0008).
 import @builtin.bytes as B
 import @builtin.integer as I
+import @builtin.machine as M
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
 import @std.core.ord (Ordering, Lt, EqOrd, Gt, compare_int, sub_int, negate_int)
@@ -29,7 +30,7 @@ machine_env_entries () = {
         (ID.BinderId(mm, 8), V.VBuiltin(V.BMachineI32CheckedSub)),
         Cons(
         (ID.BinderId(mm, 9), V.VBuiltin(V.BMachineI32CheckedMul)),
-        Cons((ID.BinderId(mm, 10), V.VBuiltin(V.BMachineI32Handle)), Nil)
+        Cons((ID.BinderId(mm, 10), V.VBuiltin(V.BMachineI32Handle)), u32_env_entries ())
         )
         )
         )
@@ -47,6 +48,16 @@ machine_env_entries () = {
         )
         )
     )
+}
+
+u32_env_entries : Unit -> List<(ID.BinderId, V.RuntimeValue)>
+u32_env_entries () = {
+    let (from_int, to_int, div, rem) = ID.u32_binders ()
+    let a = (from_int, V.VBuiltin(V.BMachineU32FromInt))
+    let b = (to_int, V.VBuiltin(V.BMachineU32ToInt))
+    let c = (div, V.VBuiltin(V.BMachineU32Div))
+    let d = (rem, V.VBuiltin(V.BMachineU32Rem))
+    Cons(a, Cons(b, Cons(c, Cons(d, Nil))))
 }
 
 /// Returns the initial binder environment mapping `@builtin.{integer,bytes,string,machine}` IDs to `VBuiltin`.
@@ -112,7 +123,23 @@ strip_underscores_loop (raw, idx, len, acc) = match compare_int((idx, len)) {
 
 /// Parses an integer literal lexeme into an exact `Int`.
 pub parse_int_literal : String -> Option<Int>
-parse_int_literal lex = {
+parse_int_literal lex = match I.equal((S.byte_length(lex), 1)) {
+    true => parse_single_digit(S.to_utf8(lex))
+    false => parse_decimal_literal(lex)
+}
+
+parse_single_digit : Bytes -> Option<Int>
+parse_single_digit raw = match B.at((raw, 0)) {
+    B.InvalidIndex => None
+    B.ByteAt(byte) => match (compare_int((byte, 48)), compare_int((byte, 58))) {
+        (Lt, _) => None
+        (_, Lt) => Some(sub_int((byte, 48)))
+        _ => None
+    }
+}
+
+parse_decimal_literal : String -> Option<Int>
+parse_decimal_literal lex = {
     let raw = S.to_utf8(lex)
     let cleaned_bytes = strip_underscores_loop((raw, 0, B.length(raw), B.empty ()))
     match S.from_utf8(cleaned_bytes) {
@@ -368,6 +395,16 @@ apply_machine_arith_op (kind, checked, arg, sp) = match unpack_i32_pair(arg) {
 
 apply_machine_builtin : (V.BuiltinOp, V.RuntimeValue, ByteSpan) -> PrimOutcome
 apply_machine_builtin (op, arg, sp) = match op {
+    V.BMachineU32FromInt => match arg {
+        V.VInt(n) => convert_u32(n)
+        _ => PrimErr(V.RuntimeFailure("runtime.type-error", sp, "@builtin.machine.u32_from_int expects Int"))
+    }
+    V.BMachineU32ToInt => match arg {
+        V.VMachineU32(n) => PrimOk(V.VInt(M.u32_to_int(n)))
+        _ => PrimErr(V.RuntimeFailure("runtime.type-error", sp, "@builtin.machine.u32_to_int expects U32"))
+    }
+    V.BMachineU32Div => apply_u32_arithmetic((false, arg, sp))
+    V.BMachineU32Rem => apply_u32_arithmetic((true, arg, sp))
     V.BMachineI32FromInt => match arg {
         V.VInt(n) => {
             let conv_nid = ID.NominalId(ID.ModuleId(104), 16, false)
@@ -396,6 +433,47 @@ apply_machine_builtin (op, arg, sp) = match op {
     V.BMachineI32CheckedSub => apply_machine_arith_op((1, true, arg, sp))
     V.BMachineI32CheckedMul => apply_machine_arith_op((2, true, arg, sp))
     _ => PrimInvokeThunk(arg, sp)
+}
+
+convert_u32 : Int -> PrimOutcome
+convert_u32 n = {
+    let (_, conv, _) = ID.u32_nominals ()
+    match M.u32_from_int(n) {
+        M.U32Converted(value) => PrimOk(V.VConstructor(ID.ConstructorId(conv, 0), Some(V.VMachineU32(value))))
+        M.U32OutOfRange => PrimOk(V.VConstructor(ID.ConstructorId(conv, 1), None))
+    }
+}
+
+unpack_u32_pair : V.RuntimeValue -> Option<(M.U32, M.U32)>
+unpack_u32_pair arg = match arg {
+    V.VTuple(Cons(a, Cons(b, Nil))) => unpack_u32_values((a, b))
+    _ => None
+}
+
+unpack_u32_values : (V.RuntimeValue, V.RuntimeValue) -> Option<(M.U32, M.U32)>
+unpack_u32_values (V.VMachineU32(a), V.VMachineU32(b)) = Some((a, b))
+unpack_u32_values _ = None
+
+apply_u32_arithmetic : (Bool, V.RuntimeValue, ByteSpan) -> PrimOutcome
+apply_u32_arithmetic (remainder, arg, sp) = match unpack_u32_pair(arg) {
+    None => PrimErr(V.RuntimeFailure("runtime.type-error", sp, "@builtin.machine U32 div/rem expects (U32, U32)"))
+    Some(pair) => {
+        let result = match remainder {
+            true => M.u32_rem(pair)
+            false => M.u32_div(pair)
+        }
+        wrap_u32_arithmetic(result)
+    }
+}
+
+wrap_u32_arithmetic : M.U32Arithmetic -> PrimOutcome
+wrap_u32_arithmetic result = {
+    let (_, _, arith) = ID.u32_nominals ()
+    match result {
+        M.U32Value(value) => PrimOk(V.VConstructor(ID.ConstructorId(arith, 0), Some(V.VMachineU32(value))))
+        M.U32ZeroDivisor => PrimOk(V.VConstructor(ID.ConstructorId(arith, 1), None))
+        M.U32Unrepresentable => PrimOk(V.VConstructor(ID.ConstructorId(arith, 2), None))
+    }
 }
 
 /// Applies a canonical `@builtin.{integer,bytes,string,machine}` operation to its evaluated argument.

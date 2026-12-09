@@ -65,6 +65,7 @@ entries = [
     "tests/run_cli.ash",
     "tests/eval_machine_i32.ash",
     "tests/props_machine_i32.ash",
+    "tests/props_machine_u32.ash",
     "tests/eval_method_and_indices.ash",
     "tests/eval_trace_indices.ash",
     "tests/types_patterns_nested.ash",

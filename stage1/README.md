@@ -55,6 +55,7 @@ stage1/
 │   │   ├── ty.ash           # Semantic types, schemes, constraints, and `TypeDiagnostic`
 │   │   ├── unify.ash        # Structural equality, unification, row normalization, and exposure
 │   │   ├── env.ash          # Typing env, `CheckedModuleExport`, and `@builtin.*` signatures
+│   │   ├── machine_u32.ash  # Shared U32 source and Core signatures
 │   │   ├── pattern.ash      # Shared pattern typing and exhaustiveness/redundancy coverage
 │   │   ├── elaborate.ash    # Bidirectional typed Core elaborator and presentation convergence
 │   │   ├── effect_handlers.ash # Exact effect requirements and local handler slot selection
@@ -166,6 +167,12 @@ admission and selection checks after building.
 python3 stage1/scripts/test_run_parity.py --oracle ash-diff
 python3 stage1/scripts/test_effects.py
 ```
+
+Use `python3 stage1/scripts/test_run_parity.py --oracle ash-diff --group u32`
+for conversion bounds, unsigned arithmetic, and value formatting. The
+[Tier-3 fixture](../tests/fixtures/std-tier3/entry.ash) also exercises these
+operations through `@std.crypto.sha256`. See
+[TASK-0108](../docs/tasks/TASK-0108-stage-1-u32-for-sha256.md).
 
 Parsing preserves every lexer token, including end of input. Missing forms and
 errors remain in the concrete tree. `Parsed` retains lexical and structured

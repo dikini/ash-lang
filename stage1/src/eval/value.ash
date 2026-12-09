@@ -1,9 +1,11 @@
 //! First-order runtime values, lexical environments, and structured runtime failures (AD-0008).
 import @builtin.bytes as B
 import @builtin.integer as I
+import @builtin.machine as M
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
 import @std.data.list (List, Nil, Cons)
+import @std.data.int_map as Map
 import @stage1.source (ByteSpan)
 import @stage1.resolve.ids as ID
 import @stage1.core.core as C
@@ -33,6 +35,10 @@ pub type BuiltinOp =
     | BMachineI32CheckedSub
     | BMachineI32CheckedMul
     | BMachineI32Handle
+    | BMachineU32FromInt
+    | BMachineU32ToInt
+    | BMachineU32Div
+    | BMachineU32Rem
 
 /// Finite I32 range classification for compile-time algebraic laws.
 pub type I32RangeClass =
@@ -50,13 +56,18 @@ pub type OutcomeTag =
     TagOk
     | TagFailed
 
-/// First-order lexical environment mapping resolved binder IDs to runtime values.
+pub type RecFunction = RecFunction(ID.BinderId, String, C.CoreExpr)
+
+/// First-order lexical environment with shared recursive groups.
 pub type Env = Env(List<(ID.BinderId, RuntimeValue)>)
+    | GlobalEnv(Map.IntMap<Map.IntMap<RuntimeValue>>)
+    | RecursiveEnv(List<(ID.BinderId, RuntimeValue)>, Env, Map.IntMap<Map.IntMap<RecFunction>>)
 
 /// Inspectable first-order runtime value (no host closures as Ash functions, per AD-0008).
 pub type RuntimeValue =
     VInt(Int)
     | VMachineI32(Int)
+    | VMachineU32(M.U32)
     | VFloat(String)
     | VString(String)
     | VBytes(Bytes)
@@ -66,7 +77,6 @@ pub type RuntimeValue =
     | VConstructor(ID.ConstructorId, Option<RuntimeValue>)
     | VCtorFn(ID.ConstructorId)
     | VClosure(ID.BinderId, String, C.CoreExpr, Env)
-    | VRecClosure(ID.BinderId, String, C.CoreExpr, Env, List<C.CoreRecDef>)
     | VBuiltin(BuiltinOp)
 
 /// Structured terminal runtime failure (never a host panic, per AD-0008).
@@ -82,6 +92,8 @@ empty_env () = Env(Nil)
 
 pub env_extend : (Env, ID.BinderId, RuntimeValue) -> Env
 env_extend (Env(entries), bid, val) = Env(Cons((bid, val), entries))
+env_extend (GlobalEnv(entries), bid, val) = GlobalEnv(index_insert((bid, val, entries)))
+env_extend (RecursiveEnv(locals, base, recurs), bid, val) = RecursiveEnv(Cons((bid, val), locals), base, recurs)
 
 pub env_extend_many : (Env, List<(ID.BinderId, RuntimeValue)>) -> Env
 env_extend_many (env, binds) = match binds {
@@ -106,6 +118,67 @@ lookup_entries (bid, entries) = match entries {
 
 pub env_lookup : (Env, ID.BinderId) -> Option<RuntimeValue>
 env_lookup (Env(entries), bid) = lookup_entries((bid, entries))
+env_lookup (GlobalEnv(entries), bid) = index_lookup((bid, entries))
+env_lookup (RecursiveEnv(locals, base, recurs), bid) = match lookup_entries((bid, locals)) {
+    Some(value) => Some(value)
+    None => lookup_recursive((bid, base, recurs))
+}
+
+lookup_recursive : (ID.BinderId, Env, Map.IntMap<Map.IntMap<RecFunction>>) -> Option<RuntimeValue>
+lookup_recursive (bid, base, recurs) = match index_lookup((bid, recurs)) {
+    Some(fn_info) => {
+        let RecFunction(param, name, body) = fn_info
+        Some(VClosure(param, name, body, RecursiveEnv(Nil, base, recurs)))
+    }
+    None => env_lookup((base, bid))
+}
+
+index_insert<A> : (ID.BinderId, A, Map.IntMap<Map.IntMap<A>>) -> Map.IntMap<Map.IntMap<A>>
+index_insert (bid, value, modules) = {
+    let ID.BinderId(mid, ordinal) = bid
+    let ID.ModuleId(module_num) = mid
+    let entries = match Map.get((module_num, modules)) {
+        None => Map.singleton((ordinal, value))
+        Some(existing) => Map.insert((ordinal, value, existing))
+    }
+    Map.insert((module_num, entries, modules))
+}
+
+index_lookup<A> : (ID.BinderId, Map.IntMap<Map.IntMap<A>>) -> Option<A>
+index_lookup (bid, modules) = {
+    let ID.BinderId(mid, ordinal) = bid
+    let ID.ModuleId(module_num) = mid
+    match Map.get((module_num, modules)) {
+        None => None
+        Some(entries) => Map.get((ordinal, entries))
+    }
+}
+
+pub global_env : List<(ID.BinderId, RuntimeValue)> -> Env
+global_env entries = env_extend_many((GlobalEnv(Map.empty ()), entries))
+
+/// Index the lambda definitions once, before making the group available to its closures.
+pub recursive_index : List<C.CoreRecDef> -> Map.IntMap<Map.IntMap<RecFunction>>
+recursive_index defs = collect_rec_lambdas((defs, Map.empty ()))
+
+collect_rec_lambdas : (List<C.CoreRecDef>, Map.IntMap<Map.IntMap<RecFunction>>) -> Map.IntMap<Map.IntMap<RecFunction>>
+collect_rec_lambdas (defs, index) = match defs {
+    Nil => index
+    Cons(def, rest) => {
+        let C.CoreRecDef(bid, _, _, rhs, _) = def
+        let next = match rhs {
+            C.CExprVal(value) => index_lambda((bid, value, index))
+            _ => index
+        }
+        collect_rec_lambdas((rest, next))
+    }
+}
+
+index_lambda : (ID.BinderId, C.CoreValue, Map.IntMap<Map.IntMap<RecFunction>>) -> Map.IntMap<Map.IntMap<RecFunction>>
+index_lambda (bid, value, index) = match value {
+    C.CValLambda(param, name, _, body, _, _) => index_insert((bid, RecFunction(param, name, body), index))
+    _ => index
+}
 
 pub outcome_tag : EvalOutcome -> OutcomeTag
 outcome_tag (EvalOk(_, _, _)) = TagOk
@@ -210,6 +283,10 @@ value_equal (a, b) = match a {
     }
     VMachineI32(x) => match b {
         VMachineI32(y) => I.equal((x, y))
+        _ => false
+    }
+    VMachineU32(x) => match b {
+        VMachineU32(y) => I.equal((M.u32_to_int(x), M.u32_to_int(y)))
         _ => false
     }
     VFloat(x) => match b {

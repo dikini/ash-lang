@@ -122,3 +122,5 @@ to the normalized diagnostic.
   matched 17 of 23, with the same five procedural-syntax divergences and
   missing `U32` exports in `std-tier3/entry` recorded in TASK-0106.
 - Retained on local `main` in `a71dc96c` alongside TASK-0106.
+  [TASK-0108](TASK-0108-stage-1-u32-for-sha256.md) follows up on the Tier-3
+  run divergence recorded here.

@@ -307,7 +307,8 @@ encode_loaded_run_human (loaded, cwd) = {
 
 observe_admitted_entry : (Val.ValidatedCore, FM.NameTable, ID.ModuleId, String) -> (Int, String, List<LD.LoadDiagnostic>)
 observe_admitted_entry (vc, nt, entry_mid, path) = match Val.validate_module_entry((vc, entry_mid)) {
-    Ok(entry) => match M.eval_validated_expr((vc, entry, 200000)) {
+    // The Tier-3 fixture uses about 19.2 million steps for two SHA-256 vectors.
+    Ok(entry) => match M.eval_validated_expr((vc, entry, 20000000)) {
         EV.EvalOk(rv, _, _) => (0, FM.format_result((nt, rv, C.core_expr_ty(entry))), Nil)
         EV.EvalFailed(EV.RuntimeFailure(code, sp, _), _, _) => (1, "", Cons(LD.LoadDiagnostic(code, "runtime", Some((path, sp))), Nil))
     }
