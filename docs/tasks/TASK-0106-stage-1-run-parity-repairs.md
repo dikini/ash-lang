@@ -1,7 +1,7 @@
 # TASK-0106: Repair Stage-1 run parity in the implemented profile
 
 - ID: `TASK-0106`
-- Status: active
+- Status: completed
 - Related: [AD-0006](../decisions/AD-0006-front-end-semantic-boundaries.md),
   [AD-0007](../decisions/AD-0007-typed-core-dialects.md),
   [AD-0024](../decisions/AD-0024-stage-1-workspace-layout-and-scaffolding.md),
@@ -356,3 +356,7 @@ boundaries on the first narrow end-to-end pass before refining it.
   of 767. Run matched 17 of 23. The five known procedural-syntax cases
   and `std-tier3/entry` account for the six mismatches. The worktree
   changes contain Ash, Python, the Stage-1 manifest, and task records.
+- Retained on local `main` in `a71dc96c` alongside TASK-0107. TASK-0107
+  resolved the import visibility discrepancy recorded above and added the
+  Stage-1 human trace diagnostic. The [differential testing guide](../tools/differential-testing.md#same-spelled-trace-events)
+  records the remaining diagnostic differences.

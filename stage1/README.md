@@ -1,7 +1,7 @@
 # Stage-1 Ash Compiler (`stage1/`)
 
-`stage1/` holds the self-hosting Stage-1 Ash compiler written in Ash and built
-with the pinned Stage-0 Rust toolchain (`0.1.x`, [AD-0023](../docs/decisions/AD-0023-stage-0-baseline-and-cli-services.md)).
+`stage1/` holds the Stage-1 compiler, written in Ash and built with the pinned
+Stage-0 Rust toolchain (`0.1.x`, [AD-0023](../docs/decisions/AD-0023-stage-0-baseline-and-cli-services.md)).
 [AD-0024](../docs/decisions/AD-0024-stage-1-workspace-layout-and-scaffolding.md)
 governs this workspace layout and scaffolding.
 
@@ -39,6 +39,8 @@ stage1/
 │   ├── module/
 │   │   ├── header.ash       # Fixed import-header discovery, canonical paths, acyclic graph
 │   │   ├── diag.ash         # Pure `LoadDiagnostic` and `LoadOutcome` types
+│   │   ├── diagnostic_render.ash # Human source and type diagnostics
+│   │   ├── entry.ash        # Source entry admission
 │   │   └── loader.ash       # Effect-polymorphic `@std.sys.fs` module loader and pipeline driver
 │   ├── expand/
 │   │   ├── syntax_env.ash   # Immutable `MatcherEnv` and header-time syntax selection checks
@@ -56,6 +58,7 @@ stage1/
 │   │   ├── pattern.ash      # Shared pattern typing and exhaustiveness/redundancy coverage
 │   │   ├── elaborate.ash    # Bidirectional typed Core elaborator and presentation convergence
 │   │   ├── effect_handlers.ash # Exact effect requirements and local handler slot selection
+│   │   ├── determine.ash   # Interface determination before handler slot selection
 │   │   ├── solve.ash        # Deterministic interface constraint solving, `implies` expansion, and evidence terms
 │   │   └── module_check.ash # Dependency-ordered checking, `$ev` evidence lowering, zonking, and live `ModuleSummary`
 │   ├── core/
@@ -143,6 +146,11 @@ stage1/scripts/ash1 run tests/fixtures/module-newtypes/nominal-observation.ash
 ash-diff compare run --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1
 ```
 
+For human-readable results and diagnostics, run
+`stage1/scripts/ash1 run --message-format human FILE`. The default `run`
+command emits the differential JSON format. See the
+[current corpus results and gaps](../docs/trajectory.md#stage-1-run-coverage).
+
 Stage-1 lowers interface-backed `perform`, local `handle` expressions, and
 equational signatures with `using (...) answering ...` to ordinary Core
 functions, tuples, applications, and interface evidence. The run corpus
@@ -155,6 +163,7 @@ in fixed handler slot and answer types. Run the focused native
 admission and selection checks after building.
 
 ```bash
+python3 stage1/scripts/test_run_parity.py --oracle ash-diff
 python3 stage1/scripts/test_effects.py
 ```
 

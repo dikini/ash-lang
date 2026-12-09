@@ -37,6 +37,7 @@ and differential testing
 | Stage-1 `@builtin.machine` I32 scalars, `I32Failure` effect, trace-indexed polymorphism, and concrete interface method dispatch (`47/47` strict pure tests, `11/23` `ash-diff compare run`) | Implemented | [AD-0006](decisions/AD-0006-front-end-semantic-boundaries.md), [AD-0007](decisions/AD-0007-typed-core-dialects.md), [AD-0008](decisions/AD-0008-explicit-evaluator-machine.md), [TASK-0102](tasks/TASK-0102-stage-1-machine-scalars-indices-and-methods.md#progress) |
 | Stage-1 polymorphic interface evidence lowering (`$ev` lambdas, `implies`), higher-kinded type constructors (`TyApp`), `pub import` re-exports, and multi-arg constructor patterns (`54/54` strict pure tests, `15/23` `ash-diff compare run`) | Implemented | [AD-0006](decisions/AD-0006-front-end-semantic-boundaries.md), [AD-0007](decisions/AD-0007-typed-core-dialects.md), [AD-0008](decisions/AD-0008-explicit-evaluator-machine.md), [TASK-0103](tasks/TASK-0103-stage-1-polymorphic-evidence-and-higher-kinded-types.md#progress) |
 | Stage-1 interface-backed requests, local handlers, and fixed effectful callables lowered to ordinary Core (`17/23` `ash-diff compare run`) | Implemented | [TASK-0104](tasks/TASK-0104-stage-1-interface-backed-effects-and-handlers.md#verification-results) |
+| Stage-1 run parity repairs, implementation visibility, and human type diagnostics | Implemented on local `main` in `a71dc96c` | [TASK-0106](tasks/TASK-0106-stage-1-run-parity-repairs.md#progress), [TASK-0107](tasks/TASK-0107-stage-1-import-visibility-and-trace-diagnostics.md#progress) |
 | Canonical machine scalars, by-value C scalar slots on x86-64 GNU, contextual `F32`/`F64` literals and per-operation float status | Implemented | [Machine scalars](../spec/static-semantics.md#machine-scalars), [foreign slots](../spec/static-semantics.md#source-foreign-declarations), [Linux float status](../libraries/README.md#floating-point-status-on-linux-x86-64), [DN-0066](design/DN-0066-c-machine-numerics.md) |
 | Generated Rust bridges and evaluator hosts with explicit static/shared linkage | Accepted and implemented | [AD-0013](decisions/AD-0013-generated-native-bridges-and-program-builds.md); [native tests](../tests/program_build_native.rs) |
 | Standalone LLVM executable builds on x86-64 GNU | Implemented through the opt-in `standalone` backend. Evaluator builds remain the default. | [AD-0018](decisions/AD-0018-standalone-llvm-builds.md), [TASK-0077](tasks/TASK-0077-standalone-llvm-builds.md#retained-integration) |
@@ -54,6 +55,22 @@ pointer, void, pair and scalar bridges. Checked Pure and Effect images have
 their admitted paths. Effect images retain supported generic and method-evidence
 metadata. Legacy cells, Store, workers, handlers, hooks and automatic cleanup are
 retired by the integrated wholesale removal checkpoint.
+
+## Stage-1 run coverage
+
+The Stage-1 checkpoint at `a71dc96c` passed 57 strict manifest tests, 39
+focused run regressions, and 26 effect checks. Against the Stage-0 `0.1.3`
+oracle, lexing, parsing, and concrete parse trees each matched 767 of 767
+cases. The curated run corpus matched 17 of 23.
+[Verification record](tasks/TASK-0107-stage-1-import-visibility-and-trace-diagnostics.md#progress)
+
+The next proposed slice is the Stage-1 `U32` conversions, division, and
+remainder that [`@std.crypto.sha256`](../libraries/std/crypto/sha256.ash)
+uses in `std-tier3/entry`. Its target is an exact match for that case.
+The other five divergences require procedural syntax execution, a separate
+slice that checks and runs transformers during expansion. The
+[differential testing guide](tools/differential-testing.md#same-spelled-trace-events)
+records the intentional diagnostic differences.
 
 ## Not implemented
 

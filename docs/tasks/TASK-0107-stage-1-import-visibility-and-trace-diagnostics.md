@@ -1,7 +1,7 @@
 # TASK-0107: Repair Stage-1 implementation visibility and trace diagnostics
 
 - ID: `TASK-0107`
-- Status: active
+- Status: completed
 - Related: [AD-0006](../decisions/AD-0006-front-end-semantic-boundaries.md),
   [AD-0024](../decisions/AD-0024-stage-1-workspace-layout-and-scaffolding.md),
   [TASK-0106](TASK-0106-stage-1-run-parity-repairs.md),
@@ -121,3 +121,4 @@ to the normalized diagnostic.
   Lex, parse and concrete-tree comparisons each matched 767 of 767. Run
   matched 17 of 23, with the same five procedural-syntax divergences and
   missing `U32` exports in `std-tier3/entry` recorded in TASK-0106.
+- Retained on local `main` in `a71dc96c` alongside TASK-0106.

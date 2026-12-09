@@ -150,6 +150,20 @@ reinstall Stage-0 with `cargo xtask install-stage0`.
      <(./stage1/scripts/ash1 lex path/to/file.ash | jq -S .)
    ```
 
+The [Stage-1 run coverage record](../trajectory.md#stage-1-run-coverage)
+tracks the retained corpus results and feature gaps. After building, run the
+focused native checks for changes to source admission, effects, or evaluation.
+
+```bash
+python3 stage1/scripts/test_run_parity.py --oracle ash-diff
+python3 stage1/scripts/test_effects.py
+```
+
+For source-facing diagnostics, use
+`stage1/scripts/ash1 run --message-format human FILE`. The default `run`
+format is the [differential JSON schema](../tools/differential-testing.md#run).
+Verify human messages separately from JSON reason codes and primary spans.
+
 ## 4. Stage-0 compiler limits and authoring gotchas
 
 Agents maintaining Stage-1 will save significant time by respecting these
