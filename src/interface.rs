@@ -41,7 +41,7 @@ impl KindWorkLedger for InterfaceConstraintBudget {
 }
 
 /// Maximum cumulative interface and constraint work across one module graph.
-pub const INTERFACE_CONSTRAINT_WORK_LIMIT: usize = 1_376_256;
+pub const INTERFACE_CONSTRAINT_WORK_LIMIT: usize = 22_020_096;
 
 /// Graph-wide accounting for interface facts, constraints, and evidence work.
 #[derive(Clone, Debug, Eq, PartialEq)]
