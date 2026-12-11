@@ -41,8 +41,10 @@ stage1/
 2. **Pure compiler core**: Compiler stages (`lex`, and future `parse`,
    `resolve`, `types`, `core`, `eval`, `emit`) and `cli.ash` / `diff_json.ash`
    contain no `foreign library` declarations and no `@cabi` imports. Pure tests
-   in `stage1/tests/` run through `ash test --manifest stage1/Ash.toml --deny-assumed`
-   using `@std.sys` in-memory handlers (`MemFs`, `MemIo`, `MemEnv`).
+   in `stage1/tests/` use `ash test --manifest stage1/Ash.toml --deny-assumed
+   ENTRY` for focused iteration and `stage1/scripts/test.py` for the complete
+   strict expected-result suite, using `@std.sys` in-memory handlers (`MemFs`,
+   `MemIo`, `MemEnv`).
 3. **Frozen Stage-0 host boundary**:
    - `stage1/native/stage1_host.c` supplies `ash_stage1_exit(int32_t)` so the
      compiled binary returns real POSIX exit codes and omits the Stage-0

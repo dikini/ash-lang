@@ -123,10 +123,16 @@ reinstall Stage-0 with `cargo xtask install-stage0`.
    them under `--deny-assumed`), `run_spec_test` property manifests for
    nonrecursive domains, and seeded pure-Ash property tests in `stage1/tests/`
    for recursive AST/type/Core invariants and transforms.
-4. Run pure in-memory tests:
+4. Run focused pure in-memory entries while iterating:
    ```bash
-   ash test --manifest stage1/Ash.toml --deny-assumed
+   ash test --manifest stage1/Ash.toml --deny-assumed stage1/tests/lexer_smoke.ash
    ```
+   For final verification, run the complete registered expected-result suite once:
+   ```bash
+   python3 stage1/scripts/test.py
+   ```
+   The script supplies strict assumption admission and checks that every entry
+   returns `true`. Do not repeat the full suite with `ash test --manifest`.
 5. Check four-space Ash layout:
    ```bash
    python3 tools/ash_indent.py --check stage1/src/*.ash stage1/src/lex/*.ash stage1/tests/*.ash

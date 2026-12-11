@@ -94,17 +94,23 @@ Typecheck Stage-1 under strict assumption admission:
 ash check --manifest stage1/Ash.toml --deny-assumed
 ```
 
-Run pure in-memory Stage-1 tests (no native link required):
+Run a focused pure in-memory Stage-1 entry while iterating (no native link
+required):
 
 ```bash
-ash test --manifest stage1/Ash.toml --deny-assumed
+ash test --manifest stage1/Ash.toml --deny-assumed stage1/tests/lexer_smoke.ash
+```
+
+Run the complete strict expected-result suite once:
+
+```bash
 python3 stage1/scripts/test.py
 ```
 
-The fixture runner also checks that every registered entry returns `true`;
-`ash test` alone checks successful execution. It resolves the installed toolchain
-and manifest roots and uses `tests/expected_true.json` under strict assumption
-admission.
+The fixture runner resolves the installed toolchain and manifest roots and uses
+`tests/expected_true.json` under strict assumption admission. It also checks that
+every registered entry returns `true`; do not repeat the complete suite with a
+separate `ash test --manifest` command.
 
 Build the standalone native Stage-1 binary (`stage1/build/ash1`):
 
