@@ -22,8 +22,9 @@ ctor_sigs () = {
 pub schemes : Unit -> List<(ID.BinderId, T.Scheme)>
 schemes () = {
     let (word, conv, arith) = ID.u32_nominals ()
-    let (from_int, to_int, div, rem) = ID.u32_binders ()
+    let (from_int, to_int, div, rem, add, sub, mul, eq, ne, lt, le, gt, ge) = ID.u32_binders ()
     let int_ty = T.ty_int ()
+    let i32_ty = T.TyNominal(ID.NominalId(ID.ModuleId(104), 5, false), Nil)
     let word_ty = T.TyNominal(word, Nil)
     let conv_ty = T.TyNominal(conv, Nil)
     let arith_ty = T.TyNominal(arith, Nil)
@@ -31,5 +32,8 @@ schemes () = {
     let construct = T.mono_scheme(T.ty_fun_pure((int_ty, conv_ty)))
     let widen = T.mono_scheme(T.ty_fun_pure((word_ty, int_ty)))
     let arithmetic = T.mono_scheme(T.ty_fun_pure((pair_ty, arith_ty)))
-    Cons((from_int, construct), Cons((to_int, widen), Cons((div, arithmetic), Cons((rem, arithmetic), Nil))))
+    let comparison = T.mono_scheme(T.ty_fun_pure((pair_ty, i32_ty)))
+    let comparisons = Cons((eq, comparison), Cons((ne, comparison), Cons((lt, comparison), Cons((le, comparison), Cons((gt, comparison), Cons((ge, comparison), Nil))))))
+    let operations = Cons((add, arithmetic), Cons((sub, arithmetic), Cons((mul, arithmetic), Cons((div, arithmetic), Cons((rem, arithmetic), comparisons)))))
+    Cons((from_int, construct), Cons((to_int, widen), operations))
 }

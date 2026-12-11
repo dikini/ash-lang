@@ -87,12 +87,23 @@ machine_env_entries () = {
 
 u32_env_entries : Unit -> List<(ID.BinderId, V.RuntimeValue)>
 u32_env_entries () = {
-    let (from_int, to_int, div, rem) = ID.u32_binders ()
+    let (from_int, to_int, div, rem, add, sub, mul, eq, ne, lt, le, gt, ge) = ID.u32_binders ()
     let a = (from_int, V.VBuiltin(V.BMachineU32FromInt))
     let b = (to_int, V.VBuiltin(V.BMachineU32ToInt))
     let c = (div, V.VBuiltin(V.BMachineU32Div))
     let d = (rem, V.VBuiltin(V.BMachineU32Rem))
-    Cons(a, Cons(b, Cons(c, Cons(d, Nil))))
+    let e = (add, V.VBuiltin(V.BMachineU32Add))
+    let f = (sub, V.VBuiltin(V.BMachineU32Sub))
+    let g = (mul, V.VBuiltin(V.BMachineU32Mul))
+    let h = (eq, V.VBuiltin(V.BMachineU32Eq))
+    let i = (ne, V.VBuiltin(V.BMachineU32Ne))
+    let j = (lt, V.VBuiltin(V.BMachineU32Lt))
+    let k = (le, V.VBuiltin(V.BMachineU32Le))
+    let l = (gt, V.VBuiltin(V.BMachineU32Gt))
+    let m = (ge, V.VBuiltin(V.BMachineU32Ge))
+    let comparisons = Cons(h, Cons(i, Cons(j, Cons(k, Cons(l, Cons(m, Nil))))))
+    let operations = Cons(e, Cons(f, Cons(g, Cons(c, Cons(d, comparisons)))))
+    Cons(a, Cons(b, operations))
 }
 
 /// Returns the initial binder environment mapping `@builtin.{integer,bytes,string,machine}` IDs to `VBuiltin`.
@@ -438,8 +449,17 @@ apply_machine_builtin (op, arg, sp) = match op {
         V.VMachineU32(n) => PrimOk(V.VInt(M.u32_to_int(n)))
         _ => PrimErr(V.RuntimeFailure("runtime.type-error", sp, "@builtin.machine.u32_to_int expects U32"))
     }
-    V.BMachineU32Div => apply_u32_arithmetic((false, arg, sp))
-    V.BMachineU32Rem => apply_u32_arithmetic((true, arg, sp))
+    V.BMachineU32Div => apply_u32_arithmetic((3, arg, sp))
+    V.BMachineU32Rem => apply_u32_arithmetic((4, arg, sp))
+    V.BMachineU32Add => apply_u32_arithmetic((0, arg, sp))
+    V.BMachineU32Sub => apply_u32_arithmetic((1, arg, sp))
+    V.BMachineU32Mul => apply_u32_arithmetic((2, arg, sp))
+    V.BMachineU32Eq => apply_u32_comparison((0, arg, sp))
+    V.BMachineU32Ne => apply_u32_comparison((1, arg, sp))
+    V.BMachineU32Lt => apply_u32_comparison((2, arg, sp))
+    V.BMachineU32Le => apply_u32_comparison((3, arg, sp))
+    V.BMachineU32Gt => apply_u32_comparison((4, arg, sp))
+    V.BMachineU32Ge => apply_u32_comparison((5, arg, sp))
     V.BMachineI32FromInt => match arg {
         V.VInt(n) => {
             let conv_nid = ID.NominalId(ID.ModuleId(104), 16, false)
@@ -489,15 +509,57 @@ unpack_u32_values : (V.RuntimeValue, V.RuntimeValue) -> Option<(M.U32, M.U32)>
 unpack_u32_values (V.VMachineU32(a), V.VMachineU32(b)) = Some((a, b))
 unpack_u32_values _ = None
 
-apply_u32_arithmetic : (Bool, V.RuntimeValue, ByteSpan) -> PrimOutcome
-apply_u32_arithmetic (remainder, arg, sp) = match unpack_u32_pair(arg) {
-    None => PrimErr(V.RuntimeFailure("runtime.type-error", sp, "@builtin.machine U32 div/rem expects (U32, U32)"))
-    Some(pair) => {
-        let result = match remainder {
-            true => M.u32_rem(pair)
-            false => M.u32_div(pair)
-        }
-        wrap_u32_arithmetic(result)
+apply_u32_arithmetic : (Int, V.RuntimeValue, ByteSpan) -> PrimOutcome
+apply_u32_arithmetic (kind, arg, sp) = match unpack_u32_pair(arg) {
+    None => PrimErr(V.RuntimeFailure("runtime.type-error", sp, "@builtin.machine U32 arithmetic expects (U32, U32)"))
+    Some(pair) => wrap_u32_arithmetic(u32_arithmetic_result((kind, pair)))
+}
+
+u32_arithmetic_result : (Int, (M.U32, M.U32)) -> M.U32Arithmetic
+u32_arithmetic_result (kind, pair) = match compare_int((kind, 3)) {
+    Lt => u32_arithmetic_low((kind, pair))
+    _ => match I.equal((kind, 3)) {
+        true => M.u32_div(pair)
+        false => M.u32_rem(pair)
+    }
+}
+
+u32_arithmetic_low : (Int, (M.U32, M.U32)) -> M.U32Arithmetic
+u32_arithmetic_low (kind, pair) = match I.equal((kind, 0)) {
+    true => M.u32_add(pair)
+    false => match I.equal((kind, 1)) {
+        true => M.u32_sub(pair)
+        false => M.u32_mul(pair)
+    }
+}
+
+apply_u32_comparison : (Int, V.RuntimeValue, ByteSpan) -> PrimOutcome
+apply_u32_comparison (kind, arg, sp) = match unpack_u32_pair(arg) {
+    None => PrimErr(V.RuntimeFailure("runtime.type-error", sp, "@builtin.machine U32 comparison expects (U32, U32)"))
+    Some(pair) => PrimOk(V.VMachineI32(M.i32_to_int(u32_comparison_result((kind, pair)))))
+}
+
+u32_comparison_result : (Int, (M.U32, M.U32)) -> M.I32
+u32_comparison_result (kind, pair) = match compare_int((kind, 3)) {
+    Lt => u32_comparison_low((kind, pair))
+    _ => u32_comparison_high((kind, pair))
+}
+
+u32_comparison_low : (Int, (M.U32, M.U32)) -> M.I32
+u32_comparison_low (kind, pair) = match I.equal((kind, 0)) {
+    true => M.u32_eq(pair)
+    false => match I.equal((kind, 1)) {
+        true => M.u32_ne(pair)
+        false => M.u32_lt(pair)
+    }
+}
+
+u32_comparison_high : (Int, (M.U32, M.U32)) -> M.I32
+u32_comparison_high (kind, pair) = match I.equal((kind, 3)) {
+    true => M.u32_le(pair)
+    false => match I.equal((kind, 4)) {
+        true => M.u32_gt(pair)
+        false => M.u32_ge(pair)
     }
 }
 

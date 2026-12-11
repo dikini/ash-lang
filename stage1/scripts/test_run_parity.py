@@ -192,6 +192,40 @@ main () = {
 }
 """, "(4294967295, 4294967295, U32Value(2147483647), U32Value(1), U32ZeroDivisor, U32ZeroDivisor) : "
       "(U32, Int, U32Arithmetic, U32Arithmetic, U32Arithmetic, U32Arithmetic)"),
+    "u32-arithmetic": ("""import @builtin.machine as M
+word : Int -> M.U32
+word n = match M.u32_from_int(n) {
+    M.U32Converted(result) => result
+    M.U32OutOfRange => word(0)
+}
+main : Unit -> (M.U32Arithmetic, M.U32Arithmetic, M.U32Arithmetic)
+main () = {
+    let high = word(4294967295)
+    let zero = word(0)
+    let two = word(2)
+    (M.u32_add((high, two)), M.u32_sub((zero, two)), M.u32_mul((high, high)))
+}
+""", "(U32Value(1), U32Value(4294967294), U32Value(1)) : "
+      "(U32Arithmetic, U32Arithmetic, U32Arithmetic)"),
+    "u32-comparisons": ("""import @builtin.machine as M
+word : Int -> M.U32
+word n = match M.u32_from_int(n) {
+    M.U32Converted(result) => result
+    M.U32OutOfRange => word(0)
+}
+main : Unit -> (M.I32, M.I32, M.I32, M.I32, M.I32, M.I32, M.I32, M.I32, M.I32, M.I32, M.I32, M.I32)
+main () = {
+    let high = word(4294967295)
+    let two = word(2)
+    (M.u32_eq((high, high)), M.u32_eq((high, two)),
+     M.u32_ne((high, two)), M.u32_ne((high, high)),
+     M.u32_lt((two, high)), M.u32_lt((high, two)),
+     M.u32_le((high, high)), M.u32_le((high, two)),
+     M.u32_gt((high, two)), M.u32_gt((two, high)),
+     M.u32_ge((high, high)), M.u32_ge((two, high)))
+}
+""", "(1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0) : "
+      "(I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32)"),
 }
 
 EFFECTFUL_LET = """type Maybe =

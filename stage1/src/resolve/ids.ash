@@ -254,17 +254,17 @@ u32_nominals () = {
     (NominalId(mid, 6, false), NominalId(mid, 18, false), NominalId(mid, 19, false))
 }
 
-/// Canonical identities for checked construction, widening, division, and remainder.
-pub u32_binders : Unit -> (BinderId, BinderId, BinderId, BinderId)
+/// Canonical identities for the implemented U32 operations.
+pub u32_binders : Unit -> (BinderId, BinderId, BinderId, BinderId, BinderId, BinderId, BinderId, BinderId, BinderId, BinderId, BinderId, BinderId, BinderId)
 u32_binders () = {
     let mid = ModuleId(104)
-    (BinderId(mid, 11), BinderId(mid, 12), BinderId(mid, 13), BinderId(mid, 14))
+    (BinderId(mid, 11), BinderId(mid, 12), BinderId(mid, 13), BinderId(mid, 14), BinderId(mid, 15), BinderId(mid, 16), BinderId(mid, 17), BinderId(mid, 18), BinderId(mid, 19), BinderId(mid, 20), BinderId(mid, 21), BinderId(mid, 22), BinderId(mid, 23))
 }
 
 pub u32_exports : Unit -> (List<NominalExport>, List<ConstructorExport>, List<GlobalExport>)
 u32_exports () = {
     let (word, conv, arith) = u32_nominals ()
-    let (from_int, to_int, div, rem) = u32_binders ()
+    let (from_int, to_int, div, rem, add, sub, mul, eq, ne, lt, le, gt, ge) = u32_binders ()
     let span = z ()
     let converted = ConstructorExport("U32Converted", ConstructorId(conv, 0), conv, true, span)
     let out_of_range = ConstructorExport("U32OutOfRange", ConstructorId(conv, 1), conv, true, span)
@@ -280,7 +280,19 @@ u32_exports () = {
     let b = GlobalExport("u32_to_int", to_int, span)
     let c = GlobalExport("u32_div", div, span)
     let d = GlobalExport("u32_rem", rem, span)
-    (Cons(word_export, Cons(conv_export, Cons(arith_export, Nil))), append((conversion, arithmetic)), Cons(a, Cons(b, Cons(c, Cons(d, Nil)))))
+    let e = GlobalExport("u32_add", add, span)
+    let f = GlobalExport("u32_sub", sub, span)
+    let g = GlobalExport("u32_mul", mul, span)
+    let h = GlobalExport("u32_eq", eq, span)
+    let i = GlobalExport("u32_ne", ne, span)
+    let j = GlobalExport("u32_lt", lt, span)
+    let k = GlobalExport("u32_le", le, span)
+    let l = GlobalExport("u32_gt", gt, span)
+    let m = GlobalExport("u32_ge", ge, span)
+    let comparisons = Cons(h, Cons(i, Cons(j, Cons(k, Cons(l, Cons(m, Nil))))))
+    let operations = Cons(e, Cons(f, Cons(g, Cons(c, Cons(d, comparisons)))))
+    let globals = Cons(a, Cons(b, operations))
+    (Cons(word_export, Cons(conv_export, Cons(arith_export, Nil))), append((conversion, arithmetic)), globals)
 }
 
 /// Compiler-owned `@builtin.machine` summary for the implemented scalar operations.

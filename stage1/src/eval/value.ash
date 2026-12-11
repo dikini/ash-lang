@@ -41,6 +41,15 @@ pub type BuiltinOp =
     | BMachineU32ToInt
     | BMachineU32Div
     | BMachineU32Rem
+    | BMachineU32Add
+    | BMachineU32Sub
+    | BMachineU32Mul
+    | BMachineU32Eq
+    | BMachineU32Ne
+    | BMachineU32Lt
+    | BMachineU32Le
+    | BMachineU32Gt
+    | BMachineU32Ge
     | BSyntax(Int)
     | BQuote(Int, ByteSpan, Int)
 
