@@ -14,7 +14,7 @@ import @stage1.resolve.resolved as R
 /// Target bound in the shared uppercase type/interface/effect/type-var namespace.
 pub type TypeTarget =
     TNominal(ID.NominalId, ID.ResolvedKind)
-    | TInterface(ID.InterfaceId)
+    | TInterface(ID.InterfaceId, List<ID.ResolvedKind>)
     | TEffect(ID.EffectId, List<ID.ResolvedKind>)
     | TTypeVar(ID.TypeVariableId, ID.ResolvedKind)
 
@@ -598,7 +598,7 @@ try_import_type (env, summary, src_name, local_name, sp) = match summary_find_no
 
 try_import_interface_or_effect : (ResolveEnv, ID.ModuleSummary, String, String, ByteSpan) -> (ResolveEnv, Bool)
 try_import_interface_or_effect (env, summary, src_name, local_name, sp) = match summary_find_interface((summary, src_name)) {
-    Some(ID.InterfaceExport(_, iid, _, _, _)) => (define_module_type((env, local_name, TInterface(iid), sp, true)), true)
+    Some(ID.InterfaceExport(_, iid, params, _, _)) => (define_module_type((env, local_name, TInterface(iid, ID.parameter_kinds(params)), sp, true)), true)
     None => match summary_find_effect((summary, src_name)) {
         Some(ID.EffectExport(_, eid, params, _, _)) => (define_module_type((env, local_name, TEffect(eid, ID.parameter_kinds(params)), sp, true)), true)
         None => (env, false)

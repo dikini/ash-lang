@@ -79,7 +79,7 @@ pub type ResolvedBlockItem =
     RBlockLet(ResolvedPattern, Option<ResolvedType>, ResolvedExpr, ByteSpan)
     | RBlockLetRec(List<ResolvedRecBinding>, ByteSpan)
     | RBlockNewtype(ID.NominalId, ID.ConstructorId, List<ID.TypeVarRecord>, ResolvedType, ByteSpan)
-    | RBlockLexicalEvidence(ID.LexicalEvidenceId, ResolvedInterfaceApp, List<ResolvedImplMethod>, ByteSpan)
+    | RBlockLexicalEvidence(ID.LexicalEvidenceId, ResolvedInterfaceApp, List<ResolvedLexicalMethod>, ByteSpan)
     | RBlockAssume(ByteSpan)
 
 /// Resolved expression with every term, constructor, method, nominal, and scope bound by ID.
@@ -120,6 +120,9 @@ pub type ResolvedMethod = ResolvedMethod(ID.MethodId, String, List<ID.TypeVarRec
 
 /// Resolved implementation method body with its hidden `BinderId`.
 pub type ResolvedImplMethod = ResolvedImplMethod(ID.ImplMethodId, ID.MethodId, ID.BinderId, List<ResolvedEquation>, ByteSpan)
+
+/// A contiguous lexical method group, retaining a context-authenticated method when present.
+pub type ResolvedLexicalMethod = ResolvedLexicalMethod(String, Option<ID.MethodId>, ID.BinderId, List<ResolvedEquation>, ByteSpan)
 
 /// Resolved requirement attached to a global or implementation.
 pub type ResolvedRequirement = ResolvedRequirement(ID.RequirementId, ResolvedInterfaceApp, ByteSpan)

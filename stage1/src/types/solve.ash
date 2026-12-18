@@ -13,10 +13,11 @@ import @stage1.types.env as E
 pub type EvidenceTerm =
     EvGiven(ID.InterfaceId, List<T.Ty>)
     | EvImpl(ID.ImplId, List<T.Ty>, List<(T.ConstraintTy, EvidenceTerm)>)
+    | EvLexical(E.LexicalSource)
     | EvError
 
-/// Resolved evidence entry mapping a call-site `(span, interface_id, args)` to its `EvidenceTerm`.
-pub type EvidenceEntry = EvidenceEntry(ByteSpan, ID.InterfaceId, List<T.Ty>, EvidenceTerm)
+/// Evidence for the ordered requirements belonging to one constrained reference.
+pub type EvidenceEntry = EvidenceEntry(ID.BinderId, E.WantedTarget, List<(T.ConstraintTy, EvidenceTerm)>)
 
 type MatchCand = MatchCand(E.ImplInfo, U.Subst, List<T.ConstraintTy>, Int)
 
@@ -183,12 +184,24 @@ try_match_impl (env, sub, next_m, wanted, imp) = {
     }
 }
 
-collect_matching_impls : (E.TypeEnv, U.Subst, Int, T.ConstraintTy, List<E.ImplInfo>, List<MatchCand>) -> List<MatchCand>
-collect_matching_impls (env, sub, next_m, wanted, imps, acc) = match imps {
+is_current_impl : (Option<CurrentEvidence>, ID.ImplId) -> Bool
+is_current_impl (current, imp_id) = match current {
+    None => false
+    Some(CurrentEvidence(other, _)) => ID.impl_id_equal((imp_id, other))
+}
+
+collect_matching_impls : (E.TypeEnv, U.Subst, Int, T.ConstraintTy, Option<CurrentEvidence>, List<E.ImplInfo>, List<MatchCand>) -> List<MatchCand>
+collect_matching_impls (env, sub, next_m, wanted, current, imps, acc) = match imps {
     Nil => acc
-    Cons(imp, rest) => match try_match_impl((env, sub, next_m, wanted, imp)) {
-        None => collect_matching_impls((env, sub, next_m, wanted, rest, acc))
-        Some(cand) => collect_matching_impls((env, sub, next_m, wanted, rest, Cons(cand, acc)))
+    Cons(imp, rest) => {
+        let E.ImplInfo(imp_id, _, _, _, _, _, _, _, _) = imp
+        match is_current_impl((current, imp_id)) {
+            true => collect_matching_impls((env, sub, next_m, wanted, current, rest, acc))
+            false => match try_match_impl((env, sub, next_m, wanted, imp)) {
+                None => collect_matching_impls((env, sub, next_m, wanted, current, rest, acc))
+                Some(cand) => collect_matching_impls((env, sub, next_m, wanted, current, rest, Cons(cand, acc)))
+            }
+        }
     }
 }
 
@@ -265,14 +278,32 @@ solve_one_term (ctx, st, wanted, fuel) = {
 solve_nonabstract : (SolveContext, E.CheckState, T.ConstraintTy, Int) -> (E.CheckState, EvidenceTerm)
 solve_nonabstract (ctx, st, wanted, fuel) = match exact_current((ctx, E.state_subst(st), wanted)) {
     Some(ev) => (st, ev)
-    None => solve_from_impls((ctx, st, wanted, fuel))
+    None => {
+        let SolveContext(env, _, _) = ctx
+        match exact_lexical((E.state_subst(st), wanted, E.env_lexical_sources(env))) {
+            Some(term) => (st, term)
+            None => solve_from_impls((ctx, st, wanted, fuel))
+        }
+    }
+}
+
+exact_lexical : (U.Subst, T.ConstraintTy, List<E.LexicalSource>) -> Option<EvidenceTerm>
+exact_lexical (sub, wanted, sources) = match sources {
+    Nil => None
+    Cons(source, rest) => {
+        let E.LexicalSource(_, head, _) = source
+        match constraint_in((sub, wanted, Cons(head, Nil))) {
+            true => Some(EvLexical(source))
+            false => exact_lexical((sub, wanted, rest))
+        }
+    }
 }
 
 solve_from_impls : (SolveContext, E.CheckState, T.ConstraintTy, Int) -> (E.CheckState, EvidenceTerm)
 solve_from_impls (ctx, st, wanted, fuel) = {
-    let SolveContext(env, _, _) = ctx
+    let SolveContext(env, _, current) = ctx
     let T.ConstraintTy(_, args, sp) = wanted
-    let cands = collect_matching_impls((env, E.state_subst(st), E.state_next_meta(st), wanted, E.env_impls(env), Nil))
+    let cands = collect_matching_impls((env, E.state_subst(st), E.state_next_meta(st), wanted, current, E.env_impls(env), Nil))
     match pick_best((cands, BestNone)) {
         BestNone => (E.add_diag((st, T.diag_simple(("type.unsatisfied-constraint", sp, "No matching implementation or scoped evidence satisfies this constraint")))), EvError)
         BestAmbiguous => (E.add_diag((st, T.diag_simple(("type.ambiguous-constraint", sp, "Multiple equally ranked implementations match this constraint")))), EvError)
@@ -297,45 +328,26 @@ solve_prereq_terms (ctx, st, reqs, fuel, acc) = match reqs {
     }
 }
 
-solve_list : (SolveContext, E.CheckState, List<T.ConstraintTy>, Int, List<EvidenceEntry>) -> (E.CheckState, List<EvidenceEntry>)
-solve_list (ctx, st, wanted_list, fuel, evs) = match wanted_list {
+solve_occurrences : (SolveContext, E.CheckState, List<E.WantedOccurrence>, List<EvidenceEntry>) -> (E.CheckState, List<EvidenceEntry>)
+solve_occurrences (ctx, st, occurrences, evs) = match occurrences {
     Nil => (st, reverse(evs))
-    Cons(w, rest) => {
-        let T.ConstraintTy(wi, wargs, sp) = w
-        let (st1, term) = solve_one_term((ctx, st, w, fuel))
-        let zargs = U.apply_subst_ty_list((E.state_subst(st1), wargs))
-        solve_list((ctx, st1, rest, fuel, Cons(EvidenceEntry(sp, wi, zargs, term), evs)))
+    Cons(E.WantedOccurrence(token, target, roots, lexical), rest) => {
+        let SolveContext(env, givens, current) = ctx
+        let scoped = E.env_with_lexical_sources((env, lexical))
+        let goals = match target {
+            E.WantedBinder(_) => expand_constraints((scoped, E.state_subst(st), roots))
+            _ => roots
+        }
+        let (st1, terms) = solve_prereq_terms((SolveContext(scoped, givens, current), st, goals, 16, Nil))
+        solve_occurrences((ctx, st1, rest, Cons(EvidenceEntry(token, target, reverse(terms)), evs)))
     }
 }
 
-/// Resolves a single zonked constraint against expanded `givens` and in-scope `impl`s into an `EvidenceTerm` for Core lowering.
-pub resolve_evidence_term : (E.TypeEnv, List<T.ConstraintTy>, T.ConstraintTy) -> EvidenceTerm
-resolve_evidence_term (env, expanded_givens, wanted) = {
-    resolve_evidence_in_scope((env, expanded_givens, None, wanted))
-}
-
-pub resolve_evidence_in_scope : (E.TypeEnv, List<T.ConstraintTy>, Option<CurrentEvidence>, T.ConstraintTy) -> EvidenceTerm
-resolve_evidence_in_scope (env, expanded_givens, current, wanted) = {
-    let ctx = SolveContext(env, expanded_givens, current)
-    let (_, term) = solve_one_term((ctx, E.init_state(ID.ModuleId(0)), wanted, 16))
-    term
-}
-
-/// Solves all wanted constraints against `implies`-expanded `givens` and in-scope implementations, returning resolved evidence.
-pub solve_constraints_with_evidence : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, List<T.ConstraintTy>) -> (E.CheckState, List<EvidenceEntry>)
-solve_constraints_with_evidence (env, st, givens, wanted_list) = {
-    solve_constraints_in_scope((env, st, givens, None, wanted_list))
-}
-
-pub solve_constraints_in_scope : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, Option<CurrentEvidence>, List<T.ConstraintTy>) -> (E.CheckState, List<EvidenceEntry>)
-solve_constraints_in_scope (env, st, givens, current, wanted_list) = {
+pub solve_constraints_in_scope : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, Option<CurrentEvidence>, List<E.WantedOccurrence>) -> (E.CheckState, List<EvidenceEntry>)
+solve_constraints_in_scope (env, st, givens, current, occurrences) = {
     let expanded_givens = expand_constraints((env, E.state_subst(st), givens))
-    solve_list((SolveContext(env, expanded_givens, current), st, reverse(wanted_list), 16, Nil))
+    solve_occurrences((SolveContext(env, expanded_givens, current), st, reverse(occurrences), Nil))
 }
 
-/// Solves all wanted constraints against `givens` and in-scope implementations.
-pub solve_constraints : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, List<T.ConstraintTy>) -> E.CheckState
-solve_constraints (env, st, givens, wanted_list) = {
-    let (st1, _) = solve_constraints_with_evidence((env, st, givens, wanted_list))
-    st1
-}
+pub solve_constraints_with_evidence : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, List<E.WantedOccurrence>) -> (E.CheckState, List<EvidenceEntry>)
+solve_constraints_with_evidence (env, st, givens, occurrences) = solve_constraints_in_scope((env, st, givens, None, occurrences))

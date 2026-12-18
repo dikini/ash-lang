@@ -1,7 +1,8 @@
 //! Bidirectional typechecker and typed Core elaborator over ResolvedModule (AD-0006, AD-0007).
 import @builtin.integer as I
+import @std.core.ord (sub_int)
 import @std.core.option (Option, None, Some)
-import @std.data.list (List, Nil, Cons, append, reverse)
+import @std.data.list (List, Nil, Cons, append, length, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
@@ -11,6 +12,7 @@ import @stage1.types.unify as U
 import @stage1.types.env as E
 import @stage1.types.env (ActiveSlot)
 import @stage1.types.determine as D
+import @stage1.types.solve as SV
 import @stage1.types.pattern as P
 import @stage1.types.effect_handlers (zip_tv_list, propagate_fixed_alias, lookup_active_slot,
     exact_effect_keys, HandlerProbe, required_effects, check_exact_selectors, singleton_groups, fresh_handler_types,
@@ -27,15 +29,28 @@ ty_mentions_scope (sid, ty) = match ty {
         false => ty_list_mentions_scope((sid, args))
     }
     T.TyTuple(elems) => ty_list_mentions_scope((sid, elems))
-    T.TyFun(dom, cod, _) => match ty_mentions_scope((sid, dom)) {
+    T.TyApp(head, args) => ty_list_mentions_scope((sid, Cons(head, args)))
+    T.TyEvidence(_, args, _, body) => ty_list_mentions_scope((sid, Cons(body, args)))
+    T.TyFun(dom, cod, T.EffectRowTy(instances, _)) => match ty_list_mentions_scope((sid, Cons(dom, Cons(cod, Nil)))) {
         true => true
-        false => ty_mentions_scope((sid, cod))
+        false => row_mentions_scope((sid, instances))
     }
     T.TySupport(bounds, inner) => match bounds_mention_scope((sid, bounds)) {
         true => true
         false => ty_mentions_scope((sid, inner))
     }
+    T.TyTrace(atoms) => trace_mentions_scope((sid, atoms))
     _ => false
+}
+
+trace_mentions_scope : (ID.NominalId, List<T.TraceAtom>) -> Bool
+trace_mentions_scope (sid, atoms) = match atoms {
+    Nil => false
+    Cons(T.TraceEvent(nid), rest) => match ID.nominal_id_equal((sid, nid)) {
+        true => true
+        false => trace_mentions_scope((sid, rest))
+    }
+    Cons(_, rest) => trace_mentions_scope((sid, rest))
 }
 
 ty_list_mentions_scope : (ID.NominalId, List<T.Ty>) -> Bool
@@ -44,6 +59,15 @@ ty_list_mentions_scope (sid, xs) = match xs {
     Cons(x, rest) => match ty_mentions_scope((sid, x)) {
         true => true
         false => ty_list_mentions_scope((sid, rest))
+    }
+}
+
+row_mentions_scope : (ID.NominalId, List<T.EffectInstanceTy>) -> Bool
+row_mentions_scope (sid, instances) = match instances {
+    Nil => false
+    Cons(T.EffectInstanceTy(_, args), rest) => match ty_list_mentions_scope((sid, args)) {
+        true => true
+        false => row_mentions_scope((sid, rest))
     }
 }
 
@@ -57,6 +81,78 @@ bounds_mention_scope (sid, bs) = match bs {
         }
         T.SupportProjTy(_) => bounds_mention_scope((sid, rest))
     }
+}
+
+expression_span : R.ResolvedExpr -> ByteSpan
+expression_span expr = match expr {
+    R.RExprInt(_, sp) => sp
+    R.RExprFloat(_, sp) => sp
+    R.RExprString(_, sp) => sp
+    R.RExprBool(_, sp) => sp
+    R.RExprUnit(sp) => sp
+    R.RExprRef(ref) => match ref {
+        R.RefBinder(_, _, sp) => sp
+        R.RefConstructor(_, _, sp) => sp
+        R.RefMethod(_, _, sp) => sp
+    }
+    R.RExprHole(_, sp) => sp
+    R.RExprTuple(_, sp) => sp
+    R.RExprApp(_, _, sp) => sp
+    R.RExprInfix(_, _, _, sp) => sp
+    R.RExprLambda(_, _, _, sp) => sp
+    R.RExprBlock(_, _, sp) => sp
+    R.RExprMatch(_, _, sp) => sp
+    R.RExprScope(_, _, _, sp) => sp
+    R.RExprEffectRequest(_, _, _, sp) => sp
+    R.RExprEffectHandler(_, _, _, _, _, sp) => sp
+}
+
+requirements_mention_scope : (ID.NominalId, U.Subst, List<T.ConstraintTy>) -> Bool
+requirements_mention_scope (nid, sub, cs) = match cs {
+    Nil => false
+    Cons(T.ConstraintTy(_, args, _), rest) => match ty_list_mentions_scope((nid, U.apply_subst_ty_list((sub, args)))) {
+        true => true
+        false => requirements_mention_scope((nid, sub, rest))
+    }
+}
+
+bindings_mention_scope : (ID.NominalId, U.Subst, List<(ID.BinderId, T.Scheme)>) -> Bool
+bindings_mention_scope (nid, sub, bindings) = match bindings {
+    Nil => false
+    Cons(entry, rest) => {
+        let (_, scheme) = entry
+        let T.Scheme(_, cs, ty) = scheme
+        match ty_mentions_scope((nid, U.apply_subst_ty((sub, ty)))) {
+            true => true
+            false => match requirements_mention_scope((nid, sub, cs)) {
+                true => true
+                false => bindings_mention_scope((nid, sub, rest))
+            }
+        }
+    }
+}
+
+check_boundary : (E.CheckState, E.NominalBoundary) -> E.CheckState
+check_boundary (st, boundary) = {
+    let E.NominalBoundary(nid, ty, bindings, row, sp, declaration) = boundary
+    let sub = E.state_subst(st)
+    let outward = U.apply_subst_ty((sub, T.TyFun(T.ty_unit (), ty, row)))
+    match (ty_mentions_scope((nid, outward)), bindings_mention_scope((nid, sub, bindings))) {
+        (false, false) => st
+        _ => E.add_diag((st, T.mk_diag(("type.local-nominal-escape", sp, Cons(declaration, Nil), None, None, "A local nominal occurs in an outward type"))))
+    }
+}
+
+check_boundaries : (E.CheckState, List<E.NominalBoundary>) -> E.CheckState
+check_boundaries (st, boundaries) = match boundaries {
+    Nil => st
+    Cons(boundary, rest) => check_boundaries((check_boundary((st, boundary)), rest))
+}
+
+pub check_nominal_boundaries : E.CheckState -> E.CheckState
+check_nominal_boundaries st = match E.state_diags(st) {
+    Cons(_, _) => st
+    Nil => check_boundaries((st, E.state_nominal_boundaries(st)))
 }
 
 // --- Bidirectional expression elaboration ---
@@ -155,8 +251,8 @@ synth_term_ref (env, st, tref) = match tref {
             let req = T.ConstraintTy(iid, iface_args, sp)
             let (ty, cs, nm2) = U.instantiate_scheme((T.Scheme(all_tvs, Cons(req, Nil), mty), E.state_next_meta(st)))
             let st1 = E.set_next_meta((st, nm2))
-            let st2 = E.add_wanted_list((st1, cs))
-            (C.CExprMethodCall(mid, ID.ImplId(ID.ModuleId(0), 0), Nil, ty, C.CoreProvenance(sp, C.OriginExpr)), st2)
+            let (token, st2) = E.record_wanted((st1, env, E.WantedMethod(mid), cs))
+            (C.CExprVal(C.CValVar(token, ty, C.CoreProvenance(sp, C.OriginExpr))), st2)
         }
     }
 }
@@ -331,20 +427,20 @@ synth_block_item (env, st, item, rest, final_e, sp, exp_opt) = match item {
         let (c_body, st3) = synth_block((env2, st2, rest, final_e, sp, exp_opt))
         (C.CExprLetRec(c_defs, c_body, C.core_expr_ty(c_body), C.CoreProvenance(item_sp, C.OriginLetBinding)), st3)
     }
-    R.RBlockNewtype(nid, cid, tvs, inner_rty, _) => {
+    R.RBlockNewtype(nid, cid, tvs, inner_rty, declaration) => {
         let inner_ty = U.resolved_to_ty(inner_rty)
         let res_ty = T.TyNominal(nid, tvs_to_ty_vars(tvs))
-        let env1 = E.env_add_nominal((env, E.NominalInfo(nid, true, tvs, Cons(cid, Nil))))
+        let env1 = E.env_push_scope((E.env_add_nominal((env, E.NominalInfo(nid, true, tvs, Cons(cid, Nil)))), nid))
         let env2 = E.env_add_ctor((env1, E.CtorInfo(cid, nid, tvs, Some(inner_ty), res_ty)))
         let st1 = E.record_lexical_ctor((st, C.CoreCtorSig(cid, nid, Some(inner_ty), res_ty)))
-        synth_block((env2, st1, rest, final_e, sp, exp_opt))
+        let (body, st2) = synth_block((env2, st1, rest, final_e, sp, exp_opt))
+        let boundary = E.NominalBoundary(nid, C.core_expr_ty(body), E.env_bindings(env), E.env_row(env), expression_span(final_e), declaration)
+        (body, E.record_nominal_boundary((st2, boundary)))
     }
-    R.RBlockLexicalEvidence(_, iface_app, _, _) => {
-        let R.ResolvedInterfaceApp(iid, arg_rtys, _) = iface_app
-        let args = U.resolved_list_to_ty(arg_rtys)
-        let local_impl = E.ImplInfo(ID.ImplId(ID.ModuleId(0), 0), iid, Nil, args, Nil, 0, 0, 0, Nil)
-        let env2 = E.env_add_impl((env, local_impl))
-        synth_block((env2, st, rest, final_e, sp, exp_opt))
+    R.RBlockLexicalEvidence(eid, iface_app, methods, item_sp) => {
+        let (env2, definitions, st1) = elaborate_lexical_evidence((env, st, eid, iface_app, methods, item_sp))
+        let (body, st2) = synth_block((env2, st1, rest, final_e, sp, exp_opt))
+        (bind_lexical_methods((eid, definitions, body)), st2)
     }
     R.RBlockAssume(item_sp) => {
         let st1 = E.mark_assumed(st)
@@ -353,6 +449,166 @@ synth_block_item (env, st, item, rest, final_e, sp, exp_opt) = match item {
         let wild = C.CPatWildcard(T.ty_unit (), C.CoreProvenance(item_sp, C.OriginSynthetic))
         (C.CExprLet(wild, assume_node, c_body, C.core_expr_ty(c_body), C.CoreProvenance(item_sp, C.OriginExpr)), st2)
     }
+}
+
+type LexicalGroup = LexicalGroup(E.MethodInfo, ID.BinderId, List<R.ResolvedEquation>, ByteSpan)
+type LexicalDefinition = LexicalDefinition(ID.MethodId, ID.BinderId, T.Ty, C.CoreExpr, ByteSpan)
+
+selection_key : (E.TypeEnv, ID.InterfaceId, List<T.Ty>) -> List<T.Ty>
+selection_key (env, iid, args) = match D.lookup_determinants((iid, E.env_interface_rules(env))) {
+    Some(mask) => D.key_args((mask, args))
+    None => args
+}
+
+has_active_nominal : (List<ID.NominalId>, List<T.Ty>) -> Bool
+has_active_nominal (ids, key) = match ids {
+    Nil => false
+    Cons(id, rest) => match ty_list_mentions_scope((id, key)) {
+        true => true
+        false => has_active_nominal((rest, key))
+    }
+}
+
+check_lexical_key : (E.TypeEnv, E.CheckState, T.ConstraintTy) -> E.CheckState
+check_lexical_key (env, st, head) = {
+    let T.ConstraintTy(iid, args, sp) = head
+    let key = selection_key((env, iid, args))
+    match has_active_nominal((E.env_active_nominals(env), key)) {
+        false => E.add_diag((st, T.diag_simple(("evidence.missing-local-key", sp, "Selection key must include an active local nominal"))))
+        true => check_lexical_duplicates((env, st, head, key, E.env_lexical_sources(env)))
+    }
+}
+
+check_lexical_duplicates : (E.TypeEnv, E.CheckState, T.ConstraintTy, List<T.Ty>, List<E.LexicalSource>) -> E.CheckState
+check_lexical_duplicates (env, st, head, key, sources) = match sources {
+    Nil => st
+    Cons(E.LexicalSource(_, T.ConstraintTy(other, args, previous), _), rest) => {
+        let T.ConstraintTy(iid, actual, sp) = head
+        match (ID.interface_id_equal((iid, other)), U.ty_list_equal((key, selection_key((env, iid, args))))) {
+            (true, true) => {
+                let code = match U.ty_list_equal((actual, args)) {
+                    true => "evidence.duplicate"
+                    false => "evidence.determination-conflict"
+                }
+                E.add_diag((st, T.mk_diag((code, sp, Cons(previous, Nil), None, None, "An active lexical source already has this selection key"))))
+            }
+            _ => check_lexical_duplicates((env, st, head, key, rest))
+        }
+    }
+}
+
+lookup_lexical_group : (ID.MethodId, List<LexicalGroup>) -> Option<ByteSpan>
+lookup_lexical_group (mid, groups) = match groups {
+    Nil => None
+    Cons(LexicalGroup(E.MethodInfo(other, _, _, _, _, _), _, _, sp), rest) => match ID.method_id_equal((mid, other)) {
+        true => Some(sp)
+        false => lookup_lexical_group((mid, rest))
+    }
+}
+
+lexical_member : (E.TypeEnv, ID.InterfaceId, String, Option<ID.MethodId>) -> Option<E.MethodInfo>
+lexical_member (env, iid, name, contextual) = match contextual {
+    None => E.lookup_method_by_name((env, iid, name))
+    Some(mid) => {
+        let ID.MethodId(owner, _) = mid
+        match ID.interface_id_equal((owner, iid)) {
+            true => E.lookup_method((env, mid))
+            false => None
+        }
+    }
+}
+
+check_lexical_members : (E.TypeEnv, E.CheckState, ID.InterfaceId, List<R.ResolvedLexicalMethod>, List<LexicalGroup>, ByteSpan) -> (List<LexicalGroup>, E.CheckState)
+check_lexical_members (env, st, iid, methods, acc, header) = match methods {
+    Nil => (reverse(acc), check_lexical_required((st, E.methods_for_interface((env, iid)), acc, header)))
+    Cons(R.ResolvedLexicalMethod(name, contextual, bid, eqs, sp), rest) => match lexical_member((env, iid, name, contextual)) {
+        None => (Nil, E.add_diag((st, T.diag_simple(("evidence.extra-method", sp, "Method does not belong to this interface")))))
+        Some(info) => {
+            let E.MethodInfo(mid, _, _, _, _, _) = info
+            match lookup_lexical_group((mid, acc)) {
+                Some(previous) => (Nil, E.add_diag((st, T.mk_diag(("evidence.duplicate-method", sp, Cons(previous, Nil), None, None, "Repeated method group")))))
+                None => check_lexical_members((env, st, iid, rest, Cons(LexicalGroup(info, bid, eqs, sp), acc), header))
+            }
+        }
+    }
+}
+
+check_lexical_required : (E.CheckState, List<E.MethodInfo>, List<LexicalGroup>, ByteSpan) -> E.CheckState
+check_lexical_required (st, required, groups, header) = match required {
+    Nil => st
+    Cons(E.MethodInfo(mid, _, _, _, _, _), rest) => match lookup_lexical_group((mid, groups)) {
+        None => E.add_diag((st, T.diag_simple(("evidence.missing-method", header, "Required interface method is absent"))))
+        Some(_) => check_lexical_required((st, rest, groups, header))
+    }
+}
+
+lexical_rigids : (E.CheckState, List<ID.TypeVarRecord>, List<ID.TypeVarRecord>, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>) -> (List<ID.TypeVarRecord>, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, E.CheckState)
+lexical_rigids (st, tvs, fresh, ts, rs) = match tvs {
+    Nil => (reverse(fresh), ts, rs, st)
+    Cons(ID.TypeVarRecord(tv, name, kind, sp), rest) => {
+        let (ID.BinderId(owner, ordinal), st1) = E.fresh_synth_binder(st)
+        let id = ID.TypeVariableId(owner, sub_int((0, ordinal)))
+        let fresh2 = Cons(ID.TypeVarRecord(id, name, kind, sp), fresh)
+        match kind {
+            ID.RKindEffectRow => lexical_rigids((st1, rest, fresh2, ts, Cons((tv, T.TailRigid(id)), rs)))
+            _ => lexical_rigids((st1, rest, fresh2, Cons((tv, T.TyVar(id)), ts), rs))
+        }
+    }
+}
+
+check_lexical_bodies : (E.TypeEnv, E.CheckState, List<T.Ty>, List<LexicalGroup>, List<LexicalDefinition>, List<(ID.MethodId, ID.BinderId)>) -> (List<LexicalDefinition>, List<(ID.MethodId, ID.BinderId)>, E.CheckState)
+check_lexical_bodies (env, st, args, groups, defs, binds) = match groups {
+    Nil => (reverse(defs), reverse(binds), st)
+    Cons(LexicalGroup(E.MethodInfo(mid, _, _, iface_tvs, method_tvs, method_ty), bid, eqs, sp), rest) => {
+        let (rigids, ts, rs, st1) = lexical_rigids((st, method_tvs, Nil, zip_tv_list((iface_tvs, args)), Nil))
+        let ty = U.subst_tv_ty((ts, rs, method_ty))
+        let (body, st2) = elaborate_equations((E.env_with_row((env, T.pure_row ())), st1, A.EquationalPresentation, eqs, ty, sp))
+        let binding_ty = match rigids {
+            Nil => ty
+            Cons(_, _) => T.TyEvidence(mid, args, rigids, ty)
+        }
+        let def = LexicalDefinition(mid, bid, binding_ty, body, sp)
+        check_lexical_bodies((env, st2, args, rest, Cons(def, defs), Cons((mid, bid), binds)))
+    }
+}
+
+elaborate_lexical_evidence : (E.TypeEnv, E.CheckState, ID.LexicalEvidenceId, R.ResolvedInterfaceApp, List<R.ResolvedLexicalMethod>, ByteSpan) -> (E.TypeEnv, List<LexicalDefinition>, E.CheckState)
+elaborate_lexical_evidence (env, st, eid, app, methods, sp) = {
+    let R.ResolvedInterfaceApp(iid, rargs, header) = app
+    let args = U.resolved_list_to_ty(rargs)
+    let head = T.ConstraintTy(iid, args, header)
+    let before = length(E.state_diags(st))
+    let checked = check_lexical_key((env, st, head))
+    match I.equal((before, length(E.state_diags(checked)))) {
+        false => (env, Nil, checked)
+        true => {
+            let (groups, st1) = check_lexical_members((env, checked, iid, methods, Nil, header))
+            match I.equal((before, length(E.state_diags(st1)))) {
+                false => (env, Nil, st1)
+                true => {
+                    let implied = SV.expand_constraints((env, E.state_subst(st1), Cons(head, Nil)))
+                    let st2 = match implied {
+                        Cons(_, Cons(parent, rest)) => {
+                            let (_, recorded) = E.record_wanted((st1, env, E.WantedCheck, Cons(parent, rest)))
+                            recorded
+                        }
+                        _ => st1
+                    }
+                    let (definitions, binds, st3) = check_lexical_bodies((env, st2, args, groups, Nil, Nil))
+                    match I.equal((before, length(E.state_diags(st3)))) {
+                        false => (env, Nil, st3)
+                        true => (E.env_with_lexical_sources((env, Cons(E.LexicalSource(eid, head, binds), E.env_lexical_sources(env)))), definitions, st3)
+                    }
+                }
+            }
+        }
+    }
+}
+
+bind_lexical_methods : (ID.LexicalEvidenceId, List<LexicalDefinition>, C.CoreExpr) -> C.CoreExpr
+bind_lexical_methods (eid, defs, body) = match defs {
+    Nil => body
+    Cons(LexicalDefinition(mid, bid, ty, rhs, sp), rest) => C.CExprLetMethod(eid, mid, bid, ty, rhs, bind_lexical_methods((eid, rest, body)), C.core_expr_ty(body), C.CoreProvenance(sp, C.OriginLetBinding))
 }
 
 prebind_recs : (E.TypeEnv, E.CheckState, List<R.ResolvedRecBinding>, List<T.Ty>) -> (E.TypeEnv, List<T.Ty>, E.CheckState)
@@ -779,15 +1035,21 @@ synth_binder_with_scheme (env, st, bid, sch, sp) = match E.lookup_fixed_callable
     None => {
         let (ty, cs, nm2) = U.instantiate_scheme((sch, E.state_next_meta(st)))
         let st1 = E.set_next_meta((st, nm2))
-        let st2 = E.add_wanted_list((st1, stamp_constraints((cs, sp))))
-        (C.CExprVal(C.CValVar(bid, ty, C.CoreProvenance(sp, C.OriginExpr))), st2)
+        let (ref, st2) = constrained_reference((env, st1, bid, stamp_constraints((cs, sp))))
+        (C.CExprVal(C.CValVar(ref, ty, C.CoreProvenance(sp, C.OriginExpr))), st2)
     }
     Some((_, slots, ans)) => {
         let (InstFixed(dom, cod, row, inst_slots, inst_ans, inst_cs), st1) = instantiate_fixed((st, sch, slots, ans, sp))
-        let st2 = E.add_wanted_list((st1, inst_cs))
+        let (ref, st2) = constrained_reference((env, st1, bid, inst_cs))
         let lowered_ty = E.fixed_entry_type((inst_slots, dom, cod, inst_ans, E.fixed_residual_row((env, row))))
-        (C.CExprVal(C.CValVar(bid, lowered_ty, C.CoreProvenance(sp, C.OriginExpr))), st2)
+        (C.CExprVal(C.CValVar(ref, lowered_ty, C.CoreProvenance(sp, C.OriginExpr))), st2)
     }
+}
+
+constrained_reference : (E.TypeEnv, E.CheckState, ID.BinderId, List<T.ConstraintTy>) -> (ID.BinderId, E.CheckState)
+constrained_reference (env, st, bid, cs) = match cs {
+    Nil => (bid, st)
+    Cons(_, _) => E.record_wanted((st, env, E.WantedBinder(bid), cs))
 }
 
 // --- Effectfulness check for lean CPS lowering ---
@@ -1217,12 +1479,12 @@ cps_eff_request_emit (env, st, mi, eff_tvs, eff_args, h_tv, a_tv, backing_iid, b
     let CpsCtx(_, ans_ty) = ctx
     let inst_iface_args = backing_interface_arguments((eff_tvs, eff_args, h_tv, a_tv, backing_args, slot_hty, ans_ty))
     let (mid, inst_mty, st1) = instantiate_backing_method((st, mi, inst_iface_args))
-    let st2 = E.add_wanted((st1, T.ConstraintTy(backing_iid, inst_iface_args, sp)))
+    let (token, st2) = E.record_wanted((st1, env, E.WantedMethod(mid), Cons(T.ConstraintTy(backing_iid, inst_iface_args, sp), Nil)))
     let payload_expr = match arg_opt {
         None => R.RExprUnit(sp)
         Some(a) => a
     }
-    cps_eff_request_dispatch((env, st2, mid, inst_mty, slot_hty, slot_bid, payload_expr, exp_ty, ctx, k, sp))
+    cps_eff_request_dispatch((env, st2, token, inst_mty, slot_hty, slot_bid, payload_expr, exp_ty, ctx, k, sp))
 }
 
 backing_interface_arguments : (List<ID.TypeVarRecord>, List<T.Ty>, ID.TypeVarRecord, ID.TypeVarRecord, List<T.Ty>, T.Ty, T.Ty) -> List<T.Ty>
@@ -1241,11 +1503,11 @@ instantiate_backing_method (st, method, iface_args) = {
     (mid, U.subst_tv_ty((full_map, Nil, ty)), st1)
 }
 
-cps_eff_request_dispatch : (E.TypeEnv, E.CheckState, ID.MethodId, T.Ty, T.Ty, ID.BinderId, R.ResolvedExpr, T.Ty, CpsCtx, C.CoreExpr, ByteSpan) -> (C.CoreExpr, E.CheckState)
-cps_eff_request_dispatch (env, st, mid, inst_mty, slot_hty, slot_bid, payload_expr, exp_ty, ctx, k, sp) = {
+cps_eff_request_dispatch : (E.TypeEnv, E.CheckState, ID.BinderId, T.Ty, T.Ty, ID.BinderId, R.ResolvedExpr, T.Ty, CpsCtx, C.CoreExpr, ByteSpan) -> (C.CoreExpr, E.CheckState)
+cps_eff_request_dispatch (env, st, token, inst_mty, slot_hty, slot_bid, payload_expr, exp_ty, ctx, k, sp) = {
     let CpsCtx(_, ans_ty) = ctx
     let prov = C.CoreProvenance(sp, C.OriginExpr)
-    let mref = C.CExprMethodCall(mid, ID.ImplId(ID.ModuleId(0), 0), Nil, inst_mty, prov)
+    let mref = C.CExprVal(C.CValVar(token, inst_mty, prov))
     match backing_method((E.state_subst(st), inst_mty)) {
         Some(BackingMethod(mh_ty, p_ty, ret_ty, reply)) => {
             let st1 = E.unify_or_diag((st, mh_ty, slot_hty, sp, "Effect handler type disagrees with backing interface method"))
@@ -1345,7 +1607,7 @@ cps_fixed_call (env, st, bid, bsp, f_slots, f_ans, arg, exp_ty, ctx, k, sp) = {
         }
         Some(sch) => {
             let (InstFixed(dom, cod, row, inst_slots, inst_ans, inst_cs), st1) = instantiate_fixed((st, sch, f_slots, f_ans, bsp))
-            let st2 = E.add_wanted_list((st1, inst_cs))
+            let (ref, st2) = constrained_reference((env, st1, bid, inst_cs))
             let st3 = E.unify_or_diag((st2, exp_ty, cod, sp, "Fixed callable return type disagrees with expected type"))
             let st4 = E.unify_or_diag((st3, ans_ty, inst_ans, sp, "Fixed callable answer type disagrees with enclosing handler answer type"))
             let residual = E.fixed_residual_row((env, row))
@@ -1354,7 +1616,7 @@ cps_fixed_call (env, st, bid, bsp, f_slots, f_ans, arg, exp_ty, ctx, k, sp) = {
                 false => E.unify_rows_or_diag((st4, E.env_row(env), residual, sp, "Fixed call's direct effect row is not permitted here"))
             }
             let lowered_ty = E.fixed_entry_type((inst_slots, dom, cod, inst_ans, residual))
-            let fn_ref = C.CExprVal(C.CValVar(bid, lowered_ty, C.CoreProvenance(bsp, C.OriginExpr)))
+            let fn_ref = C.CExprVal(C.CValVar(ref, lowered_ty, C.CoreProvenance(bsp, C.OriginExpr)))
             let k_ty = T.ty_fun_pure((cod, inst_ans))
             cps_fixed_call_arg((env, st5, fn_ref, inst_slots, arg, dom, k_ty, ctx, k, sp))
         }
@@ -1458,20 +1720,20 @@ cps_block_item (env, st, item, rest, final_e, exp_ty, ctx, k, sp) = {
             let (c_body, st3) = cps_block((env2, st2, rest, final_e, exp_ty, ctx, k, sp))
             (C.CExprLetRec(c_defs, c_body, ans_ty, C.CoreProvenance(isp, C.OriginLetBinding)), st3)
         }
-        R.RBlockNewtype(nid, cid, tvs, inner_rty, _) => {
+        R.RBlockNewtype(nid, cid, tvs, inner_rty, declaration) => {
             let inner_ty = U.resolved_to_ty(inner_rty)
             let res_ty = T.TyNominal(nid, tvs_to_ty_vars(tvs))
-            let env1 = E.env_add_nominal((env, E.NominalInfo(nid, true, tvs, Cons(cid, Nil))))
+            let env1 = E.env_push_scope((E.env_add_nominal((env, E.NominalInfo(nid, true, tvs, Cons(cid, Nil)))), nid))
             let env2 = E.env_add_ctor((env1, E.CtorInfo(cid, nid, tvs, Some(inner_ty), res_ty)))
             let st1 = E.record_lexical_ctor((st, C.CoreCtorSig(cid, nid, Some(inner_ty), res_ty)))
-            cps_block((env2, st1, rest, final_e, exp_ty, ctx, k, sp))
+            let (body, st2) = cps_block((env2, st1, rest, final_e, exp_ty, ctx, k, sp))
+            let boundary = E.NominalBoundary(nid, exp_ty, E.env_bindings(env), E.env_row(env), expression_span(final_e), declaration)
+            (body, E.record_nominal_boundary((st2, boundary)))
         }
-        R.RBlockLexicalEvidence(_, iface_app, _, _) => {
-            let R.ResolvedInterfaceApp(iid, arg_rtys, _) = iface_app
-            let args = U.resolved_list_to_ty(arg_rtys)
-            let local_impl = E.ImplInfo(ID.ImplId(ID.ModuleId(0), 0), iid, Nil, args, Nil, 0, 0, 0, Nil)
-            let env2 = E.env_add_impl((env, local_impl))
-            cps_block((env2, st, rest, final_e, exp_ty, ctx, k, sp))
+        R.RBlockLexicalEvidence(eid, iface_app, methods, item_sp) => {
+            let (env2, definitions, st1) = elaborate_lexical_evidence((env, st, eid, iface_app, methods, item_sp))
+            let (body, st2) = cps_block((env2, st1, rest, final_e, exp_ty, ctx, k, sp))
+            (bind_lexical_methods((eid, definitions, body)), st2)
         }
         R.RBlockAssume(isp) => {
             let st1 = E.mark_assumed(st)

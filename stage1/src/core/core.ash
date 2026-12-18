@@ -62,6 +62,7 @@ pub type CoreExpr =
     | CExprEvidence(ID.ImplMethodId, CoreExpr, T.Ty, CoreProvenance)
     | CExprInfix(A.InfixOp, CoreExpr, CoreExpr, T.Ty, CoreProvenance)
     | CExprLet(CorePattern, CoreExpr, CoreExpr, T.Ty, CoreProvenance)
+    | CExprLetMethod(ID.LexicalEvidenceId, ID.MethodId, ID.BinderId, T.Ty, CoreExpr, CoreExpr, T.Ty, CoreProvenance)
     | CExprLetRec(List<CoreRecDef>, CoreExpr, T.Ty, CoreProvenance)
     | CExprMatch(CoreExpr, List<CoreMatchArm>, T.Ty, CoreProvenance)
     | CExprScope(ID.NominalId, CoreExpr, T.Ty, CoreProvenance)
@@ -145,6 +146,7 @@ core_expr_ty e = match e {
     CExprEvidence(_, _, ty, _) => ty
     CExprInfix(_, _, _, ty, _) => ty
     CExprLet(_, _, _, ty, _) => ty
+    CExprLetMethod(_, _, _, _, _, _, ty, _) => ty
     CExprLetRec(_, _, ty, _) => ty
     CExprMatch(_, _, ty, _) => ty
     CExprScope(_, _, ty, _) => ty
@@ -162,6 +164,7 @@ core_expr_prov e = match e {
     CExprEvidence(_, _, _, p) => p
     CExprInfix(_, _, _, _, p) => p
     CExprLet(_, _, _, _, p) => p
+    CExprLetMethod(_, _, _, _, _, _, _, p) => p
     CExprLetRec(_, _, _, p) => p
     CExprMatch(_, _, _, p) => p
     CExprScope(_, _, _, p) => p

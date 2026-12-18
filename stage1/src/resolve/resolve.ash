@@ -83,7 +83,7 @@ allocate_one_decl (decl, env, c) = match decl {
     }
     A.DeclType(_, name, params, ctors, _, _) => alloc_type_decl((decl, name, params, ctors, env, c))
     A.DeclNewtype(_, name, params, ctor_name, _, _, _) => alloc_newtype_decl((decl, name, params, ctor_name, env, c))
-    A.DeclInterface(_, name, _, _, _, methods, _, _) => alloc_interface_decl((decl, name, methods, env, c))
+    A.DeclInterface(_, name, params, _, _, methods, _, _) => alloc_interface_decl((decl, name, params, methods, env, c))
     A.DeclEffect(_, name, params, _, _, _) => alloc_effect_decl((decl, name, params, env, c))
     A.DeclImpl(_, _, _, _, _, _, _, _) => alloc_impl_decl((decl, env, c))
     A.DeclGlobal(_, _, name, _, _, _, _, _, _, _) => alloc_global_decl((decl, name, env, c))
@@ -129,11 +129,11 @@ alloc_newtype_decl (decl, sn, params, csn, env, c) = {
     (PreNewtype(decl, nid, cid), env3, Counters(I.add((no, 1)), io, eo, mo, ro, lo, lx, le))
 }
 
-alloc_interface_decl : (A.Decl, A.SpannedName, List<A.InterfaceMethod>, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
-alloc_interface_decl (decl, sn, methods, env, c) = {
+alloc_interface_decl : (A.Decl, A.SpannedName, List<A.TypeParam>, List<A.InterfaceMethod>, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_interface_decl (decl, sn, params, methods, env, c) = {
     let Counters(no, io, eo, mo, ro, lo, lx, le) = c
     let iid = ID.InterfaceId(E.env_module_id(env), io)
-    let env1 = E.define_named_module_type((env, sn, E.TInterface(iid)))
+    let env1 = E.define_named_module_type((env, sn, E.TInterface(iid, RT.surface_param_kinds(params))))
     let (mids, env2) = alloc_methods((methods, iid, 0, env1, Nil))
     (PreInterface(decl, iid, reverse(mids)), env2, Counters(no, I.add((io, 1)), eo, mo, ro, lo, lx, le))
 }
@@ -787,7 +787,7 @@ resolve_effect_matches (env, preds, acc) = match preds {
     Cons(pred, rest) => {
         let A.EffectMatchPred(iface, op_name, payload, sp) = pred
         let A.SpannedName(op, _, _) = op_name
-        let (iid, env1) = RT.resolve_interface_ref((env, iface, sp))
+        let (iid, _, env1) = RT.resolve_interface_ref((env, iface, sp))
         let (rpayload, env2) = match payload {
             None => (None, env1)
             Some(ty) => {
@@ -989,10 +989,44 @@ resolve_lexical_evidence : (A.InterfaceApp, List<A.Equation>, ByteSpan, E.Resolv
 resolve_lexical_evidence (head, eqs, sp, env, c) = {
     let Counters(no, io, eo, mo, ro, lo, lx, le) = c
     let ev_id = ID.LexicalEvidenceId(E.env_module_id(env), le)
-    let (rhead, _, env1) = RT.resolve_interface_app((env, head, "resolve.unknown-type"))
-    let fake_impl = ID.ImplId(E.env_module_id(env1), 0)
-    let (rmethods, env2, c1) = resolve_impl_equations((eqs, fake_impl, env1, Counters(no, io, eo, mo, ro, lo, lx, I.add((le, 1))), Nil))
+    let (rhead, _, env1) = RT.resolve_lexical_interface_app((env, head, "resolve.unknown-type"))
+    let (rmethods, env2, c1) = resolve_lexical_groups((eqs, env1, Counters(no, io, eo, mo, ro, lo, lx, I.add((le, 1))), Nil))
     (R.RBlockLexicalEvidence(ev_id, rhead, reverse(rmethods), sp), env2, c1)
+}
+
+contextual_method : (E.ResolveEnv, A.SpannedName) -> Option<ID.MethodId>
+contextual_method (env, name) = match E.lookup_named_term((env, name)) {
+    Some(E.TermEntry(_, E.VMethod(mid), _, _, _, _)) => Some(mid)
+    _ => None
+}
+
+resolve_lexical_groups : (List<A.Equation>, E.ResolveEnv, Counters, List<R.ResolvedLexicalMethod>) -> (List<R.ResolvedLexicalMethod>, E.ResolveEnv, Counters)
+resolve_lexical_groups (eqs, env, c, acc) = match eqs {
+    Nil => (acc, env, c)
+    Cons(eq, rest) => {
+        let A.Equation(name, _, _, _) = eq
+        let A.SpannedName(spelling, sp, _) = name
+        let method = contextual_method((env, name))
+        let (bid, env1) = E.alloc_binder(env)
+        let (group, more, env2, c1) = resolve_lexical_group((spelling, eqs, env1, c, Nil))
+        let resolved = R.ResolvedLexicalMethod(spelling, method, bid, group, sp)
+        resolve_lexical_groups((more, env2, c1, Cons(resolved, acc)))
+    }
+}
+
+resolve_lexical_group : (String, List<A.Equation>, E.ResolveEnv, Counters, List<R.ResolvedEquation>) -> (List<R.ResolvedEquation>, List<A.Equation>, E.ResolveEnv, Counters)
+resolve_lexical_group (spelling, eqs, env, c, acc) = match eqs {
+    Nil => (reverse(acc), Nil, env, c)
+    Cons(eq, rest) => {
+        let A.Equation(A.SpannedName(name, _, _), _, _, _) = eq
+        match S.equal((spelling, name)) {
+            false => (reverse(acc), eqs, env, c)
+            true => {
+                let (resolved, env1, c1) = resolve_equation((eq, env, c))
+                resolve_lexical_group((spelling, rest, env1, c1, Cons(resolved, acc)))
+            }
+        }
+    }
 }
 
 resolve_scope_expr : (A.SpannedName, A.Expr, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)

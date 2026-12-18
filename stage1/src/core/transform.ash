@@ -50,6 +50,7 @@ map_expr_children (f, e) = match e {
     C.CExprApp(a, b, ty, p) => C.CExprApp(f(a), f(b), ty, p)
     C.CExprInfix(op, a, b, ty, p) => C.CExprInfix(op, f(a), f(b), ty, p)
     C.CExprLet(pat, rhs, body, ty, p) => C.CExprLet(pat, f(rhs), f(body), ty, p)
+    C.CExprLetMethod(eid, mid, bid, bound, rhs, body, ty, p) => C.CExprLetMethod(eid, mid, bid, bound, f(rhs), f(body), ty, p)
     C.CExprLetRec(defs, body, ty, p) => C.CExprLetRec(map_recs((f, defs)), f(body), ty, p)
     C.CExprMatch(s, arms, ty, p) => C.CExprMatch(f(s), map_arms((f, arms)), ty, p)
     C.CExprScope(nid, body, ty, p) => C.CExprScope(nid, f(body), ty, p)

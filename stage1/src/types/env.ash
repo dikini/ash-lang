@@ -69,8 +69,22 @@ pub type HandlerUse = HandlerUse(ID.BinderId, T.EffectInstanceTy)
     | ProbedCallKeys(ByteSpan, List<T.EffectInstanceTy>)
     | OpenPredicate
 
+/// One checked exact lexical source and its local method binders.
+pub type LexicalSource = LexicalSource(ID.LexicalEvidenceId, T.ConstraintTy, List<(ID.MethodId, ID.BinderId)>)
+
+/// The target of a constrained reference, before evidence selection.
+pub type WantedTarget = WantedMethod(ID.MethodId)
+    | WantedBinder(ID.BinderId)
+    | WantedCheck
+
+/// Every constrained occurrence retains its own lexical sources until closure.
+pub type WantedOccurrence = WantedOccurrence(ID.BinderId, WantedTarget, List<T.ConstraintTy>, List<LexicalSource>)
+
+/// Outward types that must not contain a nominal introduced by this block.
+pub type NominalBoundary = NominalBoundary(ID.NominalId, T.Ty, List<(ID.BinderId, T.Scheme)>, T.EffectRowTy, ByteSpan, ByteSpan)
+
 /// Elaboration state tracks the effect dialect, local handler uses, and lexical constructor signatures.
-pub type CheckState = CheckState(ID.ModuleId, U.Subst, Int, Int, List<T.ConstraintTy>, List<T.TypeDiagnostic>, Bool, (Bool, List<HandlerUse>, List<C.CoreCtorSig>))
+pub type CheckState = CheckState(ID.ModuleId, U.Subst, Int, Int, List<WantedOccurrence>, List<T.TypeDiagnostic>, Bool, (Bool, List<HandlerUse>, List<C.CoreCtorSig>, List<NominalBoundary>))
 
 /// Typing environment for bidirectional elaboration.
 pub type TypeEnv = TypeEnv(
@@ -83,14 +97,14 @@ pub type TypeEnv = TypeEnv(
     List<EffectOpInfo>,
     List<ID.NominalId>,
     T.EffectRowTy,
-    ((List<T.ConstraintTy>, Option<T.ConstraintTy>), Bool, List<HandlerUse>)
+    ((List<T.ConstraintTy>, Option<T.ConstraintTy>), Bool, List<HandlerUse>, List<LexicalSource>)
 )
 
 pub init_state : ID.ModuleId -> CheckState
-init_state mid = CheckState(mid, U.empty_subst (), 1, 100000, Nil, Nil, false, (false, Nil, Nil))
+init_state mid = CheckState(mid, U.empty_subst (), 1, 100000, Nil, Nil, false, (false, Nil, Nil, Nil))
 
 pub empty_env : Unit -> TypeEnv
-empty_env () = TypeEnv(Nil, Nil, Nil, Nil, Nil, Nil, Nil, Nil, T.pure_row (), ((Nil, None), false, Nil))
+empty_env () = TypeEnv(Nil, Nil, Nil, Nil, Nil, Nil, Nil, Nil, T.pure_row (), ((Nil, None), false, Nil, Nil))
 
 // --- CheckState helpers ---
 
@@ -100,7 +114,7 @@ state_subst (CheckState(_, sub, _, _, _, _, _, _)) = sub
 pub state_diags : CheckState -> List<T.TypeDiagnostic>
 state_diags (CheckState(_, _, _, _, _, ds, _, _)) = ds
 
-pub state_wanted : CheckState -> List<T.ConstraintTy>
+pub state_wanted : CheckState -> List<WantedOccurrence>
 state_wanted (CheckState(_, _, _, _, ws, _, _, _)) = ws
 
 pub state_uses_assume : CheckState -> Bool
@@ -109,29 +123,42 @@ state_uses_assume (CheckState(_, _, _, _, _, _, ua, _)) = ua
 pub state_uses_effects : CheckState -> Bool
 state_uses_effects st = {
     let CheckState(_, _, _, _, _, _, _, effects) = st
-    let (native, _, _) = effects
+    let (native, _, _, _) = effects
     native
 }
 
 pub state_handler_uses : CheckState -> List<HandlerUse>
 state_handler_uses st = {
     let CheckState(_, _, _, _, _, _, _, effects) = st
-    let (_, uses, _) = effects
+    let (_, uses, _, _) = effects
     uses
 }
 
 pub state_lexical_ctors : CheckState -> List<C.CoreCtorSig>
 state_lexical_ctors st = {
     let CheckState(_, _, _, _, _, _, _, extra) = st
-    let (_, _, ctors) = extra
+    let (_, _, ctors, _) = extra
     reverse(ctors)
 }
 
 pub record_lexical_ctor : (CheckState, C.CoreCtorSig) -> CheckState
 record_lexical_ctor (st, ctor) = {
     let CheckState(mid, sub, nm, nb, wanted, diagnostics, assumes, extra) = st
-    let (native, uses, ctors) = extra
-    CheckState(mid, sub, nm, nb, wanted, diagnostics, assumes, (native, uses, Cons(ctor, ctors)))
+    let (native, uses, ctors, boundaries) = extra
+    CheckState(mid, sub, nm, nb, wanted, diagnostics, assumes, (native, uses, Cons(ctor, ctors), boundaries))
+}
+
+pub record_nominal_boundary : (CheckState, NominalBoundary) -> CheckState
+record_nominal_boundary (st, boundary) = {
+    let CheckState(mid, sub, nm, nb, wanted, diagnostics, assumes, extra) = st
+    let (native, uses, ctors, boundaries) = extra
+    CheckState(mid, sub, nm, nb, wanted, diagnostics, assumes, (native, uses, ctors, Cons(boundary, boundaries)))
+}
+
+pub state_nominal_boundaries : CheckState -> List<NominalBoundary>
+state_nominal_boundaries (CheckState(_, _, _, _, _, _, _, extra)) = {
+    let (_, _, _, boundaries) = extra
+    reverse(boundaries)
 }
 
 pub record_handler_use : (CheckState, ID.BinderId, T.EffectInstanceTy) -> CheckState
@@ -140,8 +167,8 @@ record_handler_use (st, bid, key) = add_handler_use((st, HandlerUse(bid, key)))
 pub add_handler_use : (CheckState, HandlerUse) -> CheckState
 add_handler_use (st, event) = {
     let CheckState(mid, sub, nm, nb, ws, ds, ua, effects) = st
-    let (native, uses, ctors) = effects
-    CheckState(mid, sub, nm, nb, ws, ds, ua, (native, Cons(event, uses), ctors))
+    let (native, uses, ctors, boundaries) = effects
+    CheckState(mid, sub, nm, nb, ws, ds, ua, (native, Cons(event, uses), ctors, boundaries))
 }
 
 pub set_subst : (CheckState, U.Subst) -> CheckState
@@ -174,16 +201,12 @@ add_diag (st, d) = {
     CheckState(mid, sub, nm, nb, ws, Cons(d, ds), ua, ue)
 }
 
-pub add_wanted : (CheckState, T.ConstraintTy) -> CheckState
-add_wanted (st, c) = {
-    let CheckState(mid, sub, nm, nb, ws, ds, ua, ue) = st
-    CheckState(mid, sub, nm, nb, Cons(c, ws), ds, ua, ue)
-}
-
-pub add_wanted_list : (CheckState, List<T.ConstraintTy>) -> CheckState
-add_wanted_list (st, cs) = {
-    let CheckState(mid, sub, nm, nb, ws, ds, ua, ue) = st
-    CheckState(mid, sub, nm, nb, append((reverse(cs), ws)), ds, ua, ue)
+pub record_wanted : (CheckState, TypeEnv, WantedTarget, List<T.ConstraintTy>) -> (ID.BinderId, CheckState)
+record_wanted (st, env, target, cs) = {
+    let (token, st1) = fresh_synth_binder(st)
+    let CheckState(mid, sub, nm, nb, ws, ds, ua, ue) = st1
+    let occurrence = WantedOccurrence(token, target, cs, env_lexical_sources(env))
+    (token, CheckState(mid, sub, nm, nb, Cons(occurrence, ws), ds, ua, ue))
 }
 
 pub mark_assumed : CheckState -> CheckState
@@ -195,8 +218,8 @@ mark_assumed st = {
 pub mark_effectful : CheckState -> CheckState
 mark_effectful st = {
     let CheckState(mid, sub, nm, nb, ws, ds, ua, effects) = st
-    let (_, uses, ctors) = effects
-    CheckState(mid, sub, nm, nb, ws, ds, ua, (true, uses, ctors))
+    let (_, uses, ctors, boundaries) = effects
+    CheckState(mid, sub, nm, nb, ws, ds, ua, (true, uses, ctors, boundaries))
 }
 
 pub set_next_meta : (CheckState, Int) -> CheckState
@@ -324,39 +347,58 @@ env_impls (TypeEnv(_, _, _, _, _, imps, _, _, _, _)) = imps
 pub env_with_evidence_scope : (TypeEnv, List<T.ConstraintTy>, Option<T.ConstraintTy>) -> TypeEnv
 env_with_evidence_scope (env, givens, current) = {
     let TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, context) = env
-    let (_, probing, hints) = context
-    TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, ((givens, current), probing, hints))
+    let (_, probing, hints, lexical) = context
+    TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, ((givens, current), probing, hints, lexical))
 }
 
 pub env_evidence_scope : TypeEnv -> (List<T.ConstraintTy>, Option<T.ConstraintTy>)
 env_evidence_scope (TypeEnv(_, _, _, _, _, _, _, _, _, context)) = {
-    let (evidence_scope, _, _) = context
+    let (evidence_scope, _, _, _) = context
     evidence_scope
 }
+
+pub env_lexical_sources : TypeEnv -> List<LexicalSource>
+env_lexical_sources (TypeEnv(_, _, _, _, _, _, _, _, _, context)) = {
+    let (_, _, _, lexical) = context
+    lexical
+}
+
+pub env_with_lexical_sources : (TypeEnv, List<LexicalSource>) -> TypeEnv
+env_with_lexical_sources (env, lexical) = {
+    let TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, context) = env
+    let (ev, probing, hints, _) = context
+    TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, (ev, probing, hints, lexical))
+}
+
+pub env_active_nominals : TypeEnv -> List<ID.NominalId>
+env_active_nominals (TypeEnv(_, _, _, _, _, _, _, scopes, _, _)) = scopes
+
+pub env_bindings : TypeEnv -> List<(ID.BinderId, T.Scheme)>
+env_bindings (TypeEnv(bs, _, _, _, _, _, _, _, _, _)) = bs
 
 pub env_for_handler_probe : TypeEnv -> TypeEnv
 env_for_handler_probe env = {
     let TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, context) = env
-    let (evidence_scope, _, hints) = context
-    TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, (evidence_scope, true, hints))
+    let (evidence_scope, _, hints, lexical) = context
+    TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, (evidence_scope, true, hints, lexical))
 }
 
 pub env_is_handler_probe : TypeEnv -> Bool
 env_is_handler_probe (TypeEnv(_, _, _, _, _, _, _, _, _, context)) = {
-    let (_, probing, _) = context
+    let (_, probing, _, _) = context
     probing
 }
 
 pub env_with_handler_hints : (TypeEnv, List<HandlerUse>) -> TypeEnv
 env_with_handler_hints (env, hints) = {
     let TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, context) = env
-    let (evidence_scope, probing, _) = context
-    TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, (evidence_scope, probing, hints))
+    let (evidence_scope, probing, _, lexical) = context
+    TypeEnv(bs, ns, cs, ms, rules, imps, ops, scopes, row, (evidence_scope, probing, hints, lexical))
 }
 
 pub env_handler_hints : TypeEnv -> List<HandlerUse>
 env_handler_hints (TypeEnv(_, _, _, _, _, _, _, _, _, context)) = {
-    let (_, _, hints) = context
+    let (_, _, hints, _) = context
     hints
 }
 

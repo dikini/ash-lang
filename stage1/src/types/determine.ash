@@ -8,13 +8,13 @@ import @stage1.types.env as E
 import @stage1.types.ty as T
 import @stage1.types.unify as U
 
-type Pending = Pending(ID.InterfaceId, List<Bool>, List<T.Ty>, List<T.Ty>, ByteSpan)
+type Pending = Pending(ID.InterfaceId, List<Bool>, List<T.Ty>, List<T.Ty>, ByteSpan, List<E.LexicalSource>)
 
 type Candidate = NoCandidate
     | OneCandidate(ID.ImplId, List<T.Ty>)
     | OverlappingCandidates
 
-lookup_determinants : (ID.InterfaceId, List<E.InterfaceRule>) -> Option<List<Bool>>
+pub lookup_determinants : (ID.InterfaceId, List<E.InterfaceRule>) -> Option<List<Bool>>
 lookup_determinants (iid, rules) = match rules {
     Nil => None
     Cons(E.ImpliesInfo(_, _, _), rest) => lookup_determinants((iid, rest))
@@ -24,7 +24,7 @@ lookup_determinants (iid, rules) = match rules {
     }
 }
 
-key_args : (List<Bool>, List<T.Ty>) -> List<T.Ty>
+pub key_args : (List<Bool>, List<T.Ty>) -> List<T.Ty>
 key_args (mask, args) = match mask {
     Nil => Nil
     Cons(keep, more) => match args {
@@ -78,19 +78,25 @@ known_instances instances = match instances {
     }
 }
 
-snapshot : (List<E.InterfaceRule>, U.Subst, List<T.ConstraintTy>, List<Pending>) -> List<Pending>
-snapshot (rules, sub, goals, acc) = match goals {
+snapshot_goals : (List<E.InterfaceRule>, U.Subst, List<T.ConstraintTy>, List<E.LexicalSource>, List<Pending>) -> List<Pending>
+snapshot_goals (rules, sub, goals, lexical, acc) = match goals {
     Nil => acc
     Cons(T.ConstraintTy(iid, args, sp), rest) => match lookup_determinants((iid, rules)) {
-        None => snapshot((rules, sub, rest, acc))
+        None => snapshot_goals((rules, sub, rest, lexical, acc))
         Some(mask) => {
             let key = U.apply_subst_ty_list((sub, key_args((mask, args))))
             match known_types(key) {
-                false => snapshot((rules, sub, rest, acc))
-                true => snapshot((rules, sub, rest, Cons(Pending(iid, mask, key, args, sp), acc)))
+                false => snapshot_goals((rules, sub, rest, lexical, acc))
+                true => snapshot_goals((rules, sub, rest, lexical, Cons(Pending(iid, mask, key, args, sp, lexical), acc)))
             }
         }
     }
+}
+
+snapshot : (List<E.InterfaceRule>, U.Subst, List<E.WantedOccurrence>, List<Pending>) -> List<Pending>
+snapshot (rules, sub, occurrences, acc) = match occurrences {
+    Nil => reverse(acc)
+    Cons(E.WantedOccurrence(_, _, goals, lexical), rest) => snapshot((rules, sub, rest, snapshot_goals((rules, sub, goals, lexical, acc))))
 }
 
 exact_source : (U.Subst, ID.InterfaceId, List<Bool>, List<T.Ty>, T.ConstraintTy) -> Option<List<T.Ty>>
@@ -118,28 +124,12 @@ from_givens (sub, iid, mask, key, givens) = match givens {
     }
 }
 
-is_lexical : ID.ImplId -> Bool
-is_lexical id = {
-    let ID.ImplId(m, ordinal) = id
-    let ID.ModuleId(mid) = m
-    match I.equal((mid, 0)) {
-        true => I.equal((ordinal, 0))
-        false => false
-    }
-}
-
-from_lexical : (U.Subst, ID.InterfaceId, List<Bool>, List<T.Ty>, ByteSpan, List<E.ImplInfo>) -> Option<List<T.Ty>>
-from_lexical (sub, iid, mask, key, sp, imps) = match imps {
+from_lexical : (U.Subst, ID.InterfaceId, List<Bool>, List<T.Ty>, List<E.LexicalSource>) -> Option<List<T.Ty>>
+from_lexical (sub, iid, mask, key, sources) = match sources {
     Nil => None
-    Cons(info, rest) => {
-        let E.ImplInfo(id, other, _, args, _, _, _, _, _) = info
-        match is_lexical(id) {
-            false => from_lexical((sub, iid, mask, key, sp, rest))
-            true => match exact_source((sub, iid, mask, key, T.ConstraintTy(other, args, sp))) {
-                Some(found) => Some(found)
-                None => from_lexical((sub, iid, mask, key, sp, rest))
-            }
-        }
+    Cons(E.LexicalSource(_, head, _), rest) => match exact_source((sub, iid, mask, key, head)) {
+        Some(found) => Some(found)
+        None => from_lexical((sub, iid, mask, key, rest))
     }
 }
 
@@ -187,18 +177,15 @@ consider_candidate (next, iid, other, mask, key, id, params, args, found) = matc
 }
 
 consider_concrete : (Int, List<Bool>, List<T.Ty>, ID.ImplId, List<ID.TypeVarRecord>, List<T.Ty>, Candidate) -> Candidate
-consider_concrete (next, mask, key, id, params, args, found) = match is_lexical(id) {
-    true => found
-    false => match candidate_args((next, mask, key, params, args)) {
-        Some(matched) => add_candidate((found, id, matched))
-        None => found
-    }
+consider_concrete (next, mask, key, id, params, args, found) = match candidate_args((next, mask, key, params, args)) {
+    Some(matched) => add_candidate((found, id, matched))
+    None => found
 }
 
 visible_source : (E.TypeEnv, E.CheckState, ID.InterfaceId, List<Bool>, List<T.Ty>, ByteSpan) -> Option<List<T.Ty>>
 visible_source (env, st, iid, mask, key, sp) = {
     let imps = E.env_impls(env)
-    match from_lexical((E.state_subst(st), iid, mask, key, sp, imps)) {
+    match from_lexical((E.state_subst(st), iid, mask, key, E.env_lexical_sources(env))) {
         Some(args) => Some(args)
         None => match concrete_candidates((E.state_next_meta(st), iid, mask, key, imps, NoCandidate)) {
             OneCandidate(_, args) => Some(args)
@@ -227,8 +214,8 @@ choose_source (env, st, iid, mask, key, sp) = {
 
 improve_goal : (E.TypeEnv, E.CheckState, Pending) -> E.CheckState
 improve_goal (env, st, goal) = {
-    let Pending(iid, mask, key, args, sp) = goal
-    match choose_source((env, st, iid, mask, key, sp)) {
+    let Pending(iid, mask, key, args, sp, lexical) = goal
+    match choose_source((E.env_with_lexical_sources((env, lexical)), st, iid, mask, key, sp)) {
         None => st
         Some(source) => match U.unify_list((E.state_subst(st), args, source, T.TyError, T.TyError)) {
             U.UnifyOk(sub) => E.set_subst((st, sub))
@@ -246,7 +233,7 @@ improve_snapshot (env, st, goals) = match goals {
 /// Collect known determinant keys once in source order before applying any improvement.
 pub improve : (E.TypeEnv, E.CheckState) -> E.CheckState
 improve (env, st) = {
-    let pending = snapshot((E.env_interface_rules(env), E.state_subst(st), E.state_wanted(st), Nil))
+    let pending = snapshot((E.env_interface_rules(env), E.state_subst(st), reverse(E.state_wanted(st)), Nil))
     improve_snapshot((env, st, pending))
 }
 
@@ -256,9 +243,15 @@ close (env, st) = {
     let rules = E.env_interface_rules(env)
     let goals = E.state_wanted(st)
     let original_sub = E.state_subst(st)
-    let pending = snapshot((rules, original_sub, goals, Nil))
+    let pending = snapshot((rules, original_sub, reverse(goals), Nil))
     let improved = improve_snapshot((env, st, pending))
-    check_root_keys((rules, original_sub, improved, reverse(goals)))
+    check_occurrence_keys((rules, original_sub, improved, reverse(goals)))
+}
+
+check_occurrence_keys : (List<E.InterfaceRule>, U.Subst, E.CheckState, List<E.WantedOccurrence>) -> E.CheckState
+check_occurrence_keys (rules, original_sub, st, occurrences) = match occurrences {
+    Nil => st
+    Cons(E.WantedOccurrence(_, _, goals, _), rest) => check_occurrence_keys((rules, original_sub, check_root_keys((rules, original_sub, st, goals)), rest))
 }
 
 check_root_keys : (List<E.InterfaceRule>, U.Subst, E.CheckState, List<T.ConstraintTy>) -> E.CheckState

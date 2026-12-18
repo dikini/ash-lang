@@ -216,6 +216,7 @@ step_eval (expr, env, frames, ctors, budget, steps, cur_d, max_d) = {
         C.CExprApp(callee, arg, _, _) => push_frame((F.CtrlEval(callee, env), F.FrameAppArg(arg, env, sp), frames, ctors, budget, steps, cur_d, max_d))
         C.CExprInfix(op, lhs, rhs, _, _) => push_frame((F.CtrlEval(lhs, env), F.FrameInfixRhs(op, rhs, env, sp), frames, ctors, budget, steps, cur_d, max_d))
         C.CExprLet(pat, rhs, body, _, _) => push_frame((F.CtrlEval(rhs, env), F.FrameLetBody(pat, body, env, sp), frames, ctors, budget, steps, cur_d, max_d))
+        C.CExprLetMethod(_, _, bid, bound, rhs, body, _, prov) => push_frame((F.CtrlEval(rhs, env), F.FrameLetBody(C.CPatVar(bid, "$method", bound, prov), body, env, sp), frames, ctors, budget, steps, cur_d, max_d))
         C.CExprLetRec(defs, body, _, _) => {
             let env2 = V.RecursiveEnv(Nil, env, V.recursive_index(defs))
             StepContinue(F.MachineState(F.CtrlEval(body, env2), frames, ctors, budget, steps, cur_d, max_d))

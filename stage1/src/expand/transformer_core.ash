@@ -130,6 +130,7 @@ expr_work (expr, rest) = match expr {
     C.CExprEvidence(method, body, _, _) => Cons(VisitMethod(method), Cons(VisitExpr(body), rest))
     C.CExprInfix(_, lhs, rhs, _, _) => two_exprs((lhs, rhs, rest))
     C.CExprLet(_, rhs, body, _, _) => two_exprs((rhs, body, rest))
+    C.CExprLetMethod(_, _, _, _, rhs, body, _, _) => two_exprs((rhs, body, rest))
     C.CExprLetRec(defs, body, _, _) => Cons(VisitRecDefs(defs), Cons(VisitExpr(body), rest))
     C.CExprMatch(subject, arms, _, _) => Cons(VisitExpr(subject), Cons(VisitArms(arms), rest))
     C.CExprScope(_, body, _, _) => Cons(VisitExpr(body), rest)

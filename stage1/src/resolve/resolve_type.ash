@@ -371,7 +371,7 @@ classify_type_head (env, target, w, sp) = match target {
         true => (R.RefTypeVar(tvid, sp), Cons(tvid, Nil), E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, w))))
         false => (R.RefTypeVar(tvid, sp), Cons(tvid, Nil), env)
     }
-    E.TInterface(_) => (R.RefPrimitive(A.PrimUnit, sp), Nil, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, w))))
+    E.TInterface(_, _) => (R.RefPrimitive(A.PrimUnit, sp), Nil, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, w))))
     E.TEffect(_, _) => (R.RefPrimitive(A.PrimUnit, sp), Nil, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, w))))
 }
 
@@ -690,12 +690,62 @@ resolve_interface_app_list (env, apps, unknown_reason, acc, used) = match apps {
 pub resolve_interface_app : (E.ResolveEnv, A.InterfaceApp, String) -> (R.ResolvedInterfaceApp, List<ID.TypeVariableId>, E.ResolveEnv)
 resolve_interface_app (env, app, unknown_reason) = {
     let A.InterfaceApp(target, args, sp) = app
-    let (iid, env1) = resolve_interface_ref((env, target, sp))
+    let (iid, _, env1) = resolve_interface_ref((env, target, sp))
     let (rargs, used, env2) = resolve_type_list((env1, args, unknown_reason, Nil, Nil))
     (R.ResolvedInterfaceApp(iid, reverse(rargs), sp), used, env2)
 }
 
-pub resolve_interface_ref : (E.ResolveEnv, A.NameRef, ByteSpan) -> (ID.InterfaceId, E.ResolveEnv)
+pub resolve_lexical_interface_app : (E.ResolveEnv, A.InterfaceApp, String) -> (R.ResolvedInterfaceApp, List<ID.TypeVariableId>, E.ResolveEnv)
+resolve_lexical_interface_app (env, app, unknown_reason) = {
+    let A.InterfaceApp(target, args, sp) = app
+    let (iid, kinds, env1) = resolve_interface_ref((env, target, sp))
+    let (rargs, used, env2) = resolve_type_list((env1, args, unknown_reason, Nil, Nil))
+    let env3 = match I.equal((length(E.env_diags(env1)), length(E.env_diags(env2)))) {
+        false => env2
+        true => check_interface_arguments((env2, kinds, args, sp))
+    }
+    (R.ResolvedInterfaceApp(iid, reverse(rargs), sp), used, env3)
+}
+
+type_expr_span : A.TypeExpr -> ByteSpan
+type_expr_span ty = match ty {
+    A.TypePrimitive(_, sp) => sp
+    A.TypeNamed(_, _, sp) => sp
+    A.TypeTuple(_, sp) => sp
+    A.TypeFunction(_, _, _, sp) => sp
+    A.TypeQualified(_, _, sp) => sp
+    A.TypeUsage(_, sp) => sp
+    A.TypeSupport(_, _, sp) => sp
+    A.TypeAuthority(_, _, sp) => sp
+    A.TypeTrace(_, sp) => sp
+    A.TypeTraceConcat(_, sp) => sp
+}
+
+check_interface_arguments : (E.ResolveEnv, Option<List<ID.ResolvedKind>>, List<A.TypeExpr>, ByteSpan) -> E.ResolveEnv
+check_interface_arguments (env, kinds, args, sp) = match kinds {
+    None => env
+    Some(expected) => match I.equal((length(expected), length(args))) {
+        true => check_interface_argument_kinds((env, expected, args))
+        false => E.add_diag((env, R.ResolveDiagnostic("interface.argument-count", sp, Nil, "Wrong number of interface arguments")))
+    }
+}
+
+check_interface_argument_kinds : (E.ResolveEnv, List<ID.ResolvedKind>, List<A.TypeExpr>) -> E.ResolveEnv
+check_interface_argument_kinds (env, expected, args) = match expected {
+    Nil => env
+    Cons(kind, ks) => match args {
+        Nil => env
+        Cons(arg, rest) => {
+            let env1 = match type_has_kind((env, arg, kind)) {
+                true => env
+                false => E.add_diag((env, R.ResolveDiagnostic("kind.argument", type_expr_span(arg), Nil, "Interface argument does not have the declared parameter kind")))
+            }
+            check_interface_argument_kinds((env1, ks, rest))
+        }
+    }
+}
+
+pub resolve_interface_ref : (E.ResolveEnv, A.NameRef, ByteSpan) -> (ID.InterfaceId, Option<List<ID.ResolvedKind>>, E.ResolveEnv)
 resolve_interface_ref (env, ref, sp) = {
     let fallback = ID.InterfaceId(E.env_module_id(env), 0)
     match ref {
@@ -704,33 +754,33 @@ resolve_interface_ref (env, ref, sp) = {
     }
 }
 
-resolve_unqualified_interface : (E.ResolveEnv, ID.InterfaceId, A.SpannedName) -> (ID.InterfaceId, E.ResolveEnv)
+resolve_unqualified_interface : (E.ResolveEnv, ID.InterfaceId, A.SpannedName) -> (ID.InterfaceId, Option<List<ID.ResolvedKind>>, E.ResolveEnv)
 resolve_unqualified_interface (env, fallback, lookup_name) = {
     let A.SpannedName(w, nsp, _) = lookup_name
     match E.lookup_named_type((env, lookup_name)) {
-        None => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", nsp, Nil, w))))
+        None => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", nsp, Nil, w))))
         Some(entry) => {
             let E.TypeEntry(_, target, _, _, _) = entry
             match target {
-                E.TInterface(iid) => (iid, env)
-                _ => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.interface-kind", nsp, Nil, w))))
+                E.TInterface(iid, kinds) => (iid, Some(kinds), env)
+                _ => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.interface-kind", nsp, Nil, w))))
             }
         }
     }
 }
 
-resolve_qualified_interface : (E.ResolveEnv, ID.InterfaceId, A.SpannedName, A.SpannedName) -> (ID.InterfaceId, E.ResolveEnv)
+resolve_qualified_interface : (E.ResolveEnv, ID.InterfaceId, A.SpannedName, A.SpannedName) -> (ID.InterfaceId, Option<List<ID.ResolvedKind>>, E.ResolveEnv)
 resolve_qualified_interface (env, fallback, lookup_name, member_name) = {
     let A.SpannedName(al, asp, _) = lookup_name
     let A.SpannedName(mem, msp, _) = member_name
     match E.lookup_named_alias((env, lookup_name)) {
-        None => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", asp, Nil, al))))
+        None => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", asp, Nil, al))))
         Some(al_entry) => {
             let E.AliasEntry(_, summary, _) = al_entry
             match E.summary_find_interface((summary, mem)) {
                 Some(if_exp) => {
-                    let ID.InterfaceExport(_, iid, _, _, _) = if_exp
-                    (iid, env)
+                    let ID.InterfaceExport(_, iid, params, _, _) = if_exp
+                    (iid, Some(ID.parameter_kinds(params)), env)
                 }
                 None => resolve_qualified_non_interface((env, fallback, summary, mem, msp))
             }
@@ -738,12 +788,12 @@ resolve_qualified_interface (env, fallback, lookup_name, member_name) = {
     }
 }
 
-resolve_qualified_non_interface : (E.ResolveEnv, ID.InterfaceId, ID.ModuleSummary, String, ByteSpan) -> (ID.InterfaceId, E.ResolveEnv)
+resolve_qualified_non_interface : (E.ResolveEnv, ID.InterfaceId, ID.ModuleSummary, String, ByteSpan) -> (ID.InterfaceId, Option<List<ID.ResolvedKind>>, E.ResolveEnv)
 resolve_qualified_non_interface (env, fallback, summary, mem, msp) = match E.summary_find_nominal((summary, mem)) {
-    Some(_) => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.interface-kind", msp, Nil, mem))))
+    Some(_) => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.interface-kind", msp, Nil, mem))))
     None => match E.summary_find_effect((summary, mem)) {
-        Some(_) => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.interface-kind", msp, Nil, mem))))
-        None => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unavailable-export", msp, Nil, mem))))
+        Some(_) => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.interface-kind", msp, Nil, mem))))
+        None => (fallback, None, E.add_diag((env, R.ResolveDiagnostic("resolve.unavailable-export", msp, Nil, mem))))
     }
 }
 

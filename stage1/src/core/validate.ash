@@ -302,11 +302,36 @@ check_scheme_instance (sch, found, sp, errs) = {
 
 check_bound_type : (T.Ty, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
 check_bound_type (bound, found, sp, errs) = match bound {
-    T.TyEvidence(_, _, tvs, body) => match found {
-        T.TyEvidence(_, _, _, _) => check_ty_eq((bound, found, sp, "core.type-mismatch", "Forwarded evidence disagrees with binder scheme", errs))
+    T.TyEvidence(mid, args, tvs, body) => match found {
+        T.TyEvidence(other, actual, other_tvs, other_body) => check_forwarded_evidence((mid, args, tvs, body, other, actual, other_tvs, other_body, sp, errs))
         _ => check_scheme_instance((T.Scheme(tvs, Nil, body), found, sp, errs))
     }
     _ => check_ty_eq((bound, found, sp, "core.type-mismatch", "Binder reference type disagrees with binder definition", errs))
+}
+
+evidence_renaming : (List<ID.TypeVarRecord>, List<ID.TypeVarRecord>, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>) -> Option<(List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>)>
+evidence_renaming (from, to, ts, rs) = match (from, to) {
+    (Nil, Nil) => Some((ts, rs))
+    (Cons(ID.TypeVarRecord(src, _, kind, _), rest), Cons(ID.TypeVarRecord(dst, _, other, _), more)) => match ID.kind_equal((kind, other)) {
+        false => None
+        true => match kind {
+            ID.RKindEffectRow => evidence_renaming((rest, more, ts, Cons((src, T.TailRigid(dst)), rs)))
+            _ => evidence_renaming((rest, more, Cons((src, T.TyVar(dst)), ts), rs))
+        }
+    }
+    _ => None
+}
+
+check_forwarded_evidence : (ID.MethodId, List<T.Ty>, List<ID.TypeVarRecord>, T.Ty, ID.MethodId, List<T.Ty>, List<ID.TypeVarRecord>, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+check_forwarded_evidence (mid, args, tvs, body, other, actual, other_tvs, other_body, sp, errs) = {
+    let mismatch = Cons(CoreValidationError("core.type-mismatch", sp, "Forwarded evidence disagrees with binder scheme"), errs)
+    match (ID.method_id_equal((mid, other)), U.ty_list_equal((args, actual))) {
+        (true, true) => match evidence_renaming((other_tvs, tvs, Nil, Nil)) {
+            None => mismatch
+            Some((ts, rs)) => check_ty_eq((body, U.subst_tv_ty((ts, rs, other_body)), sp, "core.type-mismatch", "Forwarded evidence disagrees with binder scheme", errs))
+        }
+        _ => mismatch
+    }
 }
 
 validate_val : (ValEnv, C.CoreValue, List<CoreValidationError>) -> List<CoreValidationError>
@@ -549,6 +574,26 @@ validate_evidence (env, method, expr, ty, sp, errs) = {
     }
 }
 
+validate_lexical_method : (ValEnv, ID.MethodId, ID.BinderId, T.Ty, C.CoreExpr, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+validate_lexical_method (env, mid, bid, bound, rhs, body, ty, sp, errs) = {
+    let ValEnv(d, da, ctors, binds, methods) = env
+    let errs1 = validate_expr((env, rhs, errs))
+    let errs2 = match bound {
+        T.TyEvidence(method, args, Cons(_, _), inner) => match (ID.method_id_equal((mid, method)), ordinary_types(Cons(inner, args))) {
+            (true, true) => check_ty_eq((inner, C.core_expr_ty(rhs), sp, "core.type-mismatch", "Lexical method body disagrees with its evidence type", errs1))
+            _ => Cons(CoreValidationError("core.evidence-producer", sp, "Lexical evidence binder declares the wrong method or an invalid evidence type"), errs1)
+        }
+        _ => check_ty_eq((bound, C.core_expr_ty(rhs), sp, "core.type-mismatch", "Lexical method body disagrees with its binding type", check_ordinary_type((bound, sp, errs1))))
+    }
+    let errs3 = match lookup_binder((bid, binds)) {
+        None => errs2
+        Some(_) => Cons(CoreValidationError("core.duplicate-binder", sp, "Lexical method binder is already in scope"), errs2)
+    }
+    let next = ValEnv(d, da, ctors, Cons((bid, T.mono_scheme(bound)), binds), methods)
+    let errs4 = validate_expr((next, body, errs3))
+    check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Lexical method let type disagrees with its body", errs4))
+}
+
 pub validate_expr : (ValEnv, C.CoreExpr, List<CoreValidationError>) -> List<CoreValidationError>
 validate_expr (env, e, errs) = {
     let sp = C.prov_span(C.core_expr_prov(e))
@@ -576,6 +621,7 @@ validate_node (env, e, errs) = {
             let errs4 = validate_expr((ValEnv(d, da, ctors, binds2, methods), body, errs3))
             check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Let expression type disagrees with body type", errs4))
         }
+        C.CExprLetMethod(_, mid, bid, bound, rhs, body, ty, _) => validate_lexical_method((env, mid, bid, bound, rhs, body, ty, sp, errs1))
         C.CExprLetRec(defs, body, ty, _) => {
             let ValEnv(d, da, ctors, binds, methods) = env
             let env2 = ValEnv(d, da, ctors, collect_rec_binds((defs, binds)), methods)

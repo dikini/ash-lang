@@ -117,6 +117,187 @@ outer owner = inner(owner)
 main : Unit -> Int
 main () = outer(42)
 """, "1 : Int"),
+    "lexical-capture-and-disjoint-scopes": ("""interface Read<A> {
+    read : A -> Int
+}
+use_read : A -> Int where Read<A>
+use_read value = read(value)
+main : Unit -> Int
+main () = {
+    newtype Token = Token(Unit)
+    let bias = 20
+    let f = {
+        with Read<Token> {
+            read ignored = bias + 1
+        }
+        read
+    }
+    let g = {
+        with Read<Token> {
+            read ignored = bias + 1
+        }
+        use_read
+    }
+    f(Token(())) + g(Token(()))
+}
+""", "42 : Int"),
+    "lexical-determination-and-constructor-key": ("""type Box<A> = Box(A)
+interface Convert<A, B> where A -> B {
+    convert : A -> B
+}
+main : Unit -> Int
+main () = {
+    newtype Token = Token(Int)
+    with Convert<Box<Token>, Int> {
+        convert (Box(Token(n))) = n
+    }
+    convert(Box(Token(42)))
+}
+""", "42 : Int"),
+    "lexical-closure-identity-free": ("""interface Read<A> {
+    read : A -> Int
+}
+main : Unit -> Int
+main () = {
+    let f : Unit -> Int = {
+        newtype Token = Token(Unit)
+        with Read<Token> {
+            read ignored = 42
+        }
+        let t = Token(())
+        fn(()) {
+            read(t)
+        }
+    }
+    f(())
+}
+""", "42 : Int"),
+    "lexical-effectful-block": ("""interface IAsk<H, A> {
+    ask : (H, Unit, Int -> A) -> A
+}
+effect Ask handler<H, A> uses IAsk<H, A>
+impl IAsk<Unit, Int> {
+    ask (_, (), k) = k(40)
+}
+interface Read<A> {
+    read : A -> Int
+}
+run_ask : Unit -> Int ! {Ask}
+using (Ask : Unit) answering Int
+run_ask () = {
+    newtype Token = Token(Int)
+    let base = perform Ask.ask (())
+    with Read<Token> {
+        read (Token(n)) = base + n
+    }
+    read(Token(2))
+}
+finish : Int -> Int
+finish x = x
+run : ((Unit, Int -> Int) -> Int) -> Int
+run body = body ((), finish)
+main : Unit -> Int
+main () = handle (Ask) using (run) {
+    run_ask(())
+}
+""", "42 : Int"),
+    "lexical-missing-local-key": ("""interface Read<A> {
+    read : A -> Int
+}
+newtype Token = Token(Int)
+main : Unit -> Int
+main () = {
+    with Read<Token> {
+        read ignored = 42
+    }
+    read(Token(0))
+}
+""", "evidence.missing-local-key"),
+    "lexical-duplicate": ("""interface Read<A> {
+    read : A -> Int
+}
+main : Unit -> Int
+main () = {
+    newtype Token = Token(Int)
+    with Read<Token> {
+        read ignored = 1
+    }
+    with Read<Token> {
+        read ignored = 2
+    }
+    read(Token(0))
+}
+""", "evidence.duplicate"),
+    "lexical-determination-conflict": ("""interface Conv<A, B> where A -> B {
+    conv : A -> B
+}
+main : Unit -> Int
+main () = {
+    newtype Token = Token(Int)
+    with Conv<Token, Int> {
+        conv ignored = 1
+    }
+    with Conv<Token, Bool> {
+        conv ignored = true
+    }
+    conv(Token(0))
+}
+""", "evidence.determination-conflict"),
+    "lexical-missing-method": ("""interface Two<A> {
+    first : A -> Int
+    second : A -> Int
+}
+main : Unit -> Int
+main () = {
+    newtype Token = Token(Unit)
+    with Two<Token> {
+        first ignored = 1
+    }
+    first(Token(()))
+}
+""", "evidence.missing-method"),
+    "lexical-escape-rejected": ("""interface Read<A> {
+    read : A -> Int
+}
+main : Unit -> Int
+main () = {
+    let f = {
+        newtype Token = Token(Unit)
+        with Read<Token> {
+            read ignored = 42
+        }
+        let t = Token(())
+        let reader = read
+        let _ = reader(t)
+        reader
+    }
+    0
+}
+""", "type.local-nominal-escape"),
+    "lexical-arity-rejected": ("""interface Read<A> {
+    read : A -> Int
+}
+main : Unit -> Int
+main () = {
+    newtype Token = Token(Unit)
+    with Read<Token, Int> {
+        read ignored = 42
+    }
+    0
+}
+""", "interface.argument-count"),
+    "lexical-kind-rejected": ("""interface Fun<F : Type -> Type> {
+    fun_id : F<Int> -> Int
+}
+main : Unit -> Int
+main () = {
+    newtype Token = Token(Unit)
+    with Fun<Token> {
+        fun_id ignored = 42
+    }
+    0
+}
+""", "kind.argument"),
 }
 
 TRACE_ALIAS = """import events as Codes
