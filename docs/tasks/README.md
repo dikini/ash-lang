@@ -9,6 +9,32 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Pending deliveries
 
+### Stage-1 bootstrap and Stage-0 parity
+
+Ordered bootstrap chain (self-checking and self-hosting `stage1/`):
+
+- [TASK-0114: Stage-1 manifests, `check` subcommand, and foreign/scalar foundations](TASK-0114-stage-1-manifests-check-and-foreign-foundations.md)
+  adds `Ash.toml` loading, `ash1 check`, `foreign library` checking, and `@cabi` machine scalars (`USize`, `Address`).
+- [TASK-0115: Stage-1 propositions, laws, contracts, and strict assumption audit](TASK-0115-stage-1-propositions-laws-contracts-and-trust-audit.md)
+  adds `law`, `prove`, `requires`/`ensures`, and `--deny-assumed` auditing so Stage-1 self-checks `stage1/Ash.toml`.
+- [TASK-0116: Stage-1 standalone native codegen backend (`stage1/src/emit/`)](TASK-0116-stage-1-standalone-native-codegen-backend.md)
+  adds standalone native emission and `ash1 build` with native `argv`/exit handling and FFI linkage.
+- [TASK-0117: Stage-1 self-hosting bootstrap](TASK-0117-stage-1-self-hosting-bootstrap.md)
+  builds `ash2` with `ash1` and verifies `ash2`/`ash3` bootstrap convergence and full differential parity.
+
+Post-bootstrap Stage-0 feature and tooling parity:
+
+- [TASK-0118: Stage-1 qualified captures, lexical Scope, usage, and continuation protocols](TASK-0118-stage-1-qualified-captures-scope-and-continuations.md)
+  completes `Scope`, usage/authority, and retained continuation protocols across checking, Core, evaluation, and native emission.
+- [TASK-0119: Stage-1 algebraic indices and complete machine numerics](TASK-0119-stage-1-algebraic-indices-and-machine-numerics.md)
+  completes ordered traces/dimensions and the full canonical machine scalar and float-status suite.
+- [TASK-0120: Stage-1 `test` runner, property testing, checked holes, and MCP services](TASK-0120-stage-1-test-runner-holes-and-mcp-services.md)
+  adds `ash1 test` (`--spec-input` replay), checked `?hole` synthesis, `ash1 mcp`, and `ash1 doctor`.
+- [TASK-0121: Stage-1 verified Core cache, incremental native modules, and localized diagnostics](TASK-0121-stage-1-cache-incremental-native-and-diagnostics-parity.md)
+  adds verified Core caching, source-free Core admission, incremental ELF `.o` builds, and localized (`en`/`bg`) diagnostics.
+
+### Other pending deliveries
+
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
   plans a separate source proposal over the accepted ordinary foundation.
 - [TASK-0069: Effects and Resources Foundation Proofs](TASK-0069-effects-foundation-proof-correspondence.md)
