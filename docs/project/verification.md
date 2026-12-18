@@ -131,6 +131,27 @@ Custom wrappers can delegate to other tools; name those files with `--input`
 when they are not already pinned. Shared host libraries and other ambient host
 dependencies remain part of the trusted, unchanged local environment.
 
+## Resource accounting
+
+Collect available resource measurements during required verification runs and
+retain them with their command, input and tool identities. Use observed work
+units and their configured limits, elapsed and CPU time, and peak resident
+memory when the tool exposes them. Record unavailable measurements explicitly.
+Include failed and interrupted executions where observations are available.
+
+Use the records to investigate resource exhaustion, repeated development
+interruptions and measured violations of established requirements. Defer
+optimization until the measurements establish a need. Resource observations and
+accounting availability do not determine verification verdicts. Existing
+correctness checks, admission limits and execution budgets retain their defined
+behavior. Collecting these observations needs no additional benchmark run.
+
+Rust stage receipts already retain elapsed time and input provenance. The
+[Stage-1 verification guide](stage-1-guide.md#resource-accounting) describes
+per-fixture and command-level resource logs for the current compiler-development
+suite. Keep relevant records with verification evidence while a task is active
+and consolidate lasting findings at closure.
+
 ## Logs and handoff
 
 The default output is `target/verification/`. Use `--receipt-dir DIR` to choose

@@ -142,12 +142,12 @@ reinstall Stage-0 with `cargo xtask install-stage0`.
 
 1. Build the standalone native binary:
    ```bash
-   ./stage1/scripts/build.sh
+   python3 stage1/scripts/resource_accounting.py ./stage1/scripts/build.sh
    ```
 2. Run a fast smoke diff first (`--limit 20`), then the full corpus:
    ```bash
-   ash-diff compare lex --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1 --limit 20
-   ash-diff compare lex --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1
+   python3 stage1/scripts/resource_accounting.py ash-diff compare lex --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1 --limit 20
+   python3 stage1/scripts/resource_accounting.py ash-diff compare lex --manifest tests/stage1-diff/manifest.json --candidate stage1/scripts/ash1
    ```
 3. Inspect a single failing file directly against the oracle:
    ```bash
@@ -174,6 +174,38 @@ The Stage-1 `run` launcher allows 20,000,000 evaluator steps. The
 [Tier-3 SHA-256 workload](../tasks/TASK-0108-stage-1-u32-for-sha256.md#progress)
 used 19,198,543 steps in the measured native replay. Explicit evaluator
 budgets used by in-memory tests still apply.
+
+### Resource accounting
+
+The fixture suite and focused native run and effect suites write one JSONL
+resource log per invocation under `stage1/build/verification-resources/`.
+The header records host, accounting helper and tool identity, including
+executable hashes and the reported Stage-0 version when available. Each process
+record contains its command, fixture path and hash, wall time, CPU time, peak
+RSS in KiB, process exit status, available compiler or fixture status and
+diagnostic reasons. A start record identifies the active fixture if a
+termination prevents collecting a process result.
+Explicit fixture work limits and compiler-reported revision identifiers are
+recorded when available.
+Linux `wait4` supplies CPU and peak RSS for the measured process and reaped
+children. The RSS value is a per-process maximum and does not measure concurrent
+process-tree memory. A fixture's time includes compiler admission and execution.
+
+The pinned Stage-0 fixture report and the Stage-1 `run` wire response do not
+expose consumed evaluator work. The logs therefore contain the available
+configured fixture limit and reported exhaustion status. Consumed work is `null`
+until the tool interfaces expose it.
+
+Run `python3 stage1/scripts/test_resource_accounting.py` to check the accounting
+helper itself. Use `python3 stage1/scripts/resource_accounting.py COMMAND [ARG ...]`
+to record whole-command measurements for the native build or differential corpus
+runs.
+The generic wrapper forwards the command's output and status and records the
+launched executable and ambient default compiler identities. The command
+arguments identify any overridden tools or input paths. Missing host counters are
+`null`. Failure to write an accounting record leaves verification running with
+its existing checks. Follow the [resource accounting policy](verification.md#resource-accounting)
+when using these measurements to decide where optimization is warranted.
 
 ## 4. Stage-0 compiler limits and authoring gotchas
 

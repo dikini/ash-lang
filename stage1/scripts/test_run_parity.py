@@ -4,8 +4,9 @@
 import argparse
 import json
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
+
+from resource_accounting import ResourceLog, sha256, tool_identity
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -385,7 +386,7 @@ main () = {
 """
 
 
-def check_human(candidate, root):
+def check_human(candidate, root, resources):
     examples = [
         ("trace-human", TRACE_MISMATCH, "9:13", "`source` has type `P<[R]>`, but `convert` expects `P<[Codes.R]>`.",
          "The expected `R` is declared in `events` and the found `R` in"),
@@ -401,11 +402,12 @@ def check_human(candidate, root):
     for name, source, location, message, note in examples:
         path = root / (name + ".ash")
         path.write_text(source)
-        wire = observe([candidate, "run"], path)
+        wire = observe([candidate, "run"], path, resources)
         primary = wire["diagnostics"][0]["primary"]
         span = source.encode()[primary["byte_start"]:primary["byte_end"]].decode()
         assert span == ("true" if note is None else "source"), wire
-        result = subprocess.run([candidate, "run", "--message-format", "human", path], capture_output=True, text=True)
+        result = resources.run([candidate, "run", "--message-format", "human", path],
+                               cwd=ROOT, phase="stage1-human", fixture=path)
         assert result.returncode == 1, result
         assert f":{location}: {message}" in result.stdout, result.stdout
         assert "reason: type.mismatch" in result.stdout, result.stdout
@@ -417,29 +419,32 @@ def check_human(candidate, root):
 
     renamed = root / "trace-same-event.ash"
     renamed.write_text(TRACE_ALIAS.replace("import events (R as Alias)", "import event_facade (Renamed as Alias)"))
-    result = subprocess.run([candidate, "run", "--message-format", "human", renamed], capture_output=True, text=True)
+    result = resources.run([candidate, "run", "--message-format", "human", renamed],
+                           cwd=ROOT, phase="stage1-human", fixture=renamed)
     assert (result.returncode, result.stdout) == (0, "P(42) : P<[R, S, R]>\n"), result
     print("PASS trace-same-event")
 
 
-def observe(argv, path):
-    return json.loads(subprocess.check_output([*argv, path], cwd=ROOT, text=True))
+def observe(argv, path, resources):
+    phase = "stage0-oracle" if argv[1] == "oracle" else "stage1-run"
+    return json.loads(resources.check_output([*argv, path], cwd=ROOT,
+                                             phase=phase, fixture=path))
 
 
-def check_declaration_captures(oracle, candidate):
+def check_declaration_captures(oracle, candidate, resources):
     fixtures = Path("tests/fixtures/surface-macros")
     for name in DECLARATION_CAPTURES:
         path = fixtures / name
-        expected = observe([oracle, "oracle", "run"], path)
-        actual = observe([candidate, "run"], path)
+        expected = observe([oracle, "oracle", "run"], path, resources)
+        actual = observe([candidate, "run"], path, resources)
         assert expected["exit_code"] == 0 and expected["stdout"] == "42 : Int", expected
         assert actual == expected, (path, expected, actual)
         print(f"PASS {name}")
 
     for name in ("empty", "two"):
         path = fixtures / "declaration-service/parse" / (name + ".ash")
-        expected = observe([oracle, "oracle", "run"], path)
-        actual = observe([candidate, "run"], path)
+        expected = observe([oracle, "oracle", "run"], path, resources)
+        actual = observe([candidate, "run"], path, resources)
         assert expected["exit_code"] == actual["exit_code"] == 1, (expected, actual)
         assert expected["stdout"] == actual["stdout"] == "", (expected, actual)
         # Both stages reject at the same origin; the current parser reasons differ.
@@ -447,9 +452,9 @@ def check_declaration_captures(oracle, candidate):
         assert expected["diagnostics"][0]["reason"] == "parse.unexpected-token", expected
         print(f"PASS declaration-parse-{name}")
 
-    rejected = subprocess.run(
+    rejected = resources.run(
         [candidate, "run", "--message-format", "human", fixtures / "entry_reject_ops.ash"],
-        cwd=ROOT, capture_output=True, text=True,
+        cwd=ROOT, phase="stage1-human", fixture=fixtures / "entry_reject_ops.ash",
     )
     assert rejected.returncode == 1, rejected
     assert "expected a positive value" in rejected.stdout and "reason: syntax.rejected" in rejected.stdout, rejected.stdout
@@ -462,6 +467,12 @@ def main():
     parser.add_argument("--candidate", default=str(ASH1))
     parser.add_argument("--group", choices=("entry", "pattern", "evidence", "observation", "u32", "visibility", "syntax", "human"))
     args = parser.parse_args()
+    tools = {"oracle": tool_identity(args.oracle, version=True, cwd=ROOT),
+             "candidate": tool_identity(args.candidate, cwd=ROOT), "suite_sha256": sha256(__file__)}
+    tools["stage0"] = tool_identity(Path(tools["oracle"]["path"]).with_name("ash"), version=True, cwd=ROOT)
+    if tools["candidate"]["path"] == str(ASH1):
+        tools["candidate_binary"] = tool_identity(ROOT / "stage1/build/ash1")
+    resources = ResourceLog("run-parity", tools)
     groups = {
         "entry": ENTRY_CASES,
         "pattern": PATTERN_CASES,
@@ -504,8 +515,8 @@ def main():
         for name, (source, outcome) in cases.items():
             path = root / (name + ".ash")
             path.write_text(source)
-            expected = observe([args.oracle, "oracle", "run"], path)
-            observed = observe([args.candidate, "run"], path)
+            expected = observe([args.oracle, "oracle", "run"], path, resources)
+            observed = observe([args.candidate, "run"], path, resources)
             if isinstance(outcome, tuple):
                 oracle_reason, candidate_reason = outcome
                 assert expected["exit_code"] == 1 and expected["diagnostics"][0]["reason"] == oracle_reason, expected
@@ -524,9 +535,9 @@ def main():
             else:
                 print(f"PASS {name}")
         if args.group in (None, "human"):
-            check_human(args.candidate, root)
+            check_human(args.candidate, root, resources)
         if args.group in (None, "syntax"):
-            check_declaration_captures(args.oracle, args.candidate)
+            check_declaration_captures(args.oracle, args.candidate, resources)
     if failures:
         raise SystemExit(1)
 

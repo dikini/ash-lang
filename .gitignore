@@ -1,3 +1,4 @@
 .worktrees/
 /target/
 /stage1/build/
+/stage1/scripts/__pycache__/

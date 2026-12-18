@@ -3,8 +3,9 @@
 
 import json
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
+
+from resource_accounting import ResourceLog, sha256, tool_identity
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -174,8 +175,8 @@ main () = {
 }
 """
 
-def verify(path, *, value=None, reason=None, forbidden=None):
-    observed = json.loads(subprocess.check_output([ASH1, "run", path], text=True))
+def verify(path, resources, *, value=None, reason=None, forbidden=None):
+    observed = json.loads(resources.check_output([ASH1, "run", path], phase="stage1-run", fixture=path))
     if reason is None:
         passed = observed["exit_code"] == 0 and observed["stdout"] == value
     else:
@@ -187,12 +188,15 @@ def verify(path, *, value=None, reason=None, forbidden=None):
 
 
 def main():
+    resources = ResourceLog("effects", {"candidate": tool_identity(ASH1),
+                                        "candidate_binary": tool_identity(ROOT / "stage1/build/ash1"),
+                                        "suite_sha256": sha256(__file__)})
     restricted = ROOT / "tests/fixtures/interface-effects/coalesced_restricted.ash"
-    verify(restricted, reason="type.value-usage")
+    verify(restricted, resources, reason="type.value-usage")
     determined = ROOT / "tests/fixtures/interface-effects/determined_shared_scope.ash"
     determined_source = determined.read_text()
     determined_value = {"value": "(41, 41) : (Int, Int)"}
-    verify(determined, **determined_value)
+    verify(determined, resources, **determined_value)
     exact_selectors = "(Pass<Bool>, Pass<Int>)"
     scoped_body = """    handle (Pass<Bool>, Pass<Int>) using (run) {
         match branch {
@@ -279,7 +283,7 @@ def main():
         for name, source, expected in cases:
             path = root / f"{name}.ash"
             path.write_text(source)
-            verify(path, **expected)
+            verify(path, resources, **expected)
 
 
 if __name__ == "__main__":
