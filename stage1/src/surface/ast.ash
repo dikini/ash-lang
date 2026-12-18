@@ -1,15 +1,59 @@
 //! Recovery-free spanned surface AST with provenance and syntax-context hooks.
-import @std.core.option (Option)
+import @builtin.integer as I
+import @std.core.option (Option, None, Some)
 import @std.data.list (List)
 import @stage1.source (ByteSpan)
 import @stage1.lex.token (TokenKind)
 
-/// Compiler-issued hygiene and syntax-lookup context.
+/// Compiler-issued hygiene and syntax-lookup context, with independent diagnostic source origin.
 pub type SyntaxContext =
     SourceContext
-    | CallerContext
-    | DefinitionContext(Int, Int)
-    | FreshContext(Int)
+    | CallerContext(Option<(Int, ByteSpan)>)
+    | DefinitionContext(Int, Int, Option<(Int, ByteSpan)>)
+    | FreshContext(Int, Option<(Int, ByteSpan)>)
+
+pub context_diagnostic_origin : SyntaxContext -> Option<(Int, ByteSpan)>
+context_diagnostic_origin ctx = match ctx {
+    SourceContext => None
+    CallerContext(origin) => origin
+    DefinitionContext(_, _, origin) => origin
+    FreshContext(_, origin) => origin
+}
+
+pub context_with_origin : (SyntaxContext, Option<(Int, ByteSpan)>) -> SyntaxContext
+context_with_origin (ctx, origin) = match ctx {
+    SourceContext => match origin {
+        None => SourceContext
+        Some(_) => CallerContext(origin)
+    }
+    CallerContext(_) => CallerContext(origin)
+    DefinitionContext(owner, mark, _) => DefinitionContext(owner, mark, origin)
+    FreshContext(mark, _) => FreshContext(mark, origin)
+}
+
+pub same_syntax_context : (SyntaxContext, SyntaxContext) -> Bool
+same_syntax_context (left, right) = match left {
+    SourceContext => is_caller_syntax_context(right)
+    CallerContext(_) => is_caller_syntax_context(right)
+    DefinitionContext(owner, mark, _) => match right {
+        DefinitionContext(other_owner, other_mark, _) => match I.equal((owner, other_owner)) {
+            true => I.equal((mark, other_mark))
+            false => false
+        }
+        _ => false
+    }
+    FreshContext(mark, _) => match right {
+        FreshContext(other_mark, _) => I.equal((mark, other_mark))
+        _ => false
+    }
+}
+
+is_caller_syntax_context : SyntaxContext -> Bool
+is_caller_syntax_context ctx = match ctx {
+    SourceContext => true
+    CallerContext(_) => true
+    _ => false
+}
 
 /// A source-spanned identifier carrying its lexical/syntax context.
 pub type SpannedName = SpannedName(String, ByteSpan, SyntaxContext)

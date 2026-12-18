@@ -80,9 +80,9 @@ lookup_infix_syntax_context (env, op, context) = lookup_infix_syntax((context_ma
 context_matchers : (MatcherEnv, T.TokenContext) -> MatcherEnv
 context_matchers (env, context) = match context {
     T.PlainContext => env
-    T.CallerTokenContext => env
-    T.FreshTokenContext(_) => empty_matcher_env(())
-    T.DefinitionTokenContext(owner, _) => {
+    T.CallerTokenContext(_) => env
+    T.FreshTokenContext(_, _) => empty_matcher_env(())
+    T.DefinitionTokenContext(owner, _, _) => {
         let MatcherEnv(_, views) = env
         find_definition_matchers((views, owner))
     }

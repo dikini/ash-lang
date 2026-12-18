@@ -1,7 +1,7 @@
 # TASK-0112: Stage-1 syntax diagnostic provenance
 
 - ID: `TASK-0112`
-- Status: pending
+- Status: done
 - Related: [AD-0005](../decisions/AD-0005-parser-architecture.md),
   [AD-0006](../decisions/AD-0006-front-end-semantic-boundaries.md),
   [TASK-0109](TASK-0109-stage-1-procedural-syntax.md),
@@ -41,7 +41,35 @@ rules, and the [differential comparison contract](../tools/differential-testing.
 
 ## Progress
 
-- The TASK-0109 replay reported twelve diagnostic-only differences. Three
-  are at the preceding lexical-evidence and type-parameter boundaries.
-  The remaining reason and span differences require diagnosis at their
-  original producer and consumer boundaries.
+- Completed TASK-0112:
+  - Added independent diagnostic source identity (`Option<(Int, ByteSpan)>`)
+    to `TokenContext` (`token.ash`) and `SyntaxContext` (`ast.ash`),
+    preserving template definition spans in `template.ash` and
+    `DefinitionOrigin`/`CallerOrigin` provenance in `host.ash` independently of
+    lexical lookup context.
+  - Added `ResolveDiagnosticAt` (`resolved.ash`), `E.add_named_diag` across
+    `resolve.ash` and `resolve_type.ash`, and defining-module file lookup via
+    `SC.module_files` in `loader.ash`.
+  - Aligned `pattern.duplicate-binder` (`resolve.ash`),
+    `type.binding-initializer` (`elaborate.ash`), `parse.unexpected-token` for
+    empty/trailing fragments (`parser.ash`), and single-diagnostic missing
+    capture recovery (`parser.ash`, `imported_matcher.ash`).
+  - Tightened `declaration-parse-empty` and `declaration-parse-two` in
+    `test_run_parity.py` to exact equality and added the cross-module
+    `constructed-caller-definition-origin` regression probe.
+- Independent review approved after completing `E.add_named_diag` migration
+  across all remaining resolver lookup branches.
+- Final verification on the retained candidate:
+  - `ash check --manifest stage1/Ash.toml --deny-assumed`: pass (exit 0).
+  - Native build via `python3 stage1/scripts/resource_accounting.py
+    stage1/scripts/build.sh`: pass (`command-fbt6czps.jsonl`).
+  - Focused syntax parity (`stage1/scripts/test_run_parity.py --group syntax`):
+    all pass (`run-parity-f9nim5g1.jsonl`), including
+    `constructed-caller-definition-origin`, `declaration-parse-empty`, and
+    `declaration-parse-two`.
+  - Affected pure fixtures (`resolve_diagnostics.ash`, `types_constraints.ash`):
+    `true : Bool`.
+  - Full 157-case syntax replay (`ash-diff compare run`): **154/157 exact
+    matches** (`command-grmjeibq.jsonl`), closing all 9 diagnostic-only
+    mismatches; only the 3 TASK-0113 failure-classification cases remain.
+  - Final milestone-wide verification remains pending until TASK-0113.

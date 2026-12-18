@@ -84,9 +84,15 @@ resolve_has_code (src, code) = match project(parse(lex_string(src))) {
 resolve_list_has_code : (List<R.ResolveDiagnostic>, String) -> Bool
 resolve_list_has_code (ds, code) = match ds {
     Nil => false
-    Cons(R.ResolveDiagnostic(c, _, _, _), rest) => match S.equal((c, code)) {
-        true => true
-        false => resolve_list_has_code((rest, code))
+    Cons(d, rest) => {
+        let c = match d {
+            R.ResolveDiagnostic(r, _, _, _) => r
+            R.ResolveDiagnosticAt(r, _, _, _, _) => r
+        }
+        match S.equal((c, code)) {
+            true => true
+            false => resolve_list_has_code((rest, code))
+        }
     }
 }
 

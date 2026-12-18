@@ -20,7 +20,7 @@ import @stage1.expand.transformer_core as TC
 /// A compile-time entry from a checked defining module.
 pub type Transformer = Transformer(SE.SyntaxId, ID.BinderId, Val.ValidatedCore, String)
 
-pub type CheckedSyntax = CheckedSyntax(SE.DependencySyntaxTable, List<Transformer>, Int, SE.MatcherEnv, E.DefinitionView)
+pub type CheckedSyntax = CheckedSyntax(SE.DependencySyntaxTable, List<Transformer>, Int, String, SE.MatcherEnv, E.DefinitionView)
 
 pub type SyntaxAdmission =
     SyntaxChecked(CheckedSyntax)
@@ -127,7 +127,7 @@ admits_transformer_type ty = {
 
 publish : (CanonicalModulePath, String, List<SE.SyntaxExport>, List<Binding>, List<C.CoreModuleFragment>, Int, SE.MatcherEnv, E.DefinitionView) -> SyntaxAdmission
 publish (path, file, exports, bindings, fragments, owner, matcher, view) = match bindings {
-    Nil => SyntaxChecked(CheckedSyntax(SE.DependencySyntaxTable(path, exports), Nil, owner, matcher, view))
+    Nil => SyntaxChecked(CheckedSyntax(SE.DependencySyntaxTable(path, exports), Nil, owner, file, matcher, view))
     Cons(_, _) => publish_transformers((path, file, exports, bindings, fragments, owner, matcher, view))
 }
 
@@ -136,7 +136,7 @@ publish_transformers (path, file, exports, bindings, fragments, owner, matcher, 
     let program = L.link_fragments(fragments)
     match entries((file, bindings, program, Nil)) {
         None => SyntaxInvalid(SE.SyntaxDiagnostic("syntax.invalid-transformer-core", ByteSpan(0, 0), Nil))
-        Some(transforms) => SyntaxChecked(CheckedSyntax(SE.DependencySyntaxTable(path, exports), transforms, owner, matcher, view))
+        Some(transforms) => SyntaxChecked(CheckedSyntax(SE.DependencySyntaxTable(path, exports), transforms, owner, file, matcher, view))
     }
 }
 
@@ -152,7 +152,7 @@ entries (file, bindings, program, acc) = match bindings {
 pub find_transformer : (SE.SyntaxId, List<CheckedSyntax>) -> Option<Transformer>
 find_transformer (sid, modules) = match modules {
     Nil => None
-    Cons(CheckedSyntax(_, transforms, _, _, _), rest) => match find_in_module((sid, transforms)) {
+    Cons(CheckedSyntax(_, transforms, _, _, _, _), rest) => match find_in_module((sid, transforms)) {
         None => find_transformer((sid, rest))
         found => found
     }
@@ -173,11 +173,17 @@ find_in_module (sid, transforms) = match transforms {
 pub definition_views : List<CheckedSyntax> -> List<E.DefinitionView>
 definition_views modules = match modules {
     Nil => Nil
-    Cons(CheckedSyntax(_, _, _, _, view), rest) => Cons(view, definition_views(rest))
+    Cons(CheckedSyntax(_, _, _, _, _, view), rest) => Cons(view, definition_views(rest))
 }
 
 pub matcher_views : List<CheckedSyntax> -> List<(Int, SE.MatcherEnv)>
 matcher_views modules = match modules {
     Nil => Nil
-    Cons(CheckedSyntax(_, _, owner, matcher, _), rest) => Cons((owner, matcher), matcher_views(rest))
+    Cons(CheckedSyntax(_, _, owner, _, matcher, _), rest) => Cons((owner, matcher), matcher_views(rest))
+}
+
+pub module_files : List<CheckedSyntax> -> List<(Int, String)>
+module_files modules = match modules {
+    Nil => Nil
+    Cons(CheckedSyntax(_, _, owner, file, _, _), rest) => Cons((owner, file), module_files(rest))
 }

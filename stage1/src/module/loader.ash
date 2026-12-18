@@ -342,12 +342,21 @@ syntax_diag_to_load (path, SE.SyntaxAuthoredDiagnostic(message, provider, sp, re
 }
 syntax_diag_to_load (_, SE.SyntaxResourceDiagnostic) = LoadDiagnostic("internal.resource.syntax-work", "compiler", None)
 
-resolve_diags_to_load : (String, List<R.ResolveDiagnostic>) -> List<LoadDiagnostic>
-resolve_diags_to_load (path, ds) = match ds {
+lookup_module_file : (List<(Int, String)>, Int, String) -> String
+lookup_module_file (files, owner, fallback) = match files {
+    Nil => fallback
+    Cons((other, path), rest) => match I.equal((owner, other)) {
+        true => path
+        false => lookup_module_file((rest, owner, fallback))
+    }
+}
+
+resolve_diags_to_load : (String, List<(Int, String)>, List<R.ResolveDiagnostic>) -> List<LoadDiagnostic>
+resolve_diags_to_load (path, files, ds) = match ds {
     Nil => Nil
-    Cons(d, rest) => {
-        let R.ResolveDiagnostic(reason, sp, _, _) = d
-        Cons(LoadDiagnostic(reason, "source", Some((path, sp))), resolve_diags_to_load((path, rest)))
+    Cons(d, rest) => match d {
+        R.ResolveDiagnostic(reason, sp, _, _) => Cons(LoadDiagnostic(reason, "source", Some((path, sp))), resolve_diags_to_load((path, files, rest)))
+        R.ResolveDiagnosticAt(reason, owner, sp, _, _) => Cons(LoadDiagnostic(reason, "source", Some((lookup_module_file((files, owner, path)), sp))), resolve_diags_to_load((path, files, rest)))
     }
 }
 
@@ -557,7 +566,7 @@ compile_one_surface (mod_id, source, surface, checked_deps, nt, matcher, publish
         EX.ExpandedModule(expanded, records) => {
             let summaries = alias_same_root_summaries((module_root_name(mp), MC.extract_summaries(checked_deps)))
             let owners = expansion_owners((records, Nil))
-            resolve_expanded_source((source, mod_id, expanded, summaries, checked_deps, nt, matcher, SC.definition_views(published_syntax), owners))
+            resolve_expanded_source((source, mod_id, expanded, summaries, checked_deps, nt, matcher, SC.definition_views(published_syntax), SC.module_files(published_syntax), owners))
         }
     }
 }
@@ -584,12 +593,12 @@ includes_owner (owners, owner) = match owners {
     }
 }
 
-resolve_expanded_source : (LoadedSource, ID.ModuleId, A.SurfaceModule, List<ID.ModuleSummary>, List<E.CheckedModuleExport>, FM.NameTable, SE.MatcherEnv, List<DefinitionView>, List<ID.ModuleId>) -> CompileOneOutcome
-resolve_expanded_source (source, mod_id, expanded, summaries, checked_deps, nt, matcher, views, owners) = {
+resolve_expanded_source : (LoadedSource, ID.ModuleId, A.SurfaceModule, List<ID.ModuleSummary>, List<E.CheckedModuleExport>, FM.NameTable, SE.MatcherEnv, List<DefinitionView>, List<(Int, String)>, List<ID.ModuleId>) -> CompileOneOutcome
+resolve_expanded_source (source, mod_id, expanded, summaries, checked_deps, nt, matcher, views, files, owners) = {
     let LoadedSource(mp, file_path, mod_dir, raw, _, _) = source
     let (resolved, view) = resolve_module_with_syntax((mod_id, expanded, mod_dir, summaries, views, matcher))
     match resolved {
-        R.ResolveFailed(rds) => CompileOneErr(resolve_diags_to_load((file_path, rds)))
+        R.ResolveFailed(rds) => CompileOneErr(resolve_diags_to_load((file_path, files, rds)))
         R.Resolved(rmod) => {
             let A.SurfaceModule(header, _, _) = expanded
             let A.ModuleHeader(_, imports) = header
@@ -613,7 +622,7 @@ syntax_tables : (String, List<SC.CheckedSyntax>) -> List<SE.DependencySyntaxTabl
 syntax_tables (owner_root, checked) = match checked {
     Nil => Nil
     Cons(mod, rest) => {
-        let SC.CheckedSyntax(table, _, _, _, _) = mod
+        let SC.CheckedSyntax(table, _, _, _, _, _) = mod
         let tail = syntax_tables((owner_root, rest))
         add_syntax_table_alias((owner_root, table, tail))
     }

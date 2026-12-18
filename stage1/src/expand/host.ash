@@ -213,12 +213,15 @@ read_fragment (arg, category) = match arg {
 // Accessing the entire forwarded capture exposes the caller's own structure.
 expose_capture : (List<A.SurfaceToken>, Int) -> ServiceOutcome
 expose_capture (tokens, fuel) = match tokens {
-    Cons(A.SurfaceToken(kind, _, A.DefinitionContext(_, _)), rest) => {
-        let weight = protected_start_weight(kind)
-        match I.equal((weight, 1)) {
-            true => expose_forwarded_capture((tokens, rest, fuel))
-            false => expose_tokens((tokens, Nil, Nil, fuel))
+    Cons(A.SurfaceToken(kind, _, ctx), rest) => match ctx {
+        A.DefinitionContext(_, _, _) => {
+            let weight = protected_start_weight(kind)
+            match I.equal((weight, 1)) {
+                true => expose_forwarded_capture((tokens, rest, fuel))
+                false => expose_tokens((tokens, Nil, Nil, fuel))
+            }
         }
+        _ => expose_tokens((tokens, Nil, Nil, fuel))
     }
     _ => expose_tokens((tokens, Nil, Nil, fuel))
 }
@@ -357,11 +360,16 @@ expose_token token = {
 }
 
 exposed_spelling : (T.TokenKind, ByteSpan, A.SyntaxContext) -> String
-exposed_spelling (T.LineEnd, ByteSpan(lo, hi), A.SourceContext) = match I.equal((I.add((lo, 2)), hi)) {
-    true => "\r\n"
-    false => "\n"
+exposed_spelling (kind, ByteSpan(lo, hi), ctx) = match kind {
+    T.LineEnd => match ctx {
+        A.SourceContext => match I.equal((I.add((lo, 2)), hi)) {
+            true => "\r\n"
+            false => "\n"
+        }
+        _ => "\n"
+    }
+    _ => HT.token_spelling(kind)
 }
-exposed_spelling (kind, _, _) = HT.token_spelling(kind)
 
 identifier : (Int, V.RuntimeValue, Int) -> ServiceOutcome
 identifier (mode, arg, step) = match triple_args(arg) {
@@ -371,13 +379,13 @@ identifier (mode, arg, step) = match triple_args(arg) {
 
 identifier_input : (Int, V.RuntimeValue, V.RuntimeValue, V.RuntimeValue, Int) -> ServiceOutcome
 identifier_input (mode, input, text, origin, step) = match input {
-    V.VSyntaxInput(_, _, _, context, _, caller) => identifier_text((name_context((mode, context, caller, step)), text, origin))
+    V.VSyntaxInput(_, _, _, context, _, caller) => identifier_text((context, name_context((mode, context, caller, step)), text, origin))
     _ => bad_argument ()
 }
 
 name_context : (Int, A.SyntaxContext, A.SyntaxContext, Int) -> A.SyntaxContext
 name_context (mode, context, caller, step) = match I.equal((mode, 16)) {
-    true => A.FreshContext(I.add((I.mul((context_mark(context), 1000000000)), step)))
+    true => A.FreshContext(I.add((I.mul((context_mark(context), 1000000000)), step)), None)
     false => match I.equal((mode, 17)) {
         true => context
         false => generated_caller_context(caller)
@@ -385,28 +393,44 @@ name_context (mode, context, caller, step) = match I.equal((mode, 16)) {
 }
 
 generated_caller_context : A.SyntaxContext -> A.SyntaxContext
-generated_caller_context A.SourceContext = A.CallerContext
+generated_caller_context A.SourceContext = A.CallerContext(None)
 generated_caller_context context = context
 
 context_mark : A.SyntaxContext -> Int
-context_mark (A.DefinitionContext(_, mark)) = mark
-context_mark (A.FreshContext(mark)) = mark
+context_mark (A.DefinitionContext(_, mark, _)) = mark
+context_mark (A.FreshContext(mark, _)) = mark
 context_mark A.SourceContext = 0
-context_mark A.CallerContext = 0
+context_mark (A.CallerContext(_)) = 0
 
-identifier_text : (A.SyntaxContext, V.RuntimeValue, V.RuntimeValue) -> ServiceOutcome
-identifier_text (context, text, origin) = match text {
+context_owner : A.SyntaxContext -> Option<Int>
+context_owner (A.DefinitionContext(owner, _, _)) = Some(owner)
+context_owner _ = None
+
+identifier_text : (A.SyntaxContext, A.SyntaxContext, V.RuntimeValue, V.RuntimeValue) -> ServiceOutcome
+identifier_text (def_context, context, text, origin) = match text {
     V.VString(spelling) => match spelling_fits(spelling) {
-        true => construct_checked_identifier((context, spelling, origin))
+        true => construct_checked_identifier((def_context, context, spelling, origin))
         false => ServiceFailed("syntax.expansion-resource")
     }
     _ => bad_argument ()
 }
 
-construct_checked_identifier : (A.SyntaxContext, String, V.RuntimeValue) -> ServiceOutcome
-construct_checked_identifier (context, spelling, origin) = match origin {
-    V.VSyntaxOrigin(V.SyntaxOrigin(span, _, _, _, _)) => match HT.is_identifier(spelling) {
-        true => ServiceOk(tag1((18, 0, V.VSyntaxIdentifier(A.SpannedName(spelling, span, context)))))
+origin_diagnostic_owner : (A.SyntaxContext, ByteSpan, V.SyntaxOriginKind) -> Option<(Int, ByteSpan)>
+origin_diagnostic_owner (def_context, span, kind) = match kind {
+    V.DefinitionOrigin => match context_owner(def_context) {
+        Some(owner) => Some((owner, span))
+        None => None
+    }
+    V.CallerOrigin => None
+}
+
+construct_checked_identifier : (A.SyntaxContext, A.SyntaxContext, String, V.RuntimeValue) -> ServiceOutcome
+construct_checked_identifier (def_context, context, spelling, origin) = match origin {
+    V.VSyntaxOrigin(V.SyntaxOrigin(span, kind, _, _, _)) => match HT.is_identifier(spelling) {
+        true => {
+            let diag_origin = origin_diagnostic_owner((def_context, span, kind))
+            ServiceOk(tag1((18, 0, V.VSyntaxIdentifier(A.SpannedName(spelling, span, A.context_with_origin((context, diag_origin)))))))
+        }
         false => ServiceOk(tag0((18, 1)))
     }
     _ => bad_argument ()
@@ -664,9 +688,9 @@ lex_fragment_acc (tokens, acc, span) = match tokens {
 
 token_context : A.SyntaxContext -> T.TokenContext
 token_context A.SourceContext = T.PlainContext
-token_context A.CallerContext = T.CallerTokenContext
-token_context (A.DefinitionContext(owner, mark)) = T.DefinitionTokenContext(owner, mark)
-token_context (A.FreshContext(mark)) = T.FreshTokenContext(mark)
+token_context (A.CallerContext(origin)) = T.CallerTokenContext(origin)
+token_context (A.DefinitionContext(owner, mark, origin)) = T.DefinitionTokenContext(owner, mark, origin)
+token_context (A.FreshContext(mark, origin)) = T.FreshTokenContext(mark, origin)
 
 parse_fragment : (Int, V.RuntimeValue) -> ServiceOutcome
 parse_fragment (category, arg) = match binary_args(arg) {
@@ -903,7 +927,7 @@ quote_literal (arg, span, mark) = match triple_args(arg) {
     Some((V.VString(tag), V.VString(payload), V.VInt(owner))) => match HT.quotation_kind((tag, payload)) {
         Some(T.EndOfFile) => quote_fragment((Nil, span, 0))
         Some(kind) => {
-            let token = A.SurfaceToken(kind, span, A.DefinitionContext(owner, mark))
+            let token = A.SurfaceToken(kind, span, A.DefinitionContext(owner, mark, None))
             quote_fragment((Cons(token, Nil), span, 1))
         }
         None => bad_argument ()

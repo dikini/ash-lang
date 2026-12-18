@@ -73,9 +73,9 @@ pub type TokenKind =
 
 /// Context attached only when reparsing compiler-generated tokens.
 pub type TokenContext = PlainContext
-    | CallerTokenContext
-    | DefinitionTokenContext(Int, Int)
-    | FreshTokenContext(Int)
+    | CallerTokenContext(Option<(Int, ByteSpan)>)
+    | DefinitionTokenContext(Int, Int, Option<(Int, ByteSpan)>)
+    | FreshTokenContext(Int, Option<(Int, ByteSpan)>)
 
 /// One lexical token and its exact half-open byte span.
 pub type Token = Token(TokenKind, ByteSpan, TokenContext)

@@ -599,7 +599,7 @@ resolve_pat_var (name, env, binders) = {
     let A.SpannedName(w, sp, _) = name
     let (bid, env1) = E.alloc_binder(env)
     let env2 = match find_pat_binder((binders, name)) {
-        Some(prev_sp) => E.add_diag((env1, R.ResolveDiagnostic("resolve.duplicate-pattern-binder", sp, Cons(prev_sp, Nil), w)))
+        Some(prev_sp) => E.add_diag((env1, R.ResolveDiagnostic("pattern.duplicate-binder", sp, Cons(prev_sp, Nil), w)))
         None => env1
     }
     (R.RPatVar(bid, w, sp), Cons(PatBinder(name, bid), binders), env2)
@@ -625,12 +625,12 @@ resolve_unqualified_ctor : (E.ResolveEnv, ID.ConstructorId, A.SpannedName) -> (I
 resolve_unqualified_ctor (env, fallback, lookup_name) = {
     let A.SpannedName(w, nsp, _) = lookup_name
     match E.lookup_named_term((env, lookup_name)) {
-        None => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-name", nsp, Nil, w))))
+        None => (fallback, E.add_named_diag((env, "resolve.unknown-name", lookup_name, Nil, w)))
         Some(entry) => {
             let E.TermEntry(_, target, _, _, _, _) = entry
             match target {
                 E.VConstructor(cid) => (cid, env)
-                _ => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-name", nsp, Nil, w))))
+                _ => (fallback, E.add_named_diag((env, "resolve.unknown-name", lookup_name, Nil, w)))
             }
         }
     }
@@ -638,19 +638,19 @@ resolve_unqualified_ctor (env, fallback, lookup_name) = {
 
 resolve_qualified_ctor : (E.ResolveEnv, ID.ConstructorId, A.SpannedName, A.SpannedName) -> (ID.ConstructorId, E.ResolveEnv)
 resolve_qualified_ctor (env, fallback, lookup_name, member_name) = {
-    let A.SpannedName(al, asp, _) = lookup_name
-    let A.SpannedName(mem, msp, _) = member_name
+    let A.SpannedName(al, _, _) = lookup_name
+    let A.SpannedName(mem, _, _) = member_name
     match E.lookup_named_alias((env, lookup_name)) {
-        None => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-name", asp, Nil, al))))
+        None => (fallback, E.add_named_diag((env, "resolve.unknown-name", lookup_name, Nil, al)))
         Some(al_entry) => {
             let E.AliasEntry(_, summary, _) = al_entry
             match E.summary_find_ctor((summary, mem)) {
-                None => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.unavailable-export", msp, Nil, mem))))
+                None => (fallback, E.add_named_diag((env, "resolve.unavailable-export", member_name, Nil, mem)))
                 Some(ce) => {
                     let ID.ConstructorExport(_, cid, _, accessible, _) = ce
                     match accessible {
                         true => (cid, env)
-                        false => (fallback, E.add_diag((env, R.ResolveDiagnostic("resolve.opaque-constructor", msp, Nil, mem))))
+                        false => (fallback, E.add_named_diag((env, "resolve.opaque-constructor", member_name, Nil, mem)))
                     }
                 }
             }
@@ -818,7 +818,7 @@ resolve_unreserved_term : (A.SpannedName, E.ResolveEnv, Counters) -> (R.Resolved
 resolve_unreserved_term (lookup_name, env, c) = {
     let A.SpannedName(w, sp, _) = lookup_name
     match E.lookup_named_term((env, lookup_name)) {
-        None => (R.RExprUnit(sp), E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-name", sp, Nil, w))), c)
+        None => (R.RExprUnit(sp), E.add_named_diag((env, "resolve.unknown-name", lookup_name, Nil, w)), c)
         Some(entry) => {
             let E.TermEntry(_, target, prov, _, _, _) = entry
             (R.RExprRef(term_target_to_ref((target, prov, sp))), env, c)
@@ -828,46 +828,52 @@ resolve_unreserved_term (lookup_name, env, c) = {
 
 resolve_qualified_term : (A.SpannedName, A.SpannedName, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
 resolve_qualified_term (lookup_name, member_name, qsp, env, c) = {
-    let A.SpannedName(al, asp, _) = lookup_name
-    let A.SpannedName(mem, msp, _) = member_name
+    let A.SpannedName(al, _, _) = lookup_name
     match E.lookup_named_alias((env, lookup_name)) {
-        None => (R.RExprUnit(qsp), E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-name", asp, Nil, al))), c)
+        None => (R.RExprUnit(qsp), E.add_named_diag((env, "resolve.unknown-name", lookup_name, Nil, al)), c)
         Some(al_entry) => {
             let E.AliasEntry(_, summary, al_sp) = al_entry
-            resolve_summary_term((summary, al, al_sp, mem, msp, qsp, env, c))
+            resolve_summary_term((summary, al, al_sp, member_name, qsp, env, c))
         }
     }
 }
 
-resolve_summary_term : (ID.ModuleSummary, String, ByteSpan, String, ByteSpan, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
-resolve_summary_term (summary, al, al_sp, mem, msp, qsp, env, c) = {
+resolve_summary_term : (ID.ModuleSummary, String, ByteSpan, A.SpannedName, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_summary_term (summary, al, al_sp, member_name, qsp, env, c) = {
+    let A.SpannedName(mem, _, _) = member_name
     let prov = R.CompleteImportOrigin(al, al_sp)
     match E.summary_find_global((summary, mem)) {
         Some(ge) => {
             let ID.GlobalExport(_, bid, _) = ge
             (R.RExprRef(R.RefBinder(bid, prov, qsp)), env, c)
         }
-        None => resolve_summary_method_or_ctor((summary, prov, mem, msp, qsp, env, c))
+        None => resolve_summary_method_or_ctor((summary, prov, member_name, qsp, env, c))
     }
 }
 
-resolve_summary_method_or_ctor : (ID.ModuleSummary, R.ImportProvenance, String, ByteSpan, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
-resolve_summary_method_or_ctor (summary, prov, mem, msp, qsp, env, c) = match E.summary_find_method((summary, mem)) {
-    Some(me) => {
-        let ID.MethodExport(_, mid, _, _) = me
-        (R.RExprRef(R.RefMethod(mid, prov, qsp)), env, c)
+resolve_summary_method_or_ctor : (ID.ModuleSummary, R.ImportProvenance, A.SpannedName, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_summary_method_or_ctor (summary, prov, member_name, qsp, env, c) = {
+    let A.SpannedName(mem, _, _) = member_name
+    match E.summary_find_method((summary, mem)) {
+        Some(me) => {
+            let ID.MethodExport(_, mid, _, _) = me
+            (R.RExprRef(R.RefMethod(mid, prov, qsp)), env, c)
+        }
+        None => resolve_summary_ctor((summary, prov, member_name, qsp, env, c))
     }
-    None => resolve_summary_ctor((summary, prov, mem, msp, qsp, env, c))
 }
 
-resolve_summary_ctor : (ID.ModuleSummary, R.ImportProvenance, String, ByteSpan, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
-resolve_summary_ctor (summary, prov, mem, msp, qsp, env, c) = match E.summary_find_ctor((summary, mem)) {
-    None => (R.RExprUnit(qsp), E.add_diag((env, R.ResolveDiagnostic("resolve.unavailable-export", msp, Nil, mem))), c)
-    Some(ce) => {
-        let ID.ConstructorExport(_, cid, _, accessible, _) = ce
-        match accessible {
-            true => (R.RExprRef(R.RefConstructor(cid, prov, qsp)), env, c)
-            false => (R.RExprUnit(qsp), E.add_diag((env, R.ResolveDiagnostic("resolve.opaque-constructor", msp, Nil, mem))), c)
+resolve_summary_ctor : (ID.ModuleSummary, R.ImportProvenance, A.SpannedName, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_summary_ctor (summary, prov, member_name, qsp, env, c) = {
+    let A.SpannedName(mem, _, _) = member_name
+    match E.summary_find_ctor((summary, mem)) {
+        None => (R.RExprUnit(qsp), E.add_named_diag((env, "resolve.unavailable-export", member_name, Nil, mem)), c)
+        Some(ce) => {
+            let ID.ConstructorExport(_, cid, _, accessible, _) = ce
+            match accessible {
+                true => (R.RExprRef(R.RefConstructor(cid, prov, qsp)), env, c)
+                false => (R.RExprUnit(qsp), E.add_named_diag((env, "resolve.opaque-constructor", member_name, Nil, mem)), c)
+            }
         }
     }
 }

@@ -312,7 +312,7 @@ expand_syntax_tokens (exp, args, span, caller, env, st) = {
         Lt => {
             let (mark, updated) = record_expansion((st, sid, span))
             let SyntaxId(owner, _) = sid
-            let context = A.DefinitionContext(owner, mark)
+            let context = A.DefinitionContext(owner, mark, None)
             match rhs {
                 A.SyntaxTemplate(tokens, _) => match Template.render((style, parts, args, tokens, context, span)) {
                     Some(rendered) => (Some(rendered), updated)
@@ -423,9 +423,9 @@ output_tokens (tokens, fallback) = match tokens {
 
 token_context : A.SyntaxContext -> T.TokenContext
 token_context A.SourceContext = T.PlainContext
-token_context A.CallerContext = T.CallerTokenContext
-token_context (A.DefinitionContext(owner, mark)) = T.DefinitionTokenContext(owner, mark)
-token_context (A.FreshContext(mark)) = T.FreshTokenContext(mark)
+token_context (A.CallerContext(origin)) = T.CallerTokenContext(origin)
+token_context (A.DefinitionContext(owner, mark, origin)) = T.DefinitionTokenContext(owner, mark, origin)
+token_context (A.FreshContext(mark, origin)) = T.FreshTokenContext(mark, origin)
 
 capture_list : List<A.SyntaxArg> -> List<Host.Capture>
 capture_list args = match args {

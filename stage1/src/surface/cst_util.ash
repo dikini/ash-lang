@@ -455,9 +455,9 @@ token_view_at pair = match token_at(pair) {
 token_context : T.Token -> A.SyntaxContext
 token_context tok = match T.token_context(tok) {
     T.PlainContext => A.SourceContext
-    T.CallerTokenContext => A.CallerContext
-    T.DefinitionTokenContext(m, expansion) => A.DefinitionContext(m, expansion)
-    T.FreshTokenContext(id) => A.FreshContext(id)
+    T.CallerTokenContext(origin) => A.CallerContext(origin)
+    T.DefinitionTokenContext(m, expansion, origin) => A.DefinitionContext(m, expansion, origin)
+    T.FreshTokenContext(id, origin) => A.FreshContext(id, origin)
 }
 
 pub token_context_at : (List<T.Token>, Int) -> A.SyntaxContext

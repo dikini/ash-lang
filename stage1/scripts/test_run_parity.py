@@ -533,6 +533,10 @@ SYNTAX_CASES = {
         + r'main () = copy "é\r\n\t\0\"\\世界"' + "\n",
         r'"e\u{301}\r\n\t\0\"\\世界" : String',
     ),
+    "constructed-caller-definition-origin": (
+        "import constructed_caller_probe (syntax ref_caller)\nmain : Unit -> Int\nmain () = ref_caller 0\n",
+        "resolve.unknown-name",
+    ),
 }
 
 DECLARATION_CAPTURES = (
@@ -626,11 +630,8 @@ def check_declaration_captures(oracle, candidate, resources):
         path = fixtures / "declaration-service/parse" / (name + ".ash")
         expected = observe([oracle, "oracle", "run"], path, resources)
         actual = observe([candidate, "run"], path, resources)
-        assert expected["exit_code"] == actual["exit_code"] == 1, (expected, actual)
-        assert expected["stdout"] == actual["stdout"] == "", (expected, actual)
-        # Both stages reject at the same origin; the current parser reasons differ.
-        assert actual["diagnostics"] == [dict(expected["diagnostics"][0], reason="parse.expected-form")], (expected, actual)
-        assert expected["diagnostics"][0]["reason"] == "parse.unexpected-token", expected
+        assert expected["exit_code"] == 1 and expected["diagnostics"][0]["reason"] == "parse.unexpected-token", expected
+        assert actual == expected, (path, expected, actual)
         print(f"PASS declaration-parse-{name}")
 
     rejected = resources.run(
@@ -675,6 +676,19 @@ def main():
         (root / "token_copy_forms.ash").write_text(TOKEN_COPY_FORMS)
         (root / "syntax_constructed_ops.ash").write_text(
             (ROOT / "tests/fixtures/surface-macros/syntax_constructed_ops.ash").read_text()
+        )
+        (root / "constructed_caller_probe.ash").write_text(
+            "import @builtin.compiler.syntax as Syntax\n"
+            "missing_in_caller : Unit -> Int\nmissing_in_caller () = 99\n"
+            "pub syntax ref_caller $x:expr => using expand\n"
+            "expand : Syntax.Input -> Syntax.MacroResult ! {Syntax.Ops}\n"
+            "expand input = {\n"
+            "    let origin = Syntax.definition_origin(input)\n"
+            "    match Syntax.caller_identifier(input, \"missing_in_caller\", origin) {\n"
+            "        Syntax.MadeIdentifier(name) => Syntax.Expanded(Syntax.Syntax(Syntax.MoreNodes(Syntax.IdentifierNode(name, origin), Syntax.NoNodes)))\n"
+            "        _ => Syntax.Rejected(Syntax.MacroDiagnostic(\"bad\", origin, Syntax.NoOrigins))\n"
+            "    }\n"
+            "}\n"
         )
         (root / "events.ash").write_text("pub index event R\npub index event S\n")
         (root / "event_facade.ash").write_text("pub import events (R as Renamed)\n")

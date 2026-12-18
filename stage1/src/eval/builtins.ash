@@ -39,7 +39,7 @@ apply_syntax (ordinal, arg, sp, step) = match SH.apply_service((ordinal, arg, st
 
 pub quote_env_entries : V.RuntimeValue -> List<(ID.BinderId, V.RuntimeValue)>
 quote_env_entries input = match input {
-    V.VSyntaxInput(_, span, _, A.DefinitionContext(_, mark), _, _) => {
+    V.VSyntaxInput(_, span, _, A.DefinitionContext(_, mark, _), _, _) => {
         let literal = (ID.syntax_binder(20), V.VBuiltin(V.BQuote(20, span, mark)))
         let join = (ID.syntax_binder(21), V.VBuiltin(V.BQuote(21, span, mark)))
         let protect = (ID.syntax_binder(22), V.VBuiltin(V.BQuote(22, span, mark)))

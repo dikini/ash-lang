@@ -52,18 +52,7 @@ find_definition_view (views, owner) = match views {
 }
 
 same_context : (A.SyntaxContext, A.SyntaxContext) -> Bool
-same_context (left, right) = match (left, right) {
-    (A.SourceContext, A.SourceContext) => true
-    (A.SourceContext, A.CallerContext) => true
-    (A.CallerContext, A.SourceContext) => true
-    (A.CallerContext, A.CallerContext) => true
-    (A.DefinitionContext(owner, mark), A.DefinitionContext(other_owner, other_mark)) => match I.equal((owner, other_owner)) {
-        true => I.equal((mark, other_mark))
-        false => false
-    }
-    (A.FreshContext(mark), A.FreshContext(other_mark)) => I.equal((mark, other_mark))
-    _ => false
-}
+same_context pair = A.same_syntax_context(pair)
 
 pub same_name : (A.SpannedName, A.SpannedName) -> Bool
 same_name (left, right) = {
@@ -143,7 +132,7 @@ define_named_module_type (env, sn, target) = {
     let ordinary = define_module_type((env, name, target, sp, false))
     match context {
         A.SourceContext => ordinary
-        A.CallerContext => ordinary
+        A.CallerContext(_) => ordinary
         _ => push_named_type((ordinary, sn, target))
     }
 }
@@ -155,7 +144,7 @@ define_named_module_term (env, sn, target) = {
     let ordinary = define_module_term((checked, name, target, R.LocalOrigin, sp, false))
     match context {
         A.SourceContext => ordinary
-        A.CallerContext => ordinary
+        A.CallerContext(_) => ordinary
         _ => push_named_term((ordinary, sn, target))
     }
 }
@@ -258,18 +247,21 @@ check_written_term_name (env, sn) = match written_term_conflict((env, sn)) {
 pub lookup_alias : (ResolveEnv, String) -> Option<AliasEntry>
 lookup_alias (ResolveEnv(_, al, _, _, _, _, _, _, _, _, _, _), name) = find_alias((al, name))
 
+pub add_named_diag : (ResolveEnv, String, A.SpannedName, List<ByteSpan>, String) -> ResolveEnv
+add_named_diag (env, reason, name, related, msg) = add_diag((env, R.diag_for_name((reason, name, related, msg))))
+
 pub lookup_named_alias : (ResolveEnv, A.SpannedName) -> Option<AliasEntry>
 lookup_named_alias (env, sn) = {
     let ResolveEnv(_, aliases, _, _, _, _, _, _, _, _, _, views) = env
     let A.SpannedName(name, _, context) = sn
     match context {
         A.SourceContext => find_alias((aliases, name))
-        A.CallerContext => find_alias((aliases, name))
-        A.DefinitionContext(owner, _) => match find_definition_view((views, owner)) {
+        A.CallerContext(_) => find_alias((aliases, name))
+        A.DefinitionContext(owner, _, _) => match find_definition_view((views, owner)) {
             Some(DefinitionView(_, definition_aliases, _, _)) => find_alias((definition_aliases, name))
             None => None
         }
-        A.FreshContext(_) => None
+        A.FreshContext(_, _) => None
     }
 }
 
@@ -295,7 +287,7 @@ lookup_named_type (env, sn) = {
     match find_type((ty, name, context)) {
         Some(entry) => Some(entry)
         None => match context {
-            A.DefinitionContext(owner, _) => match find_definition_view((views, owner)) {
+            A.DefinitionContext(owner, _, _) => match find_definition_view((views, owner)) {
                 Some(DefinitionView(_, _, declaration_types, _)) => find_type((declaration_types, name, A.SourceContext))
                 None => None
             }
@@ -329,7 +321,7 @@ lookup_named_term (env, sn) = {
     match find_term((tm, name, context)) {
         Some(entry) => Some(entry)
         None => match context {
-            A.DefinitionContext(owner, _) => match find_definition_view((views, owner)) {
+            A.DefinitionContext(owner, _, _) => match find_definition_view((views, owner)) {
                 Some(DefinitionView(_, _, _, declaration_terms)) => find_term((declaration_terms, name, A.SourceContext))
                 None => None
             }

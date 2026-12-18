@@ -1,12 +1,20 @@
 //! Spanned resolved surface AST and structured resolution diagnostics (AD-0006).
-import @std.core.option (Option)
+import @std.core.option (Option, None, Some)
 import @std.data.list (List)
 import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 
 /// Structured name-resolution failure independent from diagnostic rendering.
-pub type ResolveDiagnostic = ResolveDiagnostic(String, ByteSpan, List<ByteSpan>, String)
+pub type ResolveDiagnostic =
+    ResolveDiagnostic(String, ByteSpan, List<ByteSpan>, String)
+    | ResolveDiagnosticAt(String, Int, ByteSpan, List<ByteSpan>, String)
+
+pub diag_for_name : (String, A.SpannedName, List<ByteSpan>, String) -> ResolveDiagnostic
+diag_for_name (reason, A.SpannedName(_, sp, ctx), related, msg) = match A.context_diagnostic_origin(ctx) {
+    Some((owner, def_sp)) => ResolveDiagnosticAt(reason, owner, def_sp, related, msg)
+    None => ResolveDiagnostic(reason, sp, related, msg)
+}
 
 /// Exact import provenance for a resolved imported occurrence.
 pub type ImportProvenance =

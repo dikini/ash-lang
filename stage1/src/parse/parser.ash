@@ -34,7 +34,13 @@ pub parse_pattern_fragment : (T.Lexed, SE.MatcherEnv) -> C.Parsed
 parse_pattern_fragment (lexed, env) = parse_fragment((lexed, env, pattern))
 
 pub parse_declaration_fragment : (T.Lexed, SE.MatcherEnv) -> C.Parsed
-parse_declaration_fragment (lexed, env) = parse_fragment((lexed, env, declaration))
+parse_declaration_fragment (lexed, env) = parse_fragment((lexed, env, declaration_fragment))
+
+declaration_fragment : State -> State
+declaration_fragment s = match at((s, "EndOfFile")) {
+    true => error((s, "parse.unexpected-token"))
+    false => declaration(s)
+}
 
 parse_fragment : (T.Lexed, SE.MatcherEnv, State -> State) -> C.Parsed
 parse_fragment (T.Lexed(tokens, diags), env, category) = {
@@ -43,7 +49,7 @@ parse_fragment (T.Lexed(tokens, diags), env, category) = {
     let s = optional((s, "LineEnd"))
     let s = match remaining_tokens(s) {
         Cons(_, Nil) => module_end(s)
-        _ => finish(rest_error(report((s, C.ExpectEndOfFile))))
+        _ => finish(rest_error(error((s, "parse.unexpected-token"))))
     }
     check_quotes(result((s, tokens, diags)))
 }
@@ -823,7 +829,10 @@ matcher_categories () = IM.Categories(capture_category, starts_capture)
 
 capture_category : (State, A.SyntaxCaptureCategory, Bool) -> State
 capture_category (s, category, allow_suffix) = match category {
-    A.CaptureExpr => expression_with_suffix((s, allow_suffix))
+    A.CaptureExpr => match IM.at_capture_stop(s) {
+        true => report((s, C.ExpectExpression))
+        false => expression_with_suffix((s, allow_suffix))
+    }
     A.CaptureType => match IM.at_capture_stop(s) {
         true => report((s, C.ExpectType))
         false => type_expr(s)

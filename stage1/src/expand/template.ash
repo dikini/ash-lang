@@ -68,7 +68,13 @@ substitute : (List<A.SurfaceToken>, List<Binding>, A.SyntaxContext, ByteSpan) ->
 substitute (tokens, bindings, context, span) = match tokens {
     Nil => Some(Nil)
     Cons(A.SurfaceToken(T.Dollar, _, _), rest) => substitute_dollar((rest, bindings, context, span))
-    Cons(A.SurfaceToken(kind, _, _), rest) => add_tokens((Cons(A.SurfaceToken(kind, span, context), Nil), substitute((rest, bindings, context, span))))
+    Cons(A.SurfaceToken(kind, tok_span, _), rest) => add_tokens((Cons(A.SurfaceToken(kind, span, literal_context((context, tok_span))), Nil), substitute((rest, bindings, context, span))))
+}
+
+literal_context : (A.SyntaxContext, ByteSpan) -> A.SyntaxContext
+literal_context (context, tok_span) = match context {
+    A.DefinitionContext(owner, mark, _) => A.DefinitionContext(owner, mark, Some((owner, tok_span)))
+    _ => context
 }
 
 substitute_dollar : (List<A.SurfaceToken>, List<Binding>, A.SyntaxContext, ByteSpan) -> Option<List<A.SurfaceToken>>

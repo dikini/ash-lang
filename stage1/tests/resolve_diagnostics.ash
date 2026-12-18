@@ -32,7 +32,10 @@ list_has_reason : (List<R.ResolveDiagnostic>, String) -> Bool
 list_has_reason (diags, expected) = match diags {
     Nil => false
     Cons(d, rest) => {
-        let R.ResolveDiagnostic(r, _, _, _) = d
+        let r = match d {
+            R.ResolveDiagnostic(code, _, _, _) => code
+            R.ResolveDiagnosticAt(code, _, _, _, _) => code
+        }
         match S.equal((r, expected)) {
             true => true
             false => list_has_reason((rest, expected))

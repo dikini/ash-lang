@@ -1,4 +1,5 @@
 //! Bidirectional typechecker and typed Core elaborator over ResolvedModule (AD-0006, AD-0007).
+import @builtin.string as S
 import @builtin.integer as I
 import @std.core.ord (sub_int)
 import @std.core.option (Option, None, Some)
@@ -398,6 +399,34 @@ wrap_pat_lambda_eff (st, cp, body, eff, sp, origin) = {
 
 // --- Blocks, let, let rec, local newtype, lexical evidence, assume ---
 
+check_let_initializer : (E.TypeEnv, E.CheckState, R.ResolvedExpr, T.Ty) -> (C.CoreExpr, E.CheckState)
+check_let_initializer (env, st, rhs, expected) = {
+    let before = length(E.state_diags(st))
+    let (c_rhs, st1) = check_expr((env, st, rhs, expected))
+    match I.equal((before, length(E.state_diags(st1)))) {
+        true => (c_rhs, st1)
+        false => (c_rhs, retag_top_binding_initializer((st1, expression_span(rhs))))
+    }
+}
+
+span_matches : (ByteSpan, ByteSpan) -> Bool
+span_matches (ByteSpan(s1, e1), ByteSpan(s2, e2)) = match I.equal((s1, s2)) {
+    true => I.equal((e1, e2))
+    false => false
+}
+
+retag_top_binding_initializer : (E.CheckState, ByteSpan) -> E.CheckState
+retag_top_binding_initializer (st, target) = {
+    let E.CheckState(mid, sub, nm, nb, wanted, diags, ua, effects) = st
+    match diags {
+        Cons(T.TypeDiagnostic(code, sp, rel, exp, found, help), rest) => match (S.equal((code, "type.mismatch")), span_matches((sp, target))) {
+            (true, true) => E.CheckState(mid, sub, nm, nb, wanted, Cons(T.TypeDiagnostic("type.binding-initializer", sp, rel, exp, found, help), rest), ua, effects)
+            _ => st
+        }
+        Nil => st
+    }
+}
+
 synth_block : (E.TypeEnv, E.CheckState, List<R.ResolvedBlockItem>, R.ResolvedExpr, ByteSpan, Option<T.Ty>) -> (C.CoreExpr, E.CheckState)
 synth_block (env, st, items, final_e, sp, exp_opt) = match items {
     Nil => match exp_opt {
@@ -412,7 +441,7 @@ synth_block_item (env, st, item, rest, final_e, sp, exp_opt) = match item {
     R.RBlockLet(pat, ann_opt, rhs, item_sp) => {
         let (c_rhs, st1) = match ann_opt {
             None => synth_expr((env, st, rhs))
-            Some(rty) => check_expr((env, st, rhs, U.resolved_to_ty(rty)))
+            Some(rty) => check_let_initializer((env, st, rhs, U.resolved_to_ty(rty)))
         }
         let rhs_ty = U.apply_subst_ty((E.state_subst(st1), C.core_expr_ty(c_rhs)))
         let (c_pat, binds, st2) = P.check_pattern((env, st1, pat, rhs_ty, C.OriginLetBinding))
@@ -1753,7 +1782,7 @@ cps_block_let (env, st, pat, ann_opt, rhs, isp, rest, final_e, exp_ty, ctx, k, s
         false => {
             let (c_rhs, st1) = match ann_opt {
                 None => synth_expr((env, st, rhs))
-                Some(rty) => check_expr((env, st, rhs, U.resolved_to_ty(rty)))
+                Some(rty) => check_let_initializer((env, st, rhs, U.resolved_to_ty(rty)))
             }
             let rhs_ty = U.apply_subst_ty((E.state_subst(st1), C.core_expr_ty(c_rhs)))
             let (c_pat, binds, st2) = P.check_pattern((env, st1, pat, rhs_ty, C.OriginLetBinding))

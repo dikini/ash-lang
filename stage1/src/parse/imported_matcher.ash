@@ -128,10 +128,19 @@ matches_parts (s, parts, boundary, allow_suffix, categories) = match parts {
             let s = match_part((s, part, rest, boundary, allow_suffix, categories))
             match I.equal((diagnostic_count(s), count)) {
                 true => matches_parts((s, rest, boundary, allow_suffix, categories))
-                false => s
+                false => continue_after_part_diag((s, part, rest, boundary, allow_suffix, categories))
             }
         }
     }
+}
+
+continue_after_part_diag : (State, A.SyntaxMatcherPart, List<A.SyntaxMatcherPart>, List<T.TokenKind>, Bool, Categories) -> State
+continue_after_part_diag (s, part, rest, boundary, allow_suffix, categories) = match part {
+    A.MatcherCapture(_, _, _) => match kind_in((PS.current_kind(s), matcher_follow((rest, boundary)))) {
+        true => matches_parts((s, rest, boundary, allow_suffix, categories))
+        false => s
+    }
+    _ => s
 }
 
 last_part : List<A.SyntaxMatcherPart> -> Bool
