@@ -4080,7 +4080,10 @@ fn recursive_binding_member(parser: &mut Parser<'_>) {
     parser.start(NodeKind::RecursiveBindingMember);
     let recovery_start = parser.pending_recovery_count();
     let splice = parser.in_template && parser.at(&TokenKind::Dollar);
-    if !splice && !matches!(parser.current(), Some(TokenKind::Identifier(_))) {
+    if !splice
+        && (!matches!(parser.current(), Some(TokenKind::Identifier(_)))
+            || parser.at_macro_fragment())
+    {
         if let Some(primary) = parser.current_span()
             && let Some(diagnostic) = parser.report_at(
                 ParseReason::ExpectedRecursiveMember,

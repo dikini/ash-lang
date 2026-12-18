@@ -340,7 +340,7 @@ finish_transformer : (V.EvalOutcome, ByteSpan, ByteSpan, String, A.SyntaxContext
 finish_transformer (outcome, span, definition, file, context, st) = match outcome {
     V.EvalFailed(_, _, _) => (None, add_diag((st, SyntaxDiagnostic("syntax.transformer-failed", span, Nil))))
     V.EvalOk(value, _, _) => match Host.decode_result((value, span, context)) {
-        Host.HostExpanded(tokens) => (Some(tokens), st)
+        Host.HostExpanded(tokens) => (Some(tokens), record_token_owners((tokens, span, st)))
         Host.HostAuthoredRejection(message, primary, from_definition, related) => {
             let provider = match from_definition {
                 true => Some(file)
@@ -349,6 +349,19 @@ finish_transformer (outcome, span, definition, file, context, st) = match outcom
             (None, add_diag((st, SE.SyntaxAuthoredDiagnostic(message, provider, primary, related))))
         }
         Host.HostRejected(reason, primary) => (None, add_diag((st, transformer_diagnostic((reason, primary, file, definition, span)))))
+    }
+}
+
+record_token_owners : (List<A.SurfaceToken>, ByteSpan, ExpandState) -> ExpandState
+record_token_owners (tokens, span, st) = match tokens {
+    Nil => st
+    Cons(A.SurfaceToken(_, _, ctx), rest) => match ctx {
+        A.DefinitionContext(owner, _, _) => {
+            let ExpandState(next, records, diags, modules) = st
+            let st1 = ExpandState(next, Cons(ExpansionRecord(SyntaxId(owner, 0), 0, span), records), diags, modules)
+            record_token_owners((rest, span, st1))
+        }
+        _ => record_token_owners((rest, span, st))
     }
 }
 
@@ -361,8 +374,14 @@ expand_generated_expression (tokens, span, env, st, provider) = {
     let parsed = parse_expression_fragment((lexed, env))
     match project_expression_fragment(parsed) {
         Some(expr) => expand_expr((expr, env, st))
-        None => (A.ExprUnit(span), add_diag((st, generated_expression_failure((parsed, tokens, span, provider)))))
+        None => (A.ExprUnit(span), add_diags((st, generated_expression_failures((parsed, tokens, span, provider)))))
     }
+}
+
+add_diags : (ExpandState, List<SyntaxDiagnostic>) -> ExpandState
+add_diags (st, ds) = match ds {
+    Nil => st
+    Cons(d, rest) => add_diags((add_diag((st, d)), rest))
 }
 
 expansion_definition : (SyntaxExport, ExpandState) -> Option<(String, ByteSpan)>
@@ -375,21 +394,28 @@ expansion_definition (exp, st) = {
     }
 }
 
-generated_expression_failure : (CST.Parsed, List<A.SurfaceToken>, ByteSpan, Option<(String, ByteSpan)>) -> SyntaxDiagnostic
-generated_expression_failure (parsed, tokens, invocation, provider) = {
+generated_expression_failures : (CST.Parsed, List<A.SurfaceToken>, ByteSpan, Option<(String, ByteSpan)>) -> List<SyntaxDiagnostic>
+generated_expression_failures (parsed, tokens, invocation, provider) = {
     let CST.Parsed(_, _, diags, _, _) = parsed
     match diags {
-        Nil => SyntaxDiagnostic("syntax.invalid-output", invocation, Nil)
-        Cons(CST.ParseDiagnostic(reason, span, _, found, _, _), _) => {
-            let primary = match found {
-                Some(T.EndOfFile) => final_output_span((tokens, span))
-                _ => span
-            }
-            match provider {
-                None => SyntaxDiagnostic(reason, primary, Nil)
-                Some((file, definition)) => transformer_diagnostic((reason, primary, file, definition, invocation))
-            }
+        Nil => Cons(SyntaxDiagnostic("syntax.invalid-output", invocation, Nil), Nil)
+        Cons(_, _) => map_parse_diagnostics((diags, tokens, invocation, provider))
+    }
+}
+
+map_parse_diagnostics : (List<CST.ParseDiagnostic>, List<A.SurfaceToken>, ByteSpan, Option<(String, ByteSpan)>) -> List<SyntaxDiagnostic>
+map_parse_diagnostics (diags, tokens, invocation, provider) = match diags {
+    Nil => Nil
+    Cons(CST.ParseDiagnostic(reason, span, _, found, _, _), rest) => {
+        let primary = match found {
+            Some(T.EndOfFile) => final_output_span((tokens, span))
+            _ => span
         }
+        let diag = match provider {
+            None => SyntaxDiagnostic(reason, primary, Nil)
+            Some((file, definition)) => transformer_diagnostic((reason, primary, file, definition, invocation))
+        }
+        Cons(diag, map_parse_diagnostics((rest, tokens, invocation, provider)))
     }
 }
 

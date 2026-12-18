@@ -390,7 +390,7 @@
       "id": "entry_recursive_bad_binder",
       "entry": "tests/fixtures/surface-macros/entry_recursive_bad_binder.ash",
       "roots": [],
-      "expected_exit": 2
+      "expected_exit": 1
     },
     {
       "id": "entry_recursive_fresh",

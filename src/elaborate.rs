@@ -18483,7 +18483,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 };
                 let origin = Origin::Related {
                     primary: Box::new(Origin::Source(whole_span)),
-                    related: vec![operator_span],
+                    related: [operator_span]
+                        .into_iter()
+                        .filter(|span| span.source() == whole_span.source())
+                        .collect(),
                 };
                 let effects = self.union_effects(&left.effects, &right.effects, whole_span)?;
                 let node =
@@ -20218,7 +20221,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let core_effects = self.core_effect_row(&effects)?;
         let origin = Origin::Related {
             primary: Box::new(Origin::Source(whole_span)),
-            related: vec![function_span, argument_span],
+            related: [function_span, argument_span]
+                .into_iter()
+                .filter(|span| span.source() == whole_span.source())
+                .collect(),
         };
         if let Some(index) = quote_site {
             let site = self.quote_sites.get(index).ok_or_else(invalid_state)?;
@@ -32009,8 +32015,13 @@ fn case_error(
 }
 
 fn binding_origin(binding: &ResolvedBinding) -> Origin {
-    let mut related = vec![binding.initializer.span];
-    if let Some(annotation) = &binding.annotation {
+    let mut related = Vec::new();
+    if binding.initializer.span.source() == binding.span.source() {
+        related.push(binding.initializer.span);
+    }
+    if let Some(annotation) = &binding.annotation
+        && annotation.span.source() == binding.span.source()
+    {
         related.push(annotation.span);
     }
     Origin::Generated {
@@ -32027,6 +32038,7 @@ fn recursive_group_origin(group: &ResolvedRecursiveGroup) -> Origin {
         .members
         .iter()
         .flat_map(|member| [member.span, member.annotation.span, member.initializer.span])
+        .filter(|span| span.source() == group.span.source())
         .collect();
     Origin::Generated {
         cause: Box::new(Origin::Related {
@@ -32348,7 +32360,7 @@ fn operational_origin(
 ) -> Origin {
     Origin::Related {
         primary: Box::new(Origin::Source(definition_span)),
-        related: vec![
+        related: [
             operational.header.span,
             operational
                 .header
@@ -32359,7 +32371,10 @@ fn operational_origin(
                 }),
             operational.header.result_type.span,
             operational.body.span,
-        ],
+        ]
+        .into_iter()
+        .filter(|span| span.source() == definition_span.source())
+        .collect(),
     }
 }
 
@@ -32369,7 +32384,10 @@ fn anonymous_function_origin(
 ) -> Origin {
     Origin::Related {
         primary: Box::new(Origin::Source(expression_span)),
-        related: vec![function.pattern.span, function.body.span],
+        related: [function.pattern.span, function.body.span]
+            .into_iter()
+            .filter(|span| span.source() == expression_span.source())
+            .collect(),
     }
 }
 

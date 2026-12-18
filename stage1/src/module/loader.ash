@@ -508,18 +508,10 @@ check_resolved_one : (String, R.ResolvedModule, List<E.CheckedModuleExport>, FM.
 check_resolved_one (file_path, rmod, checked_deps, nt, surface, context, matcher, view, owners) = {
     let R.ResolvedModule(_, rdecls, _, _, _, _) = rmod
     let nt2 = collect_decl_names((rdecls, nt))
-    let A.SurfaceModule(_, surface_decls, _) = surface
-    match MC.check_resolved_module_with_syntax((source_module(context), rmod, checked_deps, owners, publishes_syntax(surface_decls))) {
+    match MC.check_resolved_module_with_syntax((source_module(context), rmod, checked_deps, owners, true)) {
         MC.CheckFailed(tds) => CompileOneErr(type_diags_to_load((file_path, context, nt2, tds)))
         MC.Checked(exp) => admit_checked_source((file_path, rdecls, surface, exp, nt2, context, checked_deps, matcher, view))
     }
-}
-
-publishes_syntax : List<A.Decl> -> Bool
-publishes_syntax decls = match decls {
-    Nil => false
-    Cons(A.DeclSyntax(A.Public, _, _, _, _, _), _) => true
-    Cons(_, rest) => publishes_syntax(rest)
 }
 
 source_module : DR.SourceContext -> H.CanonicalModulePath

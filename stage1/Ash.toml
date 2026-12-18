@@ -50,6 +50,7 @@ entries = [
     "tests/types_patterns_coverage.ash",
     "tests/props_pattern_coverage.ash",
     "tests/types_constraints.ash",
+    "tests/types_lexical_evidence.ash",
     "tests/types_scopes.ash",
     "tests/types_assumes.ash",
     "tests/types_multimodule_link.ash",

@@ -2623,6 +2623,21 @@ impl Parser<'_> {
         }
     }
 
+    pub(crate) fn at_macro_fragment(&self) -> bool {
+        self.macro_nodes
+            .and_then(|nodes| nodes.get(&self.position))
+            .is_some_and(|node| {
+                matches!(
+                    node,
+                    crate::syntax::MacroOutputNode::Expression(..)
+                        | crate::syntax::MacroOutputNode::ForwardedExpression(..)
+                        | crate::syntax::MacroOutputNode::ForwardedType(..)
+                        | crate::syntax::MacroOutputNode::ForwardedPattern(..)
+                        | crate::syntax::MacroOutputNode::ForwardedDeclaration(..)
+                )
+            })
+    }
+
     fn at_forwarded_declaration(&self) -> bool {
         matches!(
             self.declaration_output_nodes

@@ -1894,7 +1894,7 @@ fn same_spelled_recursive_binders_keep_distinct_contexts() {
 fn recursive_binder_splice_requires_an_identifier_capture() {
     let failure = compile_path(fixture("template-recursive/invalid.ash")).unwrap_err();
     assert!(failure.graph_failure().is_none(), "{failure:?}");
-    assert_eq!(failure.reason_code(), "resolve.internal-state");
+    assert_eq!(failure.reason_code(), "parse.expected-recursive-member");
 }
 
 #[test]

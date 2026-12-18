@@ -505,9 +505,9 @@ read_origins_step (origins, acc, fuel) = match origins {
 
 // Walk syntax output with an explicit work list and one shared node/token budget.
 type OutputWork =
-    WorkSyntax(V.RuntimeValue, A.SyntaxContext)
-    | WorkNodes(V.RuntimeValue, A.SyntaxContext)
-    | WorkNode(V.RuntimeValue, A.SyntaxContext)
+    WorkSyntax(V.RuntimeValue, A.SyntaxContext, Int)
+    | WorkNodes(V.RuntimeValue, A.SyntaxContext, Int)
+    | WorkNode(V.RuntimeValue, A.SyntaxContext, Int)
     | WorkTokens(List<A.SurfaceToken>)
     | WorkToken(A.SurfaceToken)
 
@@ -515,7 +515,7 @@ type Flattened = Flat(List<A.SurfaceToken>)
     | FlatFailure(String)
 
 flatten_syntax : (V.RuntimeValue, A.SyntaxContext) -> Flattened
-flatten_syntax (tree, context) = flatten_output((Cons(WorkSyntax(tree, context), Nil), Nil, 16384))
+flatten_syntax (tree, context) = flatten_output((Cons(WorkSyntax(tree, context, 0), Nil), Nil, 16384))
 
 flatten_output : (List<OutputWork>, List<A.SurfaceToken>, Int) -> Flattened
 flatten_output (work, acc, fuel) = match work {
@@ -533,32 +533,32 @@ flatten_step (item, rest, acc, fuel) = match item {
         Nil => flatten_output((rest, acc, fuel))
         Cons(first, more) => flatten_output((Cons(WorkTokens(more), rest), Cons(first, acc), fuel))
     }
-    WorkSyntax(tree, context) => flatten_wrapper((tree, context, rest, acc, fuel))
-    WorkNodes(nodes, context) => flatten_nodes((nodes, context, rest, acc, fuel))
-    WorkNode(node, context) => flatten_node((node, context, rest, acc, fuel))
+    WorkSyntax(tree, context, depth) => flatten_wrapper((tree, context, depth, rest, acc, fuel))
+    WorkNodes(nodes, context, depth) => flatten_nodes((nodes, context, depth, rest, acc, fuel))
+    WorkNode(node, context, depth) => flatten_node((node, context, depth, rest, acc, fuel))
 }
 
 invalid_output : Unit -> Flattened
 invalid_output () = FlatFailure("syntax.invalid-output")
 
-flatten_wrapper : (V.RuntimeValue, A.SyntaxContext, List<OutputWork>, List<A.SurfaceToken>, Int) -> Flattened
-flatten_wrapper (tree, context, rest, acc, fuel) = match tree {
+flatten_wrapper : (V.RuntimeValue, A.SyntaxContext, Int, List<OutputWork>, List<A.SurfaceToken>, Int) -> Flattened
+flatten_wrapper (tree, context, depth, rest, acc, fuel) = match tree {
     V.VConstructor(cid, Some(nodes)) => match tag_is((cid, 10, 0)) {
-        true => flatten_output((Cons(WorkNodes(nodes, context), rest), acc, fuel))
+        true => flatten_output((Cons(WorkNodes(nodes, context, depth), rest), acc, fuel))
         false => invalid_output ()
     }
     _ => invalid_output ()
 }
 
-flatten_nodes : (V.RuntimeValue, A.SyntaxContext, List<OutputWork>, List<A.SurfaceToken>, Int) -> Flattened
-flatten_nodes (nodes, context, rest, acc, fuel) = match nodes {
+flatten_nodes : (V.RuntimeValue, A.SyntaxContext, Int, List<OutputWork>, List<A.SurfaceToken>, Int) -> Flattened
+flatten_nodes (nodes, context, depth, rest, acc, fuel) = match nodes {
     V.VConstructor(cid, None) => match tag_is((cid, 11, 0)) {
         true => flatten_output((rest, acc, fuel))
         false => invalid_output ()
     }
     V.VConstructor(cid, Some(pair)) => match tag_is((cid, 11, 1)) {
         true => match binary_args(pair) {
-            Some((node, tail)) => flatten_output((Cons(WorkNode(node, context), Cons(WorkNodes(tail, context), rest)), acc, fuel))
+            Some((node, tail)) => flatten_output((Cons(WorkNode(node, context, depth), Cons(WorkNodes(tail, context, depth), rest)), acc, fuel))
             _ => invalid_output ()
         }
         false => invalid_output ()
@@ -566,16 +566,34 @@ flatten_nodes (nodes, context, rest, acc, fuel) = match nodes {
     _ => invalid_output ()
 }
 
-flatten_node : (V.RuntimeValue, A.SyntaxContext, List<OutputWork>, List<A.SurfaceToken>, Int) -> Flattened
-flatten_node (node, context, rest, acc, fuel) = match node {
+flatten_node : (V.RuntimeValue, A.SyntaxContext, Int, List<OutputWork>, List<A.SurfaceToken>, Int) -> Flattened
+flatten_node (node, context, depth, rest, acc, fuel) = match node {
     V.VConstructor(cid, Some(payload)) => match ordinal_of((cid, 12)) {
-        Some(ordinal) => match node_items((ordinal, payload, context)) {
-            Some(items) => flatten_output((push_items((reverse(items), rest)), acc, fuel))
-            None => invalid_output ()
-        }
+        Some(ordinal) => flatten_node_ordinal((ordinal, payload, context, depth, rest, acc, fuel))
         None => invalid_output ()
     }
     _ => invalid_output ()
+}
+
+flatten_node_ordinal : (Int, V.RuntimeValue, A.SyntaxContext, Int, List<OutputWork>, List<A.SurfaceToken>, Int) -> Flattened
+flatten_node_ordinal (ordinal, payload, context, depth, rest, acc, fuel) = match I.equal((ordinal, 2)) {
+    true => flatten_group_node((payload, context, depth, rest, acc, fuel))
+    false => match node_items((ordinal, payload, context)) {
+        Some(items) => flatten_output((push_items((reverse(items), rest)), acc, fuel))
+        None => invalid_output ()
+    }
+}
+
+flatten_group_node : (V.RuntimeValue, A.SyntaxContext, Int, List<OutputWork>, List<A.SurfaceToken>, Int) -> Flattened
+flatten_group_node (payload, context, depth, rest, acc, fuel) = {
+    let next_depth = I.add((depth, 1))
+    match compare_int((next_depth, 129)) {
+        Lt => match explicit_group((payload, context, next_depth)) {
+            Some(items) => flatten_output((push_items((reverse(items), rest)), acc, fuel))
+            None => invalid_output ()
+        }
+        _ => FlatFailure("syntax.transformer-failed")
+    }
 }
 
 push_items : (List<OutputWork>, List<OutputWork>) -> List<OutputWork>
@@ -585,12 +603,9 @@ push_items (items, rest) = match items {
 }
 
 node_items : (Int, V.RuntimeValue, A.SyntaxContext) -> Option<List<OutputWork>>
-node_items (ordinal, payload, context) = match I.equal((ordinal, 2)) {
-    true => explicit_group((payload, context))
-    false => match binary_args(payload) {
-        Some((value, V.VSyntaxOrigin(V.SyntaxOrigin(span, _, _, _, _)))) => node_pair((ordinal, value, span, context))
-        _ => None
-    }
+node_items (ordinal, payload, context) = match binary_args(payload) {
+    Some((value, V.VSyntaxOrigin(V.SyntaxOrigin(span, _, _, _, _)))) => node_pair((ordinal, value, span, context))
+    _ => None
 }
 
 node_pair : (Int, V.RuntimeValue, ByteSpan, A.SyntaxContext) -> Option<List<OutputWork>>
@@ -644,20 +659,20 @@ fragment_start category = match I.equal((category, 0)) {
     }
 }
 
-explicit_group : (V.RuntimeValue, A.SyntaxContext) -> Option<List<OutputWork>>
-explicit_group (arg, context) = match triple_args(arg) {
+explicit_group : (V.RuntimeValue, A.SyntaxContext, Int) -> Option<List<OutputWork>>
+explicit_group (arg, context, depth) = match triple_args(arg) {
     Some((V.VConstructor(cid, None), tree, V.VSyntaxOrigin(V.SyntaxOrigin(span, _, _, _, _)))) => match ordinal_of((cid, 13)) {
-        Some(ordinal) => delimiter_items((ordinal, tree, span, context))
+        Some(ordinal) => delimiter_items((ordinal, tree, span, context, depth))
         None => None
     }
     _ => None
 }
 
-delimiter_items : (Int, V.RuntimeValue, ByteSpan, A.SyntaxContext) -> Option<List<OutputWork>>
-delimiter_items (ordinal, tree, span, context) = match I.equal((ordinal, 0)) {
-    true => Some(group_items((false, WorkSyntax(tree, context), span)))
+delimiter_items : (Int, V.RuntimeValue, ByteSpan, A.SyntaxContext, Int) -> Option<List<OutputWork>>
+delimiter_items (ordinal, tree, span, context, depth) = match I.equal((ordinal, 0)) {
+    true => Some(group_items((false, WorkSyntax(tree, context, depth), span)))
     false => match I.equal((ordinal, 1)) {
-        true => Some(group_items((true, WorkSyntax(tree, context), span)))
+        true => Some(group_items((true, WorkSyntax(tree, context, depth), span)))
         false => None
     }
 }

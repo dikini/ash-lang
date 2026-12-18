@@ -537,6 +537,14 @@ SYNTAX_CASES = {
         "import constructed_caller_probe (syntax ref_caller)\nmain : Unit -> Int\nmain () = ref_caller 0\n",
         "resolve.unknown-name",
     ),
+    "helper-owned-quotation-private-access": (
+        "import helper_quote_macro (syntax use_helper)\nmain : Unit -> Int\nmain () = {\n    let x = use_helper 0\n    x\n}\n",
+        "42 : Int",
+    ),
+    "helper-owned-quotation-direct-private-rejected": (
+        "import helper_quote_provider (emit)\nmain : Unit -> Int\nmain () = private_value ()\n",
+        "resolve.unknown-name",
+    ),
 }
 
 DECLARATION_CAPTURES = (
@@ -688,6 +696,22 @@ def main():
             "        Syntax.MadeIdentifier(name) => Syntax.Expanded(Syntax.Syntax(Syntax.MoreNodes(Syntax.IdentifierNode(name, origin), Syntax.NoNodes)))\n"
             "        _ => Syntax.Rejected(Syntax.MacroDiagnostic(\"bad\", origin, Syntax.NoOrigins))\n"
             "    }\n"
+            "}\n"
+        )
+        (root / "helper_quote_provider.ash").write_text(
+            "import @builtin.compiler.syntax as Syntax\n"
+            "private_value : Unit -> Int\nprivate_value () = 42\n"
+            "pub emit : Unit -> Syntax.ExpressionFragment\n"
+            "emit () = syntax { private_value () }\n"
+        )
+        (root / "helper_quote_macro.ash").write_text(
+            "import @builtin.compiler.syntax as Syntax\n"
+            "import helper_quote_provider (emit)\n"
+            "pub syntax use_helper $x:expr => using expand\n"
+            "expand : Syntax.Input -> Syntax.MacroResult ! {Syntax.Ops}\n"
+            "expand input = {\n"
+            "    let origin = Syntax.invocation_origin(input)\n"
+            "    Syntax.Expanded(Syntax.Syntax(Syntax.MoreNodes(Syntax.ExpressionNode(emit (), origin), Syntax.NoNodes)))\n"
             "}\n"
         )
         (root / "events.ash").write_text("pub index event R\npub index event S\n")
