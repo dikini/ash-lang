@@ -229,9 +229,16 @@ pub type LawInstance = LawInstance(NameRef, List<TypeExpr>, List<Expr>, ByteSpan
 /// One arm of a logical `match` proposition.
 pub type PropArm = PropArm(Pattern, Proposition, ByteSpan)
 
+/// Comparison operator inside a logical proposition atom (`=`, `<`, `<=`).
+pub type PropCmpOp =
+    CmpEq
+    | CmpLt
+    | CmpLe
+
 /// Surface propositions for contracts, laws, and block assumptions.
 pub type Proposition =
     PropAtom(Expr, ByteSpan)
+    | PropCompare(PropCmpOp, Expr, Expr, ByteSpan)
     | PropLaw(LawInstance, ByteSpan)
     | PropAnd(Proposition, Proposition, ByteSpan)
     | PropOr(Proposition, Proposition, ByteSpan)
@@ -243,8 +250,8 @@ pub type Proposition =
 /// One fixed-effect contract slot `E : T`.
 pub type FixedEffectSlot = FixedEffectSlot(EffectInstance, TypeExpr, ByteSpan)
 
-/// Callable contract clauses (`requires`, `ensures`, `using (...) answering ...`).
-pub type Contract = Contract(Option<Proposition>, Option<Proposition>, List<FixedEffectSlot>, Option<TypeExpr>)
+/// Callable contract clauses (`requires`, `ensures` with optional `by unsafe assume`, `using (...) answering ...`).
+pub type Contract = Contract(Option<Proposition>, Option<(Proposition, Bool)>, List<FixedEffectSlot>, Option<TypeExpr>)
 
 /// One equational clause `name pat1 ... = expr`.
 pub type Equation = Equation(SpannedName, List<Pattern>, Expr, ByteSpan)
@@ -315,6 +322,6 @@ pub type Decl =
     | DeclForeignAbstract(Visibility, SpannedName, List<TypeParam>, ByteSpan)
     | DeclIndex(Visibility, SpannedName, Bool, ByteSpan)
     | DeclLaw(Visibility, SpannedName, List<TypeParam>, List<TypedBinder>, Proposition, ByteSpan)
-    | DeclLawProof(Visibility, SpannedName, LawInstance, List<SpannedName>, ByteSpan)
+    | DeclLawProof(Visibility, SpannedName, Bool, LawInstance, List<SpannedName>, ByteSpan)
     | DeclSyntax(Visibility, SyntaxStyle, SpannedName, List<SyntaxMatcherPart>, SyntaxRhs, ByteSpan)
     | DeclSyntaxInvocation(SpannedName, List<SyntaxArg>, ByteSpan)

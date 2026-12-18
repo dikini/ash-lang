@@ -48,6 +48,12 @@ pub type TypeVariableId = TypeVariableId(ModuleId, Int)
 /// Stable law declaration identity.
 pub type LawId = LawId(ModuleId, Int)
 
+pub law_id_equal : (LawId, LawId) -> Bool
+law_id_equal (LawId(m1, o1), LawId(m2, o2)) = match module_id_equal((m1, m2)) {
+    true => I.equal((o1, o2))
+    false => false
+}
+
 /// Resolved kind of a type parameter or nominal constructor.
 pub type ResolvedKind =
     RKindType

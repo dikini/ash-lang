@@ -374,13 +374,19 @@ type_diags_to_load (path, context, names, ds) = match ds {
     }
 }
 
+val_err_to_load : (String, Val.CoreValidationError) -> LoadDiagnostic
+val_err_to_load (path, Val.CoreValidationError(reason, sp, _)) = match S.equal((reason, "core.assumed-denied")) {
+    true => LoadDiagnostic("contract.assumed", "source", Some((path, sp)))
+    false => match S.equal((reason, "contract.assumed")) {
+        true => LoadDiagnostic("contract.assumed", "source", Some((path, sp)))
+        false => LoadDiagnostic(reason, "compiler", Some((path, sp)))
+    }
+}
+
 val_errs_to_load : (String, List<Val.CoreValidationError>) -> List<LoadDiagnostic>
 val_errs_to_load (path, es) = match es {
     Nil => Nil
-    Cons(e, rest) => {
-        let Val.CoreValidationError(reason, sp, _) = e
-        Cons(LoadDiagnostic(reason, "compiler", Some((path, sp))), val_errs_to_load((path, rest)))
-    }
+    Cons(e, rest) => Cons(val_err_to_load((path, e)), val_errs_to_load((path, rest)))
 }
 
 // --- Name table collection for `<value> : <Type>` display ---

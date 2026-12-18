@@ -31,6 +31,7 @@ type PreDecl =
     | PreForeignAbstract(A.Decl, ID.NominalId)
     | PreIndex(A.Decl, ID.NominalId)
     | PreLaw(A.Decl, ID.LawId)
+    | PreLawProof(A.Decl)
     | PreOther(A.Decl)
 
 /// Resolves an expanded, recovery-free `SurfaceModule` against explicit dependency summaries plus compiler-owned `@builtin.*` summaries.
@@ -91,7 +92,8 @@ allocate_one_decl (decl, env, c) = match decl {
     A.DeclForeignLibrary(_, _, members, _) => alloc_foreign_library((decl, members, env, c))
     A.DeclForeignAbstract(_, name, params, _) => alloc_foreign_abstract((decl, name, params, env, c))
     A.DeclIndex(_, name, is_event, _) => alloc_index_decl((decl, name, is_event, env, c))
-    A.DeclLaw(_, _, _, _, _, _) => alloc_law_decl((decl, env, c))
+    A.DeclLaw(_, name, _, _, _, _) => alloc_law_decl((decl, name, env, c))
+    A.DeclLawProof(_, _, _, _, _, _) => (PreLawProof(decl), env, c)
     _ => (PreOther(decl), env, c)
 }
 
@@ -225,11 +227,12 @@ alloc_index_decl (decl, sn, is_event, env, c) = {
     (PreIndex(decl, nid), env1, Counters(I.add((no, 1)), io, eo, mo, ro, lo, lx, le))
 }
 
-alloc_law_decl : (A.Decl, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
-alloc_law_decl (decl, env, c) = {
+alloc_law_decl : (A.Decl, A.SpannedName, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_law_decl (decl, sn, env, c) = {
     let Counters(no, io, eo, mo, ro, lo, lx, le) = c
     let lid = ID.LawId(E.env_module_id(env), lo)
-    (PreLaw(decl, lid), env, Counters(no, io, eo, mo, ro, I.add((lo, 1)), lx, le))
+    let env1 = E.define_named_module_type((env, sn, E.TLaw(lid)))
+    (PreLaw(decl, lid), env1, Counters(no, io, eo, mo, ro, I.add((lo, 1)), lx, le))
 }
 
 // --- Pass 2 & 3: Interleaved declaration & body resolution ---
@@ -255,6 +258,7 @@ resolve_one_pre_decl (pd, env, c) = match pd {
     PreForeignAbstract(d, nid) => resolve_foreign_abstract_decl((d, nid, env, c))
     PreIndex(d, nid) => resolve_index_decl((d, nid, env, c))
     PreLaw(d, lid) => resolve_law_decl((d, lid, env, c))
+    PreLawProof(d) => resolve_law_proof_decl((d, env, c))
     PreOther(_) => (R.RDeclOther(ByteSpan(0, 0)), env, c)
 }
 
@@ -409,9 +413,18 @@ resolve_effect_handler_spec (env, opt) = match opt {
     }
 }
 
+resolve_impl_assumes : (List<A.LawInstance>, E.ResolveEnv, Counters, List<R.ResolvedLawInstance>) -> (List<R.ResolvedLawInstance>, E.ResolveEnv, Counters)
+resolve_impl_assumes (assumes, env, c, acc) = match assumes {
+    Nil => (reverse(acc), env, c)
+    Cons(li, rest) => {
+        let (rli, env1, c1) = resolve_law_instance((li, env, c))
+        resolve_impl_assumes((rest, env1, c1, Cons(rli, acc)))
+    }
+}
+
 resolve_impl_decl : (A.Decl, ID.ImplId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
 resolve_impl_decl (decl, impl_id, env, c) = match decl {
-    A.DeclImpl(vis, params, has_exp, head, prereqs, eqs, _, sp) => {
+    A.DeclImpl(vis, params, has_exp, head, prereqs, eqs, assumes, sp) => {
         let saved_ty = E.snapshot_types(env)
         let saved_tm = E.snapshot_terms(env)
         let (tv_recs, env1) = match has_exp {
@@ -428,9 +441,10 @@ resolve_impl_decl (decl, impl_id, env, c) = match decl {
         let is_pub = is_public_vis(vis)
         let env5 = E.merge_impl_fact((env4, is_pub, ID.ImplFact(impl_id, iid, Nil, 0, 0, 0)))
         let (rmethods, env6, c1) = resolve_impl_equations((eqs, impl_id, env5, c, Nil))
-        let env7 = E.restore_scopes((env6, saved_ty, saved_tm))
+        let (rassumes, env7, c2) = resolve_impl_assumes((assumes, env6, c1, Nil))
+        let env8 = E.restore_scopes((env7, saved_ty, saved_tm))
         let reqs = tag_requirements((reverse(rprereqs), 0, 1))
-        (R.RDeclImpl(vis, impl_id, tv_recs, rhead, reqs, reverse(rmethods), sp), env7, c1)
+        (R.RDeclImpl(vis, impl_id, tv_recs, rhead, reqs, reverse(rmethods), rassumes, sp), env8, c2)
     }
     _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
 }
@@ -501,9 +515,10 @@ resolve_global_decl (decl, bid, env, c) = match decl {
             false => env3b
         }
         let (reqs_out, env5, c1) = resolve_global_equations((eqs, w, nsp, env4, c, Nil))
-        let env6 = E.restore_scopes((env5, saved_ty, saved_tm))
+        let (rcontract, env5b, c2) = resolve_callable_contract((contract, env5, c1))
+        let env6 = E.restore_scopes((env5b, saved_ty, saved_tm))
         let tagged_reqs = tag_requirements((reverse(rreqs), 1, 1))
-        (R.RDeclGlobal(vis, pres, bid, w, tv_recs, rty, tagged_reqs, rfixed_opt, reverse(reqs_out), sp), env6, c1)
+        (R.RDeclGlobal(vis, pres, bid, w, tv_recs, rty, tagged_reqs, rfixed_opt, rcontract, reverse(reqs_out), sp), env6, c2)
     }
     _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
 }
@@ -613,15 +628,196 @@ resolve_index_decl (decl, nid, env, c) = match decl {
 
 resolve_law_decl : (A.Decl, ID.LawId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
 resolve_law_decl (decl, lid, env, c) = match decl {
-    A.DeclLaw(vis, sn, params, _, _, sp) => {
+    A.DeclLaw(vis, sn, params, binders, prop, sp) => {
         let A.SpannedName(w, _, _) = sn
         let saved_ty = E.snapshot_types(env)
         let saved_tm = E.snapshot_terms(env)
         let (tv_recs, env1) = RT.bind_explicit_params((env, params, Nil))
-        let env2 = E.restore_scopes((env1, saved_ty, saved_tm))
-        (R.RDeclLaw(vis, lid, w, tv_recs, sp), env2, c)
+        let (rbinders, env2) = resolve_law_binders((binders, env1, Nil))
+        let (rprop, env3, c1) = resolve_prop((prop, env2, c))
+        let env4 = E.restore_scopes((env3, saved_ty, saved_tm))
+        (R.RDeclLaw(vis, lid, w, tv_recs, reverse(rbinders), rprop, sp), env4, c1)
     }
     _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+resolve_law_proof_decl : (A.Decl, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
+resolve_law_proof_decl (decl, env, c) = match decl {
+    A.DeclLawProof(vis, sn, is_assumed, inst, premises, sp) => {
+        let A.SpannedName(w, _, _) = sn
+        let (rinst, env1, c1) = resolve_law_instance((inst, env, c))
+        (R.RDeclLawProof(vis, w, is_assumed, rinst, extract_premise_names(premises), sp), env1, c1)
+    }
+    _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
+}
+
+extract_premise_names : List<A.SpannedName> -> List<String>
+extract_premise_names ps = match ps {
+    Nil => Nil
+    Cons(A.SpannedName(w, _, _), rest) => Cons(w, extract_premise_names(rest))
+}
+
+resolve_law_binders : (List<A.TypedBinder>, E.ResolveEnv, List<R.ResolvedLawBinder>) -> (List<R.ResolvedLawBinder>, E.ResolveEnv)
+resolve_law_binders (bs, env, acc) = match bs {
+    Nil => (acc, env)
+    Cons(A.TypedBinder(sn, ty, sp), rest) => {
+        let A.SpannedName(w, _, _) = sn
+        let (rty, _, env1) = RT.resolve_type((env, ty, "resolve.unknown-type"))
+        let (bid, env2) = E.alloc_binder(env1)
+        let env3 = E.push_named_term((env2, sn, E.VLocal(bid)))
+        resolve_law_binders((rest, env3, Cons(R.ResolvedLawBinder(bid, w, rty, sp), acc)))
+    }
+}
+
+resolve_law_ref : (A.NameRef, E.ResolveEnv) -> (ID.LawId, E.ResolveEnv)
+resolve_law_ref (nref, env) = match nref {
+    A.Unqualified(sn) => {
+        let A.SpannedName(w, _, _) = sn
+        match E.lookup_named_type((env, sn)) {
+            Some(E.TypeEntry(_, E.TLaw(lid), _, _, _)) => (lid, env)
+            _ => (ID.LawId(ID.ModuleId(0), 0), E.add_named_diag((env, "resolve.unknown-type", sn, Nil, w)))
+        }
+    }
+    A.Qualified(al_sn, mem_sn, _) => resolve_qualified_law_ref((al_sn, mem_sn, env))
+}
+
+resolve_qualified_law_ref : (A.SpannedName, A.SpannedName, E.ResolveEnv) -> (ID.LawId, E.ResolveEnv)
+resolve_qualified_law_ref (al_sn, mem_sn, env) = {
+    let A.SpannedName(al, _, _) = al_sn
+    let A.SpannedName(mem, _, _) = mem_sn
+    match E.lookup_named_alias((env, al_sn)) {
+        None => (ID.LawId(ID.ModuleId(0), 0), E.add_named_diag((env, "resolve.unknown-alias", al_sn, Nil, al)))
+        Some(E.AliasEntry(_, summary, _)) => match E.summary_find_law((summary, mem)) {
+            Some(ID.LawExport(_, lid, _)) => (lid, env)
+            None => (ID.LawId(ID.ModuleId(0), 0), E.add_named_diag((env, "resolve.unavailable-export", mem_sn, Nil, mem)))
+        }
+    }
+}
+
+resolve_law_type_args : (List<A.TypeExpr>, E.ResolveEnv, List<R.ResolvedType>) -> (List<R.ResolvedType>, E.ResolveEnv)
+resolve_law_type_args (tys, env, acc) = match tys {
+    Nil => (reverse(acc), env)
+    Cons(t, rest) => {
+        let (rt, _, env1) = RT.resolve_type((env, t, "resolve.unknown-type"))
+        resolve_law_type_args((rest, env1, Cons(rt, acc)))
+    }
+}
+
+resolve_law_expr_args : (List<A.Expr>, E.ResolveEnv, Counters, List<R.ResolvedExpr>) -> (List<R.ResolvedExpr>, E.ResolveEnv, Counters)
+resolve_law_expr_args (es, env, c, acc) = match es {
+    Nil => (reverse(acc), env, c)
+    Cons(e, rest) => {
+        let (re, env1, c1) = resolve_expr((e, env, c))
+        resolve_law_expr_args((rest, env1, c1, Cons(re, acc)))
+    }
+}
+
+resolve_law_instance : (A.LawInstance, E.ResolveEnv, Counters) -> (R.ResolvedLawInstance, E.ResolveEnv, Counters)
+resolve_law_instance (A.LawInstance(target, tys, args, sp), env, c) = {
+    let (lid, env1) = resolve_law_ref((target, env))
+    let (rtys, env2) = resolve_law_type_args((tys, env1, Nil))
+    let (rargs, env3, c1) = resolve_law_expr_args((args, env2, c, Nil))
+    (R.ResolvedLawInstance(lid, rtys, rargs, sp), env3, c1)
+}
+
+resolve_prop : (A.Proposition, E.ResolveEnv, Counters) -> (R.ResolvedProposition, E.ResolveEnv, Counters)
+resolve_prop (prop, env, c) = match prop {
+    A.PropAtom(e, sp) => {
+        let (re, env1, c1) = resolve_expr((e, env, c))
+        (R.RPropAtom(re, sp), env1, c1)
+    }
+    A.PropCompare(op, l, r, sp) => {
+        let (rl, env1, c1) = resolve_expr((l, env, c))
+        let (rr, env2, c2) = resolve_expr((r, env1, c1))
+        (R.RPropCompare(op, rl, rr, sp), env2, c2)
+    }
+    A.PropLaw(li, sp) => {
+        let (rli, env1, c1) = resolve_law_instance((li, env, c))
+        (R.RPropLaw(rli, sp), env1, c1)
+    }
+    A.PropAnd(a, b, sp) => {
+        let (ra, env1, c1) = resolve_prop((a, env, c))
+        let (rb, env2, c2) = resolve_prop((b, env1, c1))
+        (R.RPropAnd(ra, rb, sp), env2, c2)
+    }
+    A.PropOr(a, b, sp) => {
+        let (ra, env1, c1) = resolve_prop((a, env, c))
+        let (rb, env2, c2) = resolve_prop((b, env1, c1))
+        (R.RPropOr(ra, rb, sp), env2, c2)
+    }
+    A.PropImplies(a, b, sp) => {
+        let (ra, env1, c1) = resolve_prop((a, env, c))
+        let (rb, env2, c2) = resolve_prop((b, env1, c1))
+        (R.RPropImplies(ra, rb, sp), env2, c2)
+    }
+    A.PropNot(a, sp) => {
+        let (ra, env1, c1) = resolve_prop((a, env, c))
+        (R.RPropNot(ra, sp), env1, c1)
+    }
+    A.PropForall(bs, body, sp) => {
+        let saved_ty = E.snapshot_types(env)
+        let saved_tm = E.snapshot_terms(env)
+        let (rbs, env1) = resolve_law_binders((bs, env, Nil))
+        let (rbody, env2, c1) = resolve_prop((body, env1, c))
+        let env3 = E.restore_scopes((env2, saved_ty, saved_tm))
+        (R.RPropForall(reverse(rbs), rbody, sp), env3, c1)
+    }
+    A.PropMatch(scrut, arms, sp) => {
+        let (rscrut, env1, c1) = resolve_expr((scrut, env, c))
+        let (rarms, env2, c2) = resolve_prop_arms((arms, env1, c1, Nil))
+        (R.RPropMatch(rscrut, reverse(rarms), sp), env2, c2)
+    }
+}
+
+resolve_prop_arms : (List<A.PropArm>, E.ResolveEnv, Counters, List<R.ResolvedPropArm>) -> (List<R.ResolvedPropArm>, E.ResolveEnv, Counters)
+resolve_prop_arms (arms, env, c, acc) = match arms {
+    Nil => (acc, env, c)
+    Cons(A.PropArm(pat, body, sp), rest) => {
+        let saved_ty = E.snapshot_types(env)
+        let saved_tm = E.snapshot_terms(env)
+        let (rpat, binders, env1) = resolve_pattern((pat, env, Nil))
+        let env2 = install_pattern_binders((env1, binders))
+        let (rbody, env3, c1) = resolve_prop((body, env2, c))
+        let env4 = E.restore_scopes((env3, saved_ty, saved_tm))
+        resolve_prop_arms((rest, env4, c1, Cons(R.ResolvedPropArm(rpat, rbody, sp), acc)))
+    }
+}
+
+resolve_callable_contract : (A.Contract, E.ResolveEnv, Counters) -> (R.ResolvedContract, E.ResolveEnv, Counters)
+resolve_callable_contract (A.Contract(req_opt, ens_opt, _, _), env, c) = {
+    let (rreq, env1, c1) = resolve_requires_opt((req_opt, env, c))
+    let (rens, env2, c2) = resolve_ensures_opt((ens_opt, env1, c1))
+    (R.ResolvedContract(rreq, rens), env2, c2)
+}
+
+resolve_requires_opt : (Option<A.Proposition>, E.ResolveEnv, Counters) -> (Option<(ID.BinderId, R.ResolvedProposition)>, E.ResolveEnv, Counters)
+resolve_requires_opt (req_opt, env, c) = match req_opt {
+    None => (None, env, c)
+    Some(prop) => {
+        let saved_ty = E.snapshot_types(env)
+        let saved_tm = E.snapshot_terms(env)
+        let (arg_bid, env1) = E.alloc_binder(env)
+        let env2 = E.push_named_term((env1, A.SpannedName("arg", ByteSpan(0, 0), A.SourceContext), E.VLocal(arg_bid)))
+        let (rprop, env3, c1) = resolve_prop((prop, env2, c))
+        let env4 = E.restore_scopes((env3, saved_ty, saved_tm))
+        (Some((arg_bid, rprop)), env4, c1)
+    }
+}
+
+resolve_ensures_opt : (Option<(A.Proposition, Bool)>, E.ResolveEnv, Counters) -> (Option<(ID.BinderId, ID.BinderId, R.ResolvedProposition, Bool)>, E.ResolveEnv, Counters)
+resolve_ensures_opt (ens_opt, env, c) = match ens_opt {
+    None => (None, env, c)
+    Some((prop, assumed)) => {
+        let saved_ty = E.snapshot_types(env)
+        let saved_tm = E.snapshot_terms(env)
+        let (arg_bid, env1) = E.alloc_binder(env)
+        let (res_bid, env2) = E.alloc_binder(env1)
+        let env3 = E.push_named_term((env2, A.SpannedName("arg", ByteSpan(0, 0), A.SourceContext), E.VLocal(arg_bid)))
+        let env4 = E.push_named_term((env3, A.SpannedName("result", ByteSpan(0, 0), A.SourceContext), E.VLocal(res_bid)))
+        let (rprop, env5, c1) = resolve_prop((prop, env4, c))
+        let env6 = E.restore_scopes((env5, saved_ty, saved_tm))
+        (Some((arg_bid, res_bid, rprop, assumed)), env6, c1)
+    }
 }
 
 // --- Equations, patterns, blocks, and expressions ---
@@ -1002,7 +1198,10 @@ resolve_block_item (item, env, c) = match item {
     A.BlockLetRec(members, sp) => resolve_let_rec((members, sp, env, c))
     A.BlockNewtype(name, params, ctor_name, repr, sp) => resolve_local_newtype((name, params, ctor_name, repr, sp, env, c))
     A.BlockLexicalEvidence(head, eqs, sp) => resolve_lexical_evidence((head, eqs, sp, env, c))
-    A.BlockAssume(_, sp) => (R.RBlockAssume(sp), env, c)
+    A.BlockAssume(prop, sp) => {
+        let (rprop, env1, c1) = resolve_prop((prop, env, c))
+        (R.RBlockAssume(rprop, sp), env1, c1)
+    }
 }
 
 resolve_let_rec : (List<A.RecBinding>, ByteSpan, E.ResolveEnv, Counters) -> (R.ResolvedBlockItem, E.ResolveEnv, Counters)

@@ -375,6 +375,7 @@ classify_type_head (env, target, lookup_name) = {
         }
         E.TInterface(_, _) => (R.RefPrimitive(A.PrimUnit, sp), Nil, E.add_named_diag((env, "resolve.type-kind", lookup_name, Nil, w)))
         E.TEffect(_, _) => (R.RefPrimitive(A.PrimUnit, sp), Nil, E.add_named_diag((env, "resolve.type-kind", lookup_name, Nil, w)))
+        E.TLaw(_) => (R.RefPrimitive(A.PrimUnit, sp), Nil, E.add_named_diag((env, "resolve.type-kind", lookup_name, Nil, w)))
     }
 }
 

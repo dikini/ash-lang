@@ -15,6 +15,7 @@ import @stage1.types.env (ActiveSlot)
 import @stage1.types.determine as D
 import @stage1.types.solve as SV
 import @stage1.types.pattern as P
+import @stage1.types.contract as CT
 import @stage1.types.effect_handlers (zip_tv_list, propagate_fixed_alias, lookup_active_slot,
     exact_effect_keys, HandlerProbe, required_effects, check_exact_selectors, singleton_groups, fresh_handler_types,
     select_predicate_groups, check_handler_uses, subtract_effect_keys, flatten_effect_groups,
@@ -471,8 +472,8 @@ synth_block_item (env, st, item, rest, final_e, sp, exp_opt) = match item {
         let (body, st2) = synth_block((env2, st1, rest, final_e, sp, exp_opt))
         (bind_lexical_methods((eid, definitions, body)), st2)
     }
-    R.RBlockAssume(item_sp) => {
-        let st1 = E.mark_assumed(st)
+    R.RBlockAssume(prop, item_sp) => {
+        let st1 = CT.check_block_assume((env, prop, item_sp, st))
         let (c_body, st2) = synth_block((env, st1, rest, final_e, sp, exp_opt))
         let assume_node = C.CExprAssume(T.ty_unit (), C.CoreProvenance(item_sp, C.OriginExpr))
         let wild = C.CPatWildcard(T.ty_unit (), C.CoreProvenance(item_sp, C.OriginSynthetic))
@@ -1779,8 +1780,8 @@ cps_block_item (env, st, item, rest, final_e, exp_ty, ctx, k, sp) = {
             let (body, st2) = cps_block((env2, st1, rest, final_e, exp_ty, ctx, k, sp))
             (bind_lexical_methods((eid, definitions, body)), st2)
         }
-        R.RBlockAssume(isp) => {
-            let st1 = E.mark_assumed(st)
+        R.RBlockAssume(prop, isp) => {
+            let st1 = CT.check_block_assume((env, prop, isp, st))
             let (c_body, st2) = cps_block((env, st1, rest, final_e, exp_ty, ctx, k, sp))
             let assume_node = C.CExprAssume(T.ty_unit (), C.CoreProvenance(isp, C.OriginExpr))
             let wild = C.CPatWildcard(T.ty_unit (), C.CoreProvenance(isp, C.OriginSynthetic))

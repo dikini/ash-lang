@@ -81,4 +81,6 @@ entries = [
     "tests/manifest_check.ash",
     "tests/foreign_foundations.ash",
     "tests/eval_machine_scalars.ash",
+    "tests/types_contracts.ash",
+    "tests/types_contracts_soundness.ash",
 ]

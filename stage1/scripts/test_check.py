@@ -132,6 +132,59 @@ def main():
         wrapper.write_text("no prelude\nimport @cabi.posix_sys as Posix\nmain : Unit -> Unit\nmain () = ()\n")
         outcomes.append(compare(resources, "posix-library", ["--root", f"std={STD}", "--root", f"cabi={CABI}", str(wrapper)], 0, fixture=wrapper))
 
+        contract_cases = [
+            ("law-proved", [], 0, None,
+             "no prelude\ntype B = A\n    | C\nflip : B -> B\nflip x = match x {\n    A => C\n    C => A\n}\nlaw Inv(f : B -> B) = forall (x : B). f(f(x)) = x\nprove inv = Inv(flip)\nmain : Unit -> Unit\nmain () = ()\n"),
+            ("law-open", [], 1, "contract.law-open",
+             "no prelude\ntype B = A\n    | C\nconst_a : B -> B\nconst_a _ = A\nlaw Inv(f : B -> B) = forall (x : B). f(f(x)) = x\nprove inv = Inv(const_a)\nmain : Unit -> Unit\nmain () = ()\n"),
+            ("law-assumed-allowed", [], 0, None,
+             "no prelude\ntype B = A\n    | C\nconst_a : B -> B\nconst_a _ = A\nlaw Inv(f : B -> B) = forall (x : B). f(f(x)) = x\nunsafe assume inv = Inv(const_a)\nmain : Unit -> Unit\nmain () = ()\n"),
+            ("law-assumed-denied", ["--deny-assumed"], 1, "contract.assumed",
+             "no prelude\ntype B = A\n    | C\nconst_a : B -> B\nconst_a _ = A\nlaw Inv(f : B -> B) = forall (x : B). f(f(x)) = x\nunsafe assume inv = Inv(const_a)\nmain : Unit -> Unit\nmain () = ()\n"),
+            ("contract-ok", [], 0, None,
+             "no prelude\nf : Bool -> Bool requires arg = true ensures result = true\nf x = x\nmain : Unit -> Bool\nmain () = f(true)\n"),
+            ("contract-postcondition", [], 1, "contract.postcondition",
+             "no prelude\nf : Bool -> Bool requires arg = true ensures result = false\nf x = x\nmain : Unit -> Bool\nmain () = f(true)\n"),
+            ("contract-precondition", [], 1, "contract.precondition",
+             "no prelude\nf : Bool -> Bool requires arg = true\nf x = x\nmain : Unit -> Bool\nmain () = f(false)\n"),
+            ("contract-ensures-assumed-denied", ["--deny-assumed"], 1, "contract.assumed",
+             "no prelude\nf : Bool -> Bool ensures result = true by unsafe assume\nf x = x\nmain : Unit -> Bool\nmain () = f(false)\n"),
+            ("contract-unbound-not-eq", [], 1, "contract.postcondition",
+             "no prelude\nf : Int -> Int ensures not arg = arg\nf x = x\nmain : Unit -> Int\nmain () = f(1)\n"),
+            ("contract-hetero-eq", [], 1, "contract.fragment",
+             "no prelude\nf : Int -> Int ensures not true = 1\nf x = x\nmain : Unit -> Int\nmain () = f(1)\n"),
+            ("contract-deep-box-string", [], 1, "contract.fragment",
+             "no prelude\ntype Box<A> = Box(A)\nf : Box<Box<Box<Box<String>>>> -> Bool ensures true\nf _ = true\nmain : Unit -> Unit\nmain () = ()\n"),
+            ("contract-main-precondition", [], 1, "contract.precondition",
+             "no prelude\nmain : Unit -> Bool requires false\nmain () = true\n"),
+            ("contract-letrec-precondition", [], 1, None,
+             "no prelude\nf : Bool -> Bool requires arg = true\nf x = x\nmain : Unit -> Bool\nmain () = {\n    let rec h : Unit -> Bool = fn(ignored) {\n        f(false)\n    }\n    h(())\n}\n"),
+            ("impl-assumed-denied", ["--deny-assumed"], 1, "contract.assumed",
+             "no prelude\nlaw Dummy<T>(f : T -> T) = forall (x : T). f(x) = x\ninterface I<T> {\n    op : T -> T\n    law Dummy<T>(op)\n}\nimpl I<Int> {\n    op x = 0\n    unsafe assume Dummy<Int>(op)\n}\nmain : Unit -> Unit\nmain () = ()\n"),
+            ("block-assume-ill-typed", [], 1, "contract.fragment",
+             "no prelude\nf : Unit -> Unit\nf () = {\n    unsafe assume 1\n    ()\n}\nmain : Unit -> Unit\nmain () = f(())\n"),
+        ]
+        for name, extra_args, expected, reason, source in contract_cases:
+            fixture = path / f"{name}.ash"
+            fixture.write_text(source)
+            outcomes.append(compare(resources, name, [*extra_args, str(fixture)], expected, reason, fixture=fixture))
+
+        dep_dir = path / "trust_dep"
+        dep_dir.mkdir()
+        (dep_dir / "helper.ash").write_text(
+            "no prelude\nsecret : Unit -> Bool\nsecret () = {\n    unsafe assume true\n    true\n}\npub call : Unit -> Bool\ncall () = secret(())\n"
+        )
+        trans_entry = path / "transitive_assume.ash"
+        trans_entry.write_text("no prelude\nimport @dep.helper as H\nmain : Unit -> Bool\nmain () = H.call(())\n")
+        outcomes.append(compare(
+            resources,
+            "transitive-private-assume-denied",
+            ["--deny-assumed", "--root", f"dep={dep_dir}", str(trans_entry)],
+            1,
+            "contract.assumed",
+            fixture=trans_entry,
+        ))
+
     outcomes.append(compare(resources, "stage1-manifest", ["--manifest", str(ROOT / "stage1/Ash.toml"), "--deny-assumed"], 0, fixture=ROOT / "stage1/src/main.ash"))
     print(f"{sum(outcomes)}/{len(outcomes)} differential checks passed")
     return 0 if all(outcomes) else 1

@@ -832,6 +832,22 @@ project_equation (tokens, node) = {
     A.Equation(name, pats, body, sp)
 }
 
+clause_has_word : (U.TokenTable, List<Int>, String) -> Bool
+clause_has_word (tokens, idxs, word) = match idxs {
+    Nil => false
+    Cons(i, rest) => match U.token_is_word((tokens, i, word)) {
+        true => true
+        false => clause_has_word((tokens, rest, word))
+    }
+}
+
+project_ensures_clause : (U.TokenTable, C.ConcreteNode) -> (A.Proposition, Bool)
+project_ensures_clause (tokens, node) = {
+    let C.ConcreteNode(_, elems) = node
+    let assumed = clause_has_word((tokens, U.child_tokens(elems), "assume"))
+    (project_clause_prop((tokens, node)), assumed)
+}
+
 pub project_contract : (U.TokenTable, List<C.ConcreteNode>) -> A.Contract
 project_contract (tokens, nodes) = {
     let req = match U.find_child_kind((nodes, "RequiresClause")) {
@@ -839,7 +855,7 @@ project_contract (tokens, nodes) = {
         None => None
     }
     let ens = match U.find_child_kind((nodes, "EnsuresClause")) {
-        Some(en) => Some(project_clause_prop((tokens, en)))
+        Some(en) => Some(project_ensures_clause((tokens, en)))
         None => None
     }
     let (slots, ans_opt) = match U.find_child_kind((nodes, "FixedEffectContract")) {
@@ -955,6 +971,27 @@ project_first_prop (tokens, nodes, sp) = match find_first_prop_node(nodes) {
     None => A.PropAtom(A.ExprBool(true, sp), sp)
 }
 
+project_prop_atom : (U.TokenTable, List<C.ConcreteElement>, List<C.ConcreteNode>, ByteSpan) -> A.Proposition
+project_prop_atom (tokens, elems, nodes, sp) = {
+    let exprs = filter_expr_nodes(nodes)
+    match exprs {
+        Cons(lhs_n, Cons(rhs_n, _)) => {
+            let lhs = project_expr((tokens, lhs_n))
+            let rhs = project_expr((tokens, rhs_n))
+            let idxs = U.child_tokens(elems)
+            let has_lt = U.has_token_tag((tokens, idxs, "Less"))
+            let has_eq = U.has_token_tag((tokens, idxs, "Equal"))
+            let op = match (has_lt, has_eq) {
+                (true, true) => A.CmpLe
+                (true, false) => A.CmpLt
+                _ => A.CmpEq
+            }
+            A.PropCompare(op, lhs, rhs, sp)
+        }
+        _ => A.PropAtom(project_first_expr((tokens, nodes, sp)), sp)
+    }
+}
+
 project_prop : (U.TokenTable, C.ConcreteNode) -> A.Proposition
 project_prop (tokens, node) = {
     let C.ConcreteNode(kind, elems) = node
@@ -962,7 +999,7 @@ project_prop (tokens, node) = {
     let nodes = U.child_nodes(elems)
     let sp = U.node_span((tokens, node))
     match S.equal((k, "PropositionAtom")) {
-        true => A.PropAtom(project_first_expr((tokens, nodes, sp)), sp)
+        true => project_prop_atom((tokens, elems, nodes, sp))
         false => project_prop_1((tokens, k, nodes, sp))
     }
 }

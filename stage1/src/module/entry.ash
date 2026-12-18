@@ -115,7 +115,7 @@ find_local_main decls = match decls {
 
 local_main_in_decl : R.ResolvedDecl -> MainSearch
 local_main_in_decl decl = match decl {
-    R.RDeclGlobal(_, _, _, name, tvs, ty, reqs, _, _, sp) => match S.equal((name, "main")) {
+    R.RDeclGlobal(_, _, _, name, tvs, ty, reqs, _, _, _, sp) => match S.equal((name, "main")) {
         true => MainScheme(tvs, ty, reqs, sp)
         false => NoLocalMain
     }

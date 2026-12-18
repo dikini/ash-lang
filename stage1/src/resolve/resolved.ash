@@ -88,7 +88,7 @@ pub type ResolvedBlockItem =
     | RBlockLetRec(List<ResolvedRecBinding>, ByteSpan)
     | RBlockNewtype(ID.NominalId, ID.ConstructorId, List<ID.TypeVarRecord>, ResolvedType, ByteSpan)
     | RBlockLexicalEvidence(ID.LexicalEvidenceId, ResolvedInterfaceApp, List<ResolvedLexicalMethod>, ByteSpan)
-    | RBlockAssume(ByteSpan)
+    | RBlockAssume(ResolvedProposition, ByteSpan)
 
 /// Resolved expression with every term, constructor, method, nominal, and scope bound by ID.
 pub type ResolvedExpr =
@@ -138,18 +138,43 @@ pub type ResolvedRequirement = ResolvedRequirement(ID.RequirementId, ResolvedInt
 /// One resolved symbol inside a `foreign library` declaration.
 pub type ResolvedForeignSymbol = ResolvedForeignSymbol(ID.EffectId, String, List<ID.TypeVarRecord>, ResolvedType, String, Option<(ID.BinderId, String)>, ByteSpan)
 
+/// Resolved typed binder inside a `law` parameter list or `forall`.
+pub type ResolvedLawBinder = ResolvedLawBinder(ID.BinderId, String, ResolvedType, ByteSpan)
+
+/// Resolved `Law<T>(args...)` specialization.
+pub type ResolvedLawInstance = ResolvedLawInstance(ID.LawId, List<ResolvedType>, List<ResolvedExpr>, ByteSpan)
+
+/// One resolved arm of a logical `match` proposition.
+pub type ResolvedPropArm = ResolvedPropArm(ResolvedPattern, ResolvedProposition, ByteSpan)
+
+/// Resolved first-order proposition for laws, contracts, and block assumptions.
+pub type ResolvedProposition =
+    RPropAtom(ResolvedExpr, ByteSpan)
+    | RPropCompare(A.PropCmpOp, ResolvedExpr, ResolvedExpr, ByteSpan)
+    | RPropLaw(ResolvedLawInstance, ByteSpan)
+    | RPropAnd(ResolvedProposition, ResolvedProposition, ByteSpan)
+    | RPropOr(ResolvedProposition, ResolvedProposition, ByteSpan)
+    | RPropImplies(ResolvedProposition, ResolvedProposition, ByteSpan)
+    | RPropNot(ResolvedProposition, ByteSpan)
+    | RPropForall(List<ResolvedLawBinder>, ResolvedProposition, ByteSpan)
+    | RPropMatch(ResolvedExpr, List<ResolvedPropArm>, ByteSpan)
+
+/// Resolved callable contract (`requires` with `arg` binder, `ensures` with `arg`/`result` binders and `by unsafe assume` flag).
+pub type ResolvedContract = ResolvedContract(Option<(ID.BinderId, ResolvedProposition)>, Option<(ID.BinderId, ID.BinderId, ResolvedProposition, Bool)>)
+
 /// Resolved top-level declaration in interleaved source order.
 pub type ResolvedDecl =
     RDeclType(A.Visibility, ID.NominalId, String, List<ID.TypeVarRecord>, List<ResolvedConstructor>, ByteSpan)
     | RDeclNewtype(A.Visibility, ID.NominalId, ID.ConstructorId, String, List<ID.TypeVarRecord>, ResolvedType, ByteSpan)
     | RDeclInterface(A.Visibility, ID.InterfaceId, String, List<ID.TypeVarRecord>, Option<List<Bool>>, List<ResolvedInterfaceApp>, List<ResolvedMethod>, ByteSpan)
     | RDeclEffect(A.Visibility, ID.EffectId, String, List<ID.TypeVarRecord>, Option<ResolvedEffectHandlerSpec>, ByteSpan)
-    | RDeclImpl(A.Visibility, ID.ImplId, List<ID.TypeVarRecord>, ResolvedInterfaceApp, List<ResolvedRequirement>, List<ResolvedImplMethod>, ByteSpan)
-    | RDeclGlobal(A.Visibility, A.GlobalPresentation, ID.BinderId, String, List<ID.TypeVarRecord>, ResolvedType, List<ResolvedRequirement>, Option<ResolvedFixedEffectContract>, List<ResolvedEquation>, ByteSpan)
+    | RDeclImpl(A.Visibility, ID.ImplId, List<ID.TypeVarRecord>, ResolvedInterfaceApp, List<ResolvedRequirement>, List<ResolvedImplMethod>, List<ResolvedLawInstance>, ByteSpan)
+    | RDeclGlobal(A.Visibility, A.GlobalPresentation, ID.BinderId, String, List<ID.TypeVarRecord>, ResolvedType, List<ResolvedRequirement>, Option<ResolvedFixedEffectContract>, ResolvedContract, List<ResolvedEquation>, ByteSpan)
     | RDeclForeignLibrary(A.Visibility, String, List<(String, ByteSpan)>, List<ResolvedForeignSymbol>, ByteSpan)
     | RDeclForeignAbstract(A.Visibility, ID.NominalId, String, List<ID.TypeVarRecord>, ByteSpan)
     | RDeclIndex(A.Visibility, ID.NominalId, String, Bool, ByteSpan)
-    | RDeclLaw(A.Visibility, ID.LawId, String, List<ID.TypeVarRecord>, ByteSpan)
+    | RDeclLaw(A.Visibility, ID.LawId, String, List<ID.TypeVarRecord>, List<ResolvedLawBinder>, ResolvedProposition, ByteSpan)
+    | RDeclLawProof(A.Visibility, String, Bool, ResolvedLawInstance, List<String>, ByteSpan)
     | RDeclReexport(List<ID.NominalExport>, List<ID.ConstructorExport>, List<ID.InterfaceExport>, List<ID.MethodExport>, List<ID.EffectExport>, List<ID.GlobalExport>)
     | RDeclOther(ByteSpan)
 

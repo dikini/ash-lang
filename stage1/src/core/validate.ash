@@ -912,16 +912,29 @@ builtin_core_binds () = {
     )
 }
 
+has_assumed_error : List<CoreValidationError> -> Bool
+has_assumed_error errs = match errs {
+    Nil => false
+    Cons(CoreValidationError(code, _, _), rest) => match S.equal((code, "core.assumed-denied")) {
+        true => true
+        false => has_assumed_error(rest)
+    }
+}
+
 /// Independently validates a linked Core program (AD-0007).
 pub validate_program : (C.CoreProgram, Bool) -> ValidationOutcome
 validate_program (prog, deny_assumed) = {
-    let C.CoreProgram(dialect, ctors, globals, _, symbols) = prog
+    let C.CoreProgram(dialect, ctors, globals, uses_assume, symbols) = prog
     let all_ctors = append((ctors, append((builtin_core_ctors (), machine_core_ctors ()))))
     let binds = append((collect_global_binds((globals, Nil)), builtin_core_binds ()))
     let methods = collect_global_methods((globals, Nil))
     let env = ValEnv(dialect, deny_assumed, all_ctors, binds, methods, symbols)
     let errs0 = validate_foreign_symbols((symbols, Nil, Nil))
-    let errs = reverse(validate_globals((env, globals, errs0)))
+    let errs1 = reverse(validate_globals((env, globals, errs0)))
+    let errs = match (deny_assumed, uses_assume, has_assumed_error(errs1)) {
+        (true, true, false) => Cons(CoreValidationError("contract.assumed", ByteSpan(0, 0), "Explicit assumption is rejected under deny_assumed admission"), errs1)
+        _ => errs1
+    }
     match errs {
         Nil => Validated(ValidatedCore(prog))
         Cons(_, _) => ValidationFailed(errs)

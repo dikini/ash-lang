@@ -14,6 +14,7 @@ import @stage1.types.env as E
 import @stage1.types.determine as D
 import @stage1.types.effect_handlers as EH
 import @stage1.types.foreign as FR
+import @stage1.types.contract as CT
 import @stage1.types.elaborate as EL
 import @stage1.types.effect_handlers (check_backing_methods)
 import @stage1.types.solve as SV
@@ -275,14 +276,14 @@ zonk_op : (LowerCtx, C.CoreOpFamily) -> C.CoreOpFamily
 zonk_op (ctx, op) = {
     let LowerCtx(_, _, _, _, sub, _) = ctx
     match op {
-    C.OpForeignRequest(eid, oid, arg) => C.OpForeignRequest(eid, oid, zonk_expr((ctx, arg)))
-    C.OpEffectRequest(eid, args, oid, arg_opt) => {
-    let args2 = U.apply_subst_ty_list((sub, args))
-    match arg_opt {
-        None => C.OpEffectRequest(eid, args2, oid, None)
-        Some(a) => C.OpEffectRequest(eid, args2, oid, Some(zonk_expr((ctx, a))))
-    }
-    }
+        C.OpForeignRequest(eid, oid, arg) => C.OpForeignRequest(eid, oid, zonk_expr((ctx, arg)))
+        C.OpEffectRequest(eid, args, oid, arg_opt) => {
+            let args2 = U.apply_subst_ty_list((sub, args))
+            match arg_opt {
+                None => C.OpEffectRequest(eid, args2, oid, None)
+                Some(a) => C.OpEffectRequest(eid, args2, oid, Some(zonk_expr((ctx, a))))
+            }
+        }
     }
 }
 
@@ -514,7 +515,7 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let acc2 = ExportAcc(ns, cs, ms, imps, bs, csigs, nexp, cexp, iexp, mexp, eexp2, gexp, lexp)
             (env, acc2)
         }
-        R.RDeclImpl(vis, imp_id, tvs, app, reqs, methods, _) => {
+        R.RDeclImpl(vis, imp_id, tvs, app, reqs, methods, _, _) => {
             let R.ResolvedInterfaceApp(iid, arg_rtys, _) = app
             let args = U.resolved_list_to_ty(arg_rtys)
             let rcs = reqs_to_constraints(reqs)
@@ -529,7 +530,7 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let acc2 = ExportAcc(ns, cs, ms, imps2, bs, csigs, nexp, cexp, iexp, mexp, eexp, gexp, lexp)
             (env1, acc2)
         }
-        R.RDeclGlobal(vis, _, bid, name, tvs, rty, reqs, _, _, sp) => {
+        R.RDeclGlobal(vis, _, bid, name, tvs, rty, reqs, _, _, _, sp) => {
             let (qual_cs, body_ty) = U.split_resolved_qualified(rty)
             let all_cs = append((qual_cs, reqs_to_constraints(reqs)))
             let sch = T.Scheme(tvs, all_cs, body_ty)
@@ -573,7 +574,7 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let acc2 = ExportAcc(ns, cs, ms, imps, bs, csigs, nexp2, cexp, iexp, mexp, eexp, gexp, lexp)
             (env1, acc2)
         }
-        R.RDeclLaw(vis, lid, name, _, sp) => {
+        R.RDeclLaw(vis, lid, name, _, _, _, sp) => {
             let lexp2 = match is_public(vis) {
                 true => Cons(ID.LawExport(name, lid, sp), lexp)
                 false => lexp
@@ -581,6 +582,7 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let acc2 = ExportAcc(ns, cs, ms, imps, bs, csigs, nexp, cexp, iexp, mexp, eexp, gexp, lexp2)
             (env, acc2)
         }
+        R.RDeclLawProof(_, _, _, _, _, _) => (env, acc)
         R.RDeclReexport(rn, rc, ri, rm, re, rg) => {
             let acc2 = ExportAcc(ns, cs, ms, imps, bs, csigs, append((rn, nexp)), append((rc, cexp)), append((ri, iexp)), append((rm, mexp)), append((re, eexp)), append((rg, gexp)), lexp)
             (env, acc2)
@@ -671,7 +673,7 @@ elaborate_decls : (E.TypeEnv, E.CheckState, List<R.ResolvedDecl>, List<C.CoreGlo
 elaborate_decls (env, st, decls, acc_g) = match decls {
     Nil => (reverse(acc_g), st)
     Cons(d, rest) => match d {
-        R.RDeclGlobal(_, pres, bid, name, tvs, rty, reqs, fixed_opt, eqs, sp) => {
+        R.RDeclGlobal(_, pres, bid, name, tvs, rty, reqs, fixed_opt, _, eqs, sp) => {
             let (qual_cs, body_ty) = U.split_resolved_qualified(rty)
             let givens = append((qual_cs, reqs_to_constraints(reqs)))
             let st0 = clear_wanted(st)
@@ -692,7 +694,7 @@ elaborate_decls (env, st, decls, acc_g) = match decls {
             let cg = C.CoreGlobal(bid, name, T.Scheme(tvs, Nil, wrapped_ty), wrapped_body, E.state_uses_assume(st3), prov)
             elaborate_decls((env, st3, rest, Cons(cg, acc_g)))
         }
-        R.RDeclImpl(_, impl_id, impl_tvs, app, reqs, methods, _) => {
+        R.RDeclImpl(_, impl_id, impl_tvs, app, reqs, methods, _, _) => {
             let head_constraint = U.resolved_iface_to_constraint(app)
             let givens = reqs_to_constraints(reqs)
             let (acc_g2, st1) = elaborate_impl_methods((env, st, impl_tvs, impl_id, head_constraint, givens, methods, acc_g))
@@ -865,7 +867,7 @@ collect_module_effect_meta (decls, env, acc) = match decls {
             }
             collect_module_effect_meta((rest, env1, acc1))
         }
-        R.RDeclGlobal(vis, _, bid, _, tvs, _, _, Some(R.ResolvedFixedEffectContract(rslots, rans)), _, _) => {
+        R.RDeclGlobal(vis, _, bid, _, tvs, _, _, Some(R.ResolvedFixedEffectContract(rslots, rans)), _, _, _) => {
             let meta = E.FixedCallableMeta(bid, tvs, resolved_fixed_slots_to_info(rslots), U.resolved_to_ty(rans))
             let env1 = E.env_add_eff_op((env, meta))
             let acc1 = match is_public(vis) {
@@ -914,18 +916,19 @@ check_resolved_module_with_syntax (mod_path, rmod, deps, owners, publishes_synta
     let (env1, acc) = collect_decls((decls, eff_impls, env_eff, empty_export_acc ()))
     let st0 = check_effect_declarations((env1, E.init_state(mod_id), decls))
     let (core_globals, st1) = elaborate_decls((env1, st0, decls, Nil))
-    let diags = reverse(E.state_diags(st1))
+    let st2 = CT.check_module_contracts((env1, core_globals, decls, st1))
+    let diags = reverse(E.state_diags(st2))
     match diags {
         Cons(_, _) => CheckFailed(diags)
         Nil => {
             let ExportAcc(ns, cs, ms, imps, bs, csigs, nexp, cexp, iexp, mexp, eexp, gexp, lexp) = acc
             let summary = ID.ModuleSummary(mod_id, mod_path, reverse(nexp), reverse(cexp), reverse(iexp), reverse(mexp), reverse(eexp), reverse(gexp), reverse(lexp), pub_impls)
-            let dialect = match E.state_uses_effects(st1) {
+            let dialect = match E.state_uses_effects(st2) {
                 true => C.DialectEffectful
                 false => C.DialectPure
             }
-            let core_ctors = append((reverse(csigs), E.state_lexical_ctors(st1)))
-            let frag = C.CoreModuleFragment(mod_id, dialect, core_ctors, core_globals, E.state_uses_assume(st1), FR.collect_foreign_symbols(decls))
+            let core_ctors = append((reverse(csigs), E.state_lexical_ctors(st2)))
+            let frag = C.CoreModuleFragment(mod_id, dialect, core_ctors, core_globals, E.state_uses_assume(st2), FR.collect_foreign_symbols(decls))
             let definition = match publishes_syntax {
                 true => Some(E.definition_typing((env1, mod_id)))
                 false => None

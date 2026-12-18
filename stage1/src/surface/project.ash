@@ -694,6 +694,15 @@ project_law_decl (tokens, node) = {
     A.DeclLaw(vis, name, params, binders, prop, sp)
 }
 
+has_word_in_tokens : (U.TokenTable, List<Int>, String) -> Bool
+has_word_in_tokens (tokens, idxs, word) = match idxs {
+    Nil => false
+    Cons(i, rest) => match U.token_is_word((tokens, i, word)) {
+        true => true
+        false => has_word_in_tokens((tokens, rest, word))
+    }
+}
+
 project_law_proof : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_law_proof (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
@@ -701,13 +710,14 @@ project_law_proof (tokens, node) = {
     let nodes = U.child_nodes(elems)
     let sp = U.node_span((tokens, node))
     let vis = visibility_of((tokens, idxs))
+    let is_assumed = has_word_in_tokens((tokens, idxs, "unsafe"))
     let name = U.project_binder_child((tokens, nodes, sp))
     let inst = match U.find_child_kind((nodes, "LawInstance")) {
         Some(li) => PE.project_law_instance((tokens, li))
         None => A.LawInstance(A.Unqualified(A.SpannedName("", sp, A.SourceContext)), Nil, Nil, sp)
     }
     let premises = project_law_premises((tokens, U.filter_child_kind((nodes, "LawPremise"))))
-    A.DeclLawProof(vis, name, inst, premises, sp)
+    A.DeclLawProof(vis, name, is_assumed, inst, premises, sp)
 }
 
 project_law_premises : (U.TokenTable, List<C.ConcreteNode>) -> List<A.SpannedName>

@@ -13,8 +13,6 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 Ordered bootstrap chain (self-checking and self-hosting `stage1/`):
 
-- [TASK-0115: Stage-1 propositions, laws, contracts, and strict assumption audit](TASK-0115-stage-1-propositions-laws-contracts-and-trust-audit.md)
-  adds `law`, `prove`, `requires`/`ensures`, and `--deny-assumed` auditing so Stage-1 self-checks `stage1/Ash.toml`.
 - [TASK-0116: Stage-1 standalone native codegen backend (`stage1/src/emit/`)](TASK-0116-stage-1-standalone-native-codegen-backend.md)
   adds standalone native emission and `ash1 build` with native `argv`/exit handling and FFI linkage.
 - [TASK-0117: Stage-1 self-hosting bootstrap](TASK-0117-stage-1-self-hosting-bootstrap.md)
@@ -59,6 +57,15 @@ uses that boundary in the proposed workspace and installed standard-library
 workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
+
+[TASK-0115](TASK-0115-stage-1-propositions-laws-contracts-and-trust-audit.md)
+delivered Stage-1 first-order propositions, `law`/`prove` bounded static
+checking, callable `requires`/`ensures` contract verification, `impl` and block
+`unsafe assume` well-formedness checking, and transitive `--deny-assumed` trust
+auditing so `ash1 check --manifest stage1/Ash.toml --deny-assumed` passes
+alongside 42/42 `test_check.py`, 64/64 pure fixtures, 81/81 run parity, 26/26
+effects, 767/767 lex/parse/tree, 23/23 curated run, and 157/157 syntax run
+parity.
 
 [TASK-0114](TASK-0114-stage-1-manifests-check-and-foreign-foundations.md)
 delivered `Ash.toml` manifest parsing and ancestor discovery, `ash1 check`,

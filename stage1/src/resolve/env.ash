@@ -17,6 +17,7 @@ pub type TypeTarget =
     | TInterface(ID.InterfaceId, List<ID.ResolvedKind>)
     | TEffect(ID.EffectId, List<ID.ResolvedKind>)
     | TTypeVar(ID.TypeVariableId, ID.ResolvedKind)
+    | TLaw(ID.LawId)
 
 /// Target bound in the expression term namespace (globals, locals, methods, constructors).
 pub type TermTarget =
@@ -407,6 +408,21 @@ find_ctor_exp (ctors, name) = match ctors {
     }
 }
 
+pub summary_find_law : (ID.ModuleSummary, String) -> Option<ID.LawExport>
+summary_find_law (ID.ModuleSummary(_, _, _, _, _, _, _, _, laws, _), name) = find_law_exp((laws, name))
+
+find_law_exp : (List<ID.LawExport>, String) -> Option<ID.LawExport>
+find_law_exp (laws, name) = match laws {
+    Nil => None
+    Cons(e, rest) => {
+        let ID.LawExport(w, _, _) = e
+        match S.equal((w, name)) {
+            true => Some(e)
+            false => find_law_exp((rest, name))
+        }
+    }
+}
+
 pub summary_find_interface : (ID.ModuleSummary, String) -> Option<ID.InterfaceExport>
 summary_find_interface (ID.ModuleSummary(_, _, _, _, ifs, _, _, _, _, _), name) = find_if_exp((ifs, name))
 
@@ -593,8 +609,14 @@ try_import_interface_or_effect (env, summary, src_name, local_name, sp) = match 
     Some(ID.InterfaceExport(_, iid, params, _, _)) => (define_module_type((env, local_name, TInterface(iid, ID.parameter_kinds(params)), sp, true)), true)
     None => match summary_find_effect((summary, src_name)) {
         Some(ID.EffectExport(_, eid, params, _, _)) => (define_module_type((env, local_name, TEffect(eid, ID.parameter_kinds(params)), sp, true)), true)
-        None => (env, false)
+        None => try_import_law((env, summary, src_name, local_name, sp))
     }
+}
+
+try_import_law : (ResolveEnv, ID.ModuleSummary, String, String, ByteSpan) -> (ResolveEnv, Bool)
+try_import_law (env, summary, src_name, local_name, sp) = match summary_find_law((summary, src_name)) {
+    Some(ID.LawExport(_, lid, _)) => (define_module_type((env, local_name, TLaw(lid), sp, true)), true)
+    None => (env, false)
 }
 
 try_import_ctor : (ResolveEnv, ID.ModuleSummary, String, String, R.ImportProvenance, ByteSpan) -> (ResolveEnv, Bool, Bool)
