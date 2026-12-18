@@ -13,8 +13,6 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 Ordered bootstrap chain (self-checking and self-hosting `stage1/`):
 
-- [TASK-0116: Stage-1 standalone native codegen backend (`stage1/src/emit/`)](TASK-0116-stage-1-standalone-native-codegen-backend.md)
-  adds standalone native emission and `ash1 build` with native `argv`/exit handling and FFI linkage.
 - [TASK-0117: Stage-1 self-hosting bootstrap](TASK-0117-stage-1-self-hosting-bootstrap.md)
   builds `ash2` with `ash1` and verifies `ash2`/`ash3` bootstrap convergence and full differential parity.
 
@@ -57,6 +55,15 @@ uses that boundary in the proposed workspace and installed standard-library
 workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
+
+[TASK-0116](TASK-0116-stage-1-standalone-native-codegen-backend.md)
+delivered Stage-1's pure Core-to-LLVM-IR standalone native backend
+(`stage1/src/emit/{ir,lower,driver}.ash`), standalone C11 runtime
+(`stage1/native/ash1_rt.c`), and `ash1 build` CLI with native `argv`, exit
+codes, and `@cabi.posix_sys` linkage; verified with 25/25 `test_build.py`
+(23/23 curated run corpus + native POSIX probe + `--deny-assumed`), 42/42
+`test_check.py`, 81/81 run parity, 26/26 effects, 767/767 lex/parse/tree,
+23/23 run, and 157/157 syntax run parity.
 
 [TASK-0115](TASK-0115-stage-1-propositions-laws-contracts-and-trust-audit.md)
 delivered Stage-1 first-order propositions, `law`/`prove` bounded static

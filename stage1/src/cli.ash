@@ -40,6 +40,7 @@ pub type Command =
     | CmdParse(String, Bool)
     | CmdRun(String, List<H.RootConfig>, Bool)
     | CmdCheck(Option<String>, Option<String>, List<H.RootConfig>, Bool, Bool)
+    | CmdBuild(List<String>)
     | CmdCheckUsage(String)
     | CmdUsage(String)
 
@@ -100,10 +101,16 @@ parse_subcommand_2 (sub, rest) = match S.equal((sub, "parse")) {
     true => parse_parse_args(rest)
     false => match S.equal((sub, "run")) {
         true => parse_run_args((rest, None, Nil, false))
-        false => match S.equal((sub, "check")) {
-            true => parse_check_args((rest, None, None, Nil, false, false))
-            false => CmdUsage("ash1: unsupported subcommand (supported: lex, parse, check, run)\n")
-        }
+        false => parse_subcommand_3((sub, rest))
+    }
+}
+
+parse_subcommand_3 : (String, List<String>) -> Command
+parse_subcommand_3 (sub, rest) = match S.equal((sub, "check")) {
+    true => parse_check_args((rest, None, None, Nil, false, false))
+    false => match S.equal((sub, "build")) {
+        true => CmdBuild(rest)
+        false => CmdUsage("ash1: unsupported subcommand (supported: lex, parse, check, build, run)\n")
     }
 }
 

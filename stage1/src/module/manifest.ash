@@ -138,6 +138,31 @@ manifest_test_entries m = {
     entries
 }
 
+/// Returns the manifest's configured `[build].output` path, if any.
+pub manifest_output : Manifest -> Option<String>
+manifest_output m = {
+    let Manifest(_, _, _, _, _, _, _, out_opt, _, _, _) = m
+    out_opt
+}
+
+native_input_paths : List<ManifestNativeInput> -> List<String>
+native_input_paths xs = match xs {
+    Nil => Nil
+    Cons(item, rest) => match item {
+        NativeStaticArchive(p) => Cons(p, native_input_paths(rest))
+        NativeSharedLibrary(p) => Cons(p, native_input_paths(rest))
+        NativeStaticProvider(_, p) => Cons(p, native_input_paths(rest))
+        NativeSharedProvider(_, p) => Cons(p, native_input_paths(rest))
+    }
+}
+
+/// Returns the manifest's configured `[native]` library paths.
+pub manifest_native_paths : Manifest -> List<String>
+manifest_native_paths m = {
+    let Manifest(_, _, _, _, _, _, _, _, natives, _, _) = m
+    native_input_paths(natives)
+}
+
 /// Formats a `ManifestError` in Stage-0's `<path>[:<line>]: <message>` format.
 pub format_manifest_error : ManifestError -> String
 format_manifest_error err = {

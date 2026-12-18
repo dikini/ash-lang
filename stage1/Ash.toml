@@ -83,4 +83,5 @@ entries = [
     "tests/eval_machine_scalars.ash",
     "tests/types_contracts.ash",
     "tests/types_contracts_soundness.ash",
+    "tests/emit_llvm.ash",
 ]
