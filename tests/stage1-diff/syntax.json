@@ -1,0 +1,948 @@
+{
+  "schema_version": 1,
+  "source_dirs": [],
+  "end_to_end": [
+    {
+      "id": "captured-pattern/entry",
+      "entry": "tests/fixtures/surface-macros/captured-pattern/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "captured-pattern/entry_caller",
+      "entry": "tests/fixtures/surface-macros/captured-pattern/entry_caller.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "captured-pattern/entry_duplicate",
+      "entry": "tests/fixtures/surface-macros/captured-pattern/entry_duplicate.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "captured-pattern/entry_name",
+      "entry": "tests/fixtures/surface-macros/captured-pattern/entry_name.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "captured-pattern/entry_nullary",
+      "entry": "tests/fixtures/surface-macros/captured-pattern/entry_nullary.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "core-authority/entry",
+      "entry": "tests/fixtures/surface-macros/core-authority/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-capture/main",
+      "entry": "tests/fixtures/surface-macros/declaration-capture/main.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/mixed/main",
+      "entry": "tests/fixtures/surface-macros/declaration-service/mixed/main.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/parse/empty",
+      "entry": "tests/fixtures/surface-macros/declaration-service/parse/empty.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "declaration-service/parse/handled",
+      "entry": "tests/fixtures/surface-macros/declaration-service/parse/handled.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/parse/no-expansion",
+      "entry": "tests/fixtures/surface-macros/declaration-service/parse/no-expansion.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/parse/node",
+      "entry": "tests/fixtures/surface-macros/declaration-service/parse/node.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/parse/plain",
+      "entry": "tests/fixtures/surface-macros/declaration-service/parse/plain.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/parse/quoted-inspect",
+      "entry": "tests/fixtures/surface-macros/declaration-service/parse/quoted-inspect.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/parse/two",
+      "entry": "tests/fixtures/surface-macros/declaration-service/parse/two.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "declaration-service/parse/type-invalid",
+      "entry": "tests/fixtures/surface-macros/declaration-service/parse/type-invalid.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/parse/unresolved",
+      "entry": "tests/fixtures/surface-macros/declaration-service/parse/unresolved.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/protected/main",
+      "entry": "tests/fixtures/surface-macros/declaration-service/protected/main.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/protected-control/main",
+      "entry": "tests/fixtures/surface-macros/declaration-service/protected-control/main.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/quote/emitted",
+      "entry": "tests/fixtures/surface-macros/declaration-service/quote/emitted.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/quote/source_control",
+      "entry": "tests/fixtures/surface-macros/declaration-service/quote/source_control.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/repeated/declaration",
+      "entry": "tests/fixtures/surface-macros/declaration-service/repeated/declaration.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "declaration-service/repeated/nested",
+      "entry": "tests/fixtures/surface-macros/declaration-service/repeated/nested.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "definition-constructor/entry",
+      "entry": "tests/fixtures/surface-macros/definition-constructor/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "definition-nominal/entry",
+      "entry": "tests/fixtures/surface-macros/definition-nominal/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "derive-host-subject/main",
+      "entry": "tests/fixtures/surface-macros/derive-host-subject/main.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "derive-source-forward/main",
+      "entry": "tests/fixtures/surface-macros/derive-source-forward/main.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry",
+      "entry": "tests/fixtures/surface-macros/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_acceptance_host_ops",
+      "entry": "tests/fixtures/surface-macros/entry_acceptance_host_ops.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_acceptance_if",
+      "entry": "tests/fixtures/surface-macros/entry_acceptance_if.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_acceptance_if_application",
+      "entry": "tests/fixtures/surface-macros/entry_acceptance_if_application.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "entry_acceptance_if_crlf",
+      "entry": "tests/fixtures/surface-macros/entry_acceptance_if_crlf.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_acceptance_if_missing_capture",
+      "entry": "tests/fixtures/surface-macros/entry_acceptance_if_missing_capture.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "entry_acceptance_if_missing_separator",
+      "entry": "tests/fixtures/surface-macros/entry_acceptance_if_missing_separator.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "entry_acceptance_if_precedence",
+      "entry": "tests/fixtures/surface-macros/entry_acceptance_if_precedence.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_acceptance_if_wrong_type",
+      "entry": "tests/fixtures/surface-macros/entry_acceptance_if_wrong_type.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "entry_binder_ops",
+      "entry": "tests/fixtures/surface-macros/entry_binder_ops.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_brace_output",
+      "entry": "tests/fixtures/surface-macros/entry_brace_output.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_constructed_caller",
+      "entry": "tests/fixtures/surface-macros/entry_constructed_caller.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_constructed_fresh",
+      "entry": "tests/fixtures/surface-macros/entry_constructed_fresh.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_constructed_private",
+      "entry": "tests/fixtures/surface-macros/entry_constructed_private.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_discard_captured_bomb",
+      "entry": "tests/fixtures/surface-macros/entry_discard_captured_bomb.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_diverge",
+      "entry": "tests/fixtures/surface-macros/entry_diverge.ash",
+      "roots": [],
+      "expected_exit": 2
+    },
+    {
+      "id": "entry_function_ops",
+      "entry": "tests/fixtures/surface-macros/entry_function_ops.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_generated_caller",
+      "entry": "tests/fixtures/surface-macros/entry_generated_caller.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_generated_fresh",
+      "entry": "tests/fixtures/surface-macros/entry_generated_fresh.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "entry_generated_fresh_term",
+      "entry": "tests/fixtures/surface-macros/entry_generated_fresh_term.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "entry_generated_nested",
+      "entry": "tests/fixtures/surface-macros/entry_generated_nested.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_generated_parse_discard",
+      "entry": "tests/fixtures/surface-macros/entry_generated_parse_discard.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_generated_parse_discard_invalid",
+      "entry": "tests/fixtures/surface-macros/entry_generated_parse_discard_invalid.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "entry_group_output",
+      "entry": "tests/fixtures/surface-macros/entry_group_output.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_host",
+      "entry": "tests/fixtures/surface-macros/entry_host.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_identifier_ops",
+      "entry": "tests/fixtures/surface-macros/entry_identifier_ops.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_invalid_condition",
+      "entry": "tests/fixtures/surface-macros/entry_invalid_condition.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "entry_invalid_output",
+      "entry": "tests/fixtures/surface-macros/entry_invalid_output.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "entry_nested_copied_transformers",
+      "entry": "tests/fixtures/surface-macros/entry_nested_copied_transformers.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_nested_group_output",
+      "entry": "tests/fixtures/surface-macros/entry_nested_group_output.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_origin_deep",
+      "entry": "tests/fixtures/surface-macros/entry_origin_deep.ash",
+      "roots": [],
+      "expected_exit": 2
+    },
+    {
+      "id": "entry_origin_doubling",
+      "entry": "tests/fixtures/surface-macros/entry_origin_doubling.ash",
+      "roots": [],
+      "expected_exit": 2
+    },
+    {
+      "id": "entry_origin_ops",
+      "entry": "tests/fixtures/surface-macros/entry_origin_ops.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_origin_repeated",
+      "entry": "tests/fixtures/surface-macros/entry_origin_repeated.ash",
+      "roots": [],
+      "expected_exit": 2
+    },
+    {
+      "id": "entry_parse_failure",
+      "entry": "tests/fixtures/surface-macros/entry_parse_failure.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "entry_parse_ops",
+      "entry": "tests/fixtures/surface-macros/entry_parse_ops.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_procedural_wrapper",
+      "entry": "tests/fixtures/surface-macros/entry_procedural_wrapper.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_recursive_bad_binder",
+      "entry": "tests/fixtures/surface-macros/entry_recursive_bad_binder.ash",
+      "roots": [],
+      "expected_exit": 2
+    },
+    {
+      "id": "entry_recursive_fresh",
+      "entry": "tests/fixtures/surface-macros/entry_recursive_fresh.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_recursive_ops",
+      "entry": "tests/fixtures/surface-macros/entry_recursive_ops.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_reject_ops",
+      "entry": "tests/fixtures/surface-macros/entry_reject_ops.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "entry_token_ops",
+      "entry": "tests/fixtures/surface-macros/entry_token_ops.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_trailing_output",
+      "entry": "tests/fixtures/surface-macros/entry_trailing_output.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "entry_transfer_failure",
+      "entry": "tests/fixtures/surface-macros/entry_transfer_failure.ash",
+      "roots": [],
+      "expected_exit": 2
+    },
+    {
+      "id": "entry_unwrap_deep",
+      "entry": "tests/fixtures/surface-macros/entry_unwrap_deep.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_unwrap_forwarded",
+      "entry": "tests/fixtures/surface-macros/entry_unwrap_forwarded.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_unwrap_forwarded_grouped",
+      "entry": "tests/fixtures/surface-macros/entry_unwrap_forwarded_grouped.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_unwrap_generated_protected",
+      "entry": "tests/fixtures/surface-macros/entry_unwrap_generated_protected.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_unwrap_grouped",
+      "entry": "tests/fixtures/surface-macros/entry_unwrap_grouped.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_unwrap_plain",
+      "entry": "tests/fixtures/surface-macros/entry_unwrap_plain.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_unwrap_protected",
+      "entry": "tests/fixtures/surface-macros/entry_unwrap_protected.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_unwrap_qualified",
+      "entry": "tests/fixtures/surface-macros/entry_unwrap_qualified.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "entry_unwrap_reparsed",
+      "entry": "tests/fixtures/surface-macros/entry_unwrap_reparsed.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "expansion-depth/caller",
+      "entry": "tests/fixtures/surface-macros/expansion-depth/caller.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "expression-host/main",
+      "entry": "tests/fixtures/surface-macros/expression-host/main.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "expression-host/mixed_main",
+      "entry": "tests/fixtures/surface-macros/expression-host/mixed_main.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "generated-newtype/entry",
+      "entry": "tests/fixtures/surface-macros/generated-newtype/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "identifier-origin/entry",
+      "entry": "tests/fixtures/surface-macros/identifier-origin/entry.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "identifier-origin/resolve",
+      "entry": "tests/fixtures/surface-macros/identifier-origin/resolve.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "identity-roundtrip/entry",
+      "entry": "tests/fixtures/surface-macros/identity-roundtrip/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "nested-identifier/entry",
+      "entry": "tests/fixtures/surface-macros/nested-identifier/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "pattern-host/main",
+      "entry": "tests/fixtures/surface-macros/pattern-host/main.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "pattern-host/mixed_main",
+      "entry": "tests/fixtures/surface-macros/pattern-host/mixed_main.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "pattern-host/rejection_main",
+      "entry": "tests/fixtures/surface-macros/pattern-host/rejection_main.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "procedural-newtype/entry",
+      "entry": "tests/fixtures/surface-macros/procedural-newtype/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "qualified-constructor/entry",
+      "entry": "tests/fixtures/surface-macros/qualified-constructor/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "qualified-constructor/entry_function",
+      "entry": "tests/fixtures/surface-macros/qualified-constructor/entry_function.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "qualified-constructor/entry_pattern",
+      "entry": "tests/fixtures/surface-macros/qualified-constructor/entry_pattern.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "qualified-constructor/entry_procedural_targeted",
+      "entry": "tests/fixtures/surface-macros/qualified-constructor/entry_procedural_targeted.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "qualified-constructor/entry_same",
+      "entry": "tests/fixtures/surface-macros/qualified-constructor/entry_same.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "qualified-constructor/entry_targeted",
+      "entry": "tests/fixtures/surface-macros/qualified-constructor/entry_targeted.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "qualified-constructor/entry_targeted_facade",
+      "entry": "tests/fixtures/surface-macros/qualified-constructor/entry_targeted_facade.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "qualified-constructor/entry_targeted_pattern",
+      "entry": "tests/fixtures/surface-macros/qualified-constructor/entry_targeted_pattern.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "qualified-owner/entry",
+      "entry": "tests/fixtures/surface-macros/qualified-owner/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "qualified-owner/entry_facade",
+      "entry": "tests/fixtures/surface-macros/qualified-owner/entry_facade.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "qualified-owner/entry_procedural_targeted",
+      "entry": "tests/fixtures/surface-macros/qualified-owner/entry_procedural_targeted.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "qualified-owner/entry_targeted",
+      "entry": "tests/fixtures/surface-macros/qualified-owner/entry_targeted.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "qualified-owner/entry_targeted_facade",
+      "entry": "tests/fixtures/surface-macros/qualified-owner/entry_targeted_facade.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "quote-i17-dependency/entry",
+      "entry": "tests/fixtures/surface-macros/quote-i17-dependency/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "s3-transfer/entry",
+      "entry": "tests/fixtures/surface-macros/s3-transfer/entry.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "s3-transfer/entry_overflow",
+      "entry": "tests/fixtures/surface-macros/s3-transfer/entry_overflow.ash",
+      "roots": [],
+      "expected_exit": 2
+    },
+    {
+      "id": "s3-transfer/entry_parse_overflow",
+      "entry": "tests/fixtures/surface-macros/s3-transfer/entry_parse_overflow.ash",
+      "roots": [],
+      "expected_exit": 2
+    },
+    {
+      "id": "template-admission/deferred/entry",
+      "entry": "tests/fixtures/surface-macros/template-admission/deferred/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-admission/good/entry",
+      "entry": "tests/fixtures/surface-macros/template-admission/good/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-admission/missing/entry",
+      "entry": "tests/fixtures/surface-macros/template-admission/missing/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-admission/missing_nested/entry",
+      "entry": "tests/fixtures/surface-macros/template-admission/missing_nested/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-annotation/captured/entry",
+      "entry": "tests/fixtures/surface-macros/template-annotation/captured/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-annotation/entry",
+      "entry": "tests/fixtures/surface-macros/template-annotation/entry.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "template-annotation/imported/applied_entry",
+      "entry": "tests/fixtures/surface-macros/template-annotation/imported/applied_entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-annotation/imported/applied_nested_entry",
+      "entry": "tests/fixtures/surface-macros/template-annotation/imported/applied_nested_entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-annotation/imported/applied_qualified_entry",
+      "entry": "tests/fixtures/surface-macros/template-annotation/imported/applied_qualified_entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-annotation/imported/entry",
+      "entry": "tests/fixtures/surface-macros/template-annotation/imported/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-annotation/imported/facade_entry",
+      "entry": "tests/fixtures/surface-macros/template-annotation/imported/facade_entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-annotation/imported/private_entry",
+      "entry": "tests/fixtures/surface-macros/template-annotation/imported/private_entry.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "template-annotation/imported/qualified_entry",
+      "entry": "tests/fixtures/surface-macros/template-annotation/imported/qualified_entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-annotation/imported/qualified_facade_entry",
+      "entry": "tests/fixtures/surface-macros/template-annotation/imported/qualified_facade_entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-annotation/unknown/entry",
+      "entry": "tests/fixtures/surface-macros/template-annotation/unknown/entry.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "template-binder/entry",
+      "entry": "tests/fixtures/surface-macros/template-binder/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-graph/entry",
+      "entry": "tests/fixtures/surface-macros/template-graph/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-hygiene/entry",
+      "entry": "tests/fixtures/surface-macros/template-hygiene/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-imported-syntax/entry",
+      "entry": "tests/fixtures/surface-macros/template-imported-syntax/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-method/entry",
+      "entry": "tests/fixtures/surface-macros/template-method/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-method/entry_facade",
+      "entry": "tests/fixtures/surface-macros/template-method/entry_facade.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-method/entry_procedural",
+      "entry": "tests/fixtures/surface-macros/template-method/entry_procedural.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-method/entry_qualified",
+      "entry": "tests/fixtures/surface-macros/template-method/entry_qualified.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-method/entry_targeted",
+      "entry": "tests/fixtures/surface-macros/template-method/entry_targeted.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-newtype-capture/entry",
+      "entry": "tests/fixtures/surface-macros/template-newtype-capture/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-only/entry",
+      "entry": "tests/fixtures/surface-macros/template-only/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-private/entry",
+      "entry": "tests/fixtures/surface-macros/template-private/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-private-evidence/alias_entry",
+      "entry": "tests/fixtures/surface-macros/template-private-evidence/alias_entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-private-evidence/closure_entry",
+      "entry": "tests/fixtures/surface-macros/template-private-evidence/closure_entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-private-evidence/conflicting_method_entry",
+      "entry": "tests/fixtures/surface-macros/template-private-evidence/conflicting_method_entry.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "template-private-evidence/decoy_method_entry",
+      "entry": "tests/fixtures/surface-macros/template-private-evidence/decoy_method_entry.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "template-private-evidence/entry",
+      "entry": "tests/fixtures/surface-macros/template-private-evidence/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-private-evidence/public_entry",
+      "entry": "tests/fixtures/surface-macros/template-private-evidence/public_entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-private-evidence/qualified_entry",
+      "entry": "tests/fixtures/surface-macros/template-private-evidence/qualified_entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-private-evidence/targeted_entry",
+      "entry": "tests/fixtures/surface-macros/template-private-evidence/targeted_entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-recursive/entry",
+      "entry": "tests/fixtures/surface-macros/template-recursive/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "template-sequential/entry",
+      "entry": "tests/fixtures/surface-macros/template-sequential/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "type-capture/entry",
+      "entry": "tests/fixtures/surface-macros/type-capture/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "type-capture/grouped_entry",
+      "entry": "tests/fixtures/surface-macros/type-capture/grouped_entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "type-host/control",
+      "entry": "tests/fixtures/surface-macros/type-host/control.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "type-host/main",
+      "entry": "tests/fixtures/surface-macros/type-host/main.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "type-parameter-contexts/higher/entry",
+      "entry": "tests/fixtures/surface-macros/type-parameter-contexts/higher/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "type-parameter-contexts/implementation/entry",
+      "entry": "tests/fixtures/surface-macros/type-parameter-contexts/implementation/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "type-parameter-contexts/interface/entry",
+      "entry": "tests/fixtures/surface-macros/type-parameter-contexts/interface/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "type-parameter-contexts/nominal_data/entry",
+      "entry": "tests/fixtures/surface-macros/type-parameter-contexts/nominal_data/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "type-parameter-contexts/nominal_newtype/entry",
+      "entry": "tests/fixtures/surface-macros/type-parameter-contexts/nominal_newtype/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    },
+    {
+      "id": "type-parameter-contexts/noncapture/entry",
+      "entry": "tests/fixtures/surface-macros/type-parameter-contexts/noncapture/entry.ash",
+      "roots": [],
+      "expected_exit": 1
+    },
+    {
+      "id": "type-parameter-contexts/operational/entry",
+      "entry": "tests/fixtures/surface-macros/type-parameter-contexts/operational/entry.ash",
+      "roots": [],
+      "expected_exit": 0
+    }
+  ]
+}

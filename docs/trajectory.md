@@ -73,7 +73,9 @@ adds checking and execution of procedural transformers during expansion. The
 curated run corpus now matches all 23 cases against Stage-0 `0.1.4`, and the
 lexer, parser and concrete-tree corpora each retain all 767 matches. The
 [broader syntax replay](tasks/TASK-0109-stage-1-procedural-syntax.md#broader-stage-1-syntax-work)
-records remaining gaps outside the curated corpus. The
+records remaining gaps outside the curated corpus. The ordered
+[syntax parity deliveries](tasks/README.md#pending-deliveries) track the fixed
+[157-case run manifest](../tests/stage1-diff/syntax.json). The
 [differential testing guide](tools/differential-testing.md#same-spelled-trace-events)
 records the intentional diagnostic differences.
 

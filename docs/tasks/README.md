@@ -9,6 +9,12 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Pending deliveries
 
+- Stage-1 syntax parity, in delivery order:
+  [TASK-0110](TASK-0110-stage-1-scoped-lexical-evidence.md) (scoped evidence),
+  [TASK-0111](TASK-0111-stage-1-generated-type-parameter-contexts.md) (type parameters),
+  [TASK-0112](TASK-0112-stage-1-syntax-diagnostic-provenance.md) (diagnostics),
+  [TASK-0113](TASK-0113-stage-1-transformer-failure-and-quotation-parity.md)
+  (transformer failures, quotations and final 157-case parity).
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
   plans a separate source proposal over the accepted ordinary foundation.
 - [TASK-0069: Effects and Resources Foundation Proofs](TASK-0069-effects-foundation-proof-correspondence.md)

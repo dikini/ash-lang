@@ -33,6 +33,19 @@ cargo run --bin ash-diff -- compare run \
   --candidate path/to/stage1-compiler
 ```
 
+Run the fixed 157-case surface-macro corpus with the installed oracle and the
+native Stage-1 launcher:
+
+```bash
+python3 stage1/scripts/resource_accounting.py ash-diff compare run \
+  --manifest tests/stage1-diff/syntax.json \
+  --candidate stage1/scripts/ash1
+```
+
+The [syntax parity tasks](../tasks/README.md#pending-deliveries) track its
+remaining differences. The [manifest](../../tests/stage1-diff/syntax.json)
+fixes the cases and expected exit classes for this replay.
+
 Pass extra prefix arguments to the candidate with repeated `--candidate-arg`
 flags (for example, `--candidate-arg oracle` for Stage-0 self-diff). Use
 `--limit N` for fast smoke runs during development.
