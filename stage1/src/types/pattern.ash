@@ -1,7 +1,7 @@
 //! Shared pattern typing, exhaustiveness, and redundancy checking for clauses and matches (AD-0006).
 import @builtin.integer as I
 import @std.core.option (Option, None, Some)
-import @std.core.ord (sub_int)
+import @std.core.ord (Ordering, Gt, compare_int)
 import @std.data.list (List, Nil, Cons, append, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
@@ -334,12 +334,18 @@ type Coverage =
 type CoverageContext = CoverageContext(E.TypeEnv, U.Subst, ByteSpan)
 
 charge_rows : (List<List<C.CorePattern>>, Int) -> Option<Int>
-charge_rows (rows, fuel) = match I.equal((fuel, 0)) {
-    true => None
-    false => match rows {
-        Nil => Some(sub_int((fuel, 1)))
-        Cons(_, rest) => charge_rows((rest, sub_int((fuel, 1))))
+charge_rows (rows, used) = {
+    let next = count_rows((rows, I.add((used, 1))))
+    match compare_int((next, 1000000)) {
+        Gt => None
+        _ => Some(next)
     }
+}
+
+count_rows : (List<List<C.CorePattern>>, Int) -> Int
+count_rows (rows, acc) = match rows {
+    Nil => acc
+    Cons(_, rest) => count_rows((rest, I.add((acc, 1))))
 }
 
 matrix_covers : (CoverageContext, List<List<C.CorePattern>>, List<T.Ty>, List<C.CorePattern>, Int) -> Coverage
@@ -371,7 +377,7 @@ matrix_covers_head (ctx, rows, ty, trest, pat, prest, fuel) = match col0_all_wil
 
 matrix_covers_split : (CoverageContext, List<List<C.CorePattern>>, T.Ty, List<T.Ty>, C.CorePattern, List<C.CorePattern>, Int) -> Coverage
 matrix_covers_split (ctx, rows, ty, trest, pat, prest, fuel) = {
-    let CoverageContext(env, _, sp) = ctx
+    let CoverageContext(_, _, sp) = ctx
     match ty {
         T.TyError => Uncovered(fuel)
         T.TyTuple(items) => match specialize_tuple_one((pat, prest, items, sp)) {
@@ -379,15 +385,49 @@ matrix_covers_split (ctx, rows, ty, trest, pat, prest, fuel) = {
             Some(query) => matrix_covers((ctx, specialize_tuple_rows((rows, items, sp)), append((items, trest)), query, fuel))
         }
         T.TyPrim(A.PrimUnit) => matrix_covers((ctx, drop_col0_rows(rows), trest, prest, fuel))
-        T.TyPrim(A.PrimBool) => match matrix_covers_bool((ctx, true, rows, trest, pat, prest, fuel)) {
-            Covered(next) => matrix_covers_bool((ctx, false, rows, trest, pat, prest, next))
-            result => result
+        T.TyPrim(A.PrimBool) => matrix_covers_bool_col((ctx, rows, trest, pat, prest, fuel))
+        T.TyNominal(nid, args) => matrix_covers_nominal_col((ctx, nid, args, rows, trest, pat, prest, fuel))
+        _ => matrix_covers((ctx, default_matrix(rows), trest, prest, fuel))
+    }
+}
+
+matrix_covers_bool_col : (CoverageContext, List<List<C.CorePattern>>, List<T.Ty>, C.CorePattern, List<C.CorePattern>, Int) -> Coverage
+matrix_covers_bool_col (ctx, rows, trest, pat, prest, fuel) = match pat {
+    C.CPatBool(b, _, _) => matrix_covers_bool((ctx, b, rows, trest, pat, prest, fuel))
+    _ => match matrix_covers_bool((ctx, true, rows, trest, pat, prest, fuel)) {
+        Covered(next) => matrix_covers_bool((ctx, false, rows, trest, pat, prest, next))
+        result => result
+    }
+}
+
+matrix_covers_nominal_col : (CoverageContext, ID.NominalId, List<T.Ty>, List<List<C.CorePattern>>, List<T.Ty>, C.CorePattern, List<C.CorePattern>, Int) -> Coverage
+matrix_covers_nominal_col (ctx, nid, args, rows, trest, pat, prest, fuel) = {
+    let CoverageContext(env, _, _) = ctx
+    match pat {
+        C.CPatConstructor(cid, _, _, _) => match I.equal((fuel, 1000000)) {
+            true => CoverageLimit
+            false => check_single_ctor((ctx, cid, args, rows, trest, pat, prest, I.add((fuel, 1))))
         }
-        T.TyNominal(nid, args) => match E.lookup_nominal((env, nid)) {
+        _ => match E.lookup_nominal((env, nid)) {
             Some(E.NominalInfo(_, _, _, Cons(cid, rest))) => matrix_covers_ctors((ctx, Cons(cid, rest), args, rows, trest, pat, prest, fuel))
             _ => matrix_covers((ctx, default_matrix(rows), trest, prest, fuel))
         }
-        _ => matrix_covers((ctx, default_matrix(rows), trest, prest, fuel))
+    }
+}
+
+check_single_ctor : (CoverageContext, ID.ConstructorId, List<T.Ty>, List<List<C.CorePattern>>, List<T.Ty>, C.CorePattern, List<C.CorePattern>, Int) -> Coverage
+check_single_ctor (ctx, cid, args, rows, trest, pat, prest, fuel) = {
+    let CoverageContext(env, _, sp) = ctx
+    let payload = ctor_payload_for_args((env, cid, args))
+    match specialize_ctor_row((cid, payload, pat, prest, sp)) {
+        None => Covered(fuel)
+        Some(query) => {
+            let tys = match payload {
+                None => trest
+                Some(pty) => Cons(pty, trest)
+            }
+            matrix_covers((ctx, specialize_ctor_rows((cid, payload, rows, sp)), tys, query, fuel))
+        }
     }
 }
 
@@ -400,9 +440,9 @@ matrix_covers_bool (ctx, b, rows, trest, pat, prest, fuel) = match specialize_bo
 matrix_covers_ctors : (CoverageContext, List<ID.ConstructorId>, List<T.Ty>, List<List<C.CorePattern>>, List<T.Ty>, C.CorePattern, List<C.CorePattern>, Int) -> Coverage
 matrix_covers_ctors (ctx, cids, args, rows, trest, pat, prest, fuel) = match cids {
     Nil => Covered(fuel)
-    Cons(cid, rest) => match I.equal((fuel, 0)) {
+    Cons(cid, rest) => match I.equal((fuel, 1000000)) {
         true => CoverageLimit
-        false => check_ctor_column((ctx, cid, rest, args, rows, trest, pat, prest, sub_int((fuel, 1))))
+        false => check_ctor_column((ctx, cid, rest, args, rows, trest, pat, prest, I.add((fuel, 1))))
     }
 }
 
@@ -433,7 +473,7 @@ coverage_limit (st, sp) = E.add_diag((st, T.diag_simple(("internal.resource.cove
 pub type CoverageRows = CoverageRows(List<List<C.CorePattern>>, Int)
 
 pub start_coverage : Unit -> CoverageRows
-start_coverage () = CoverageRows(Nil, 20000)
+start_coverage () = CoverageRows(Nil, 0)
 
 /// Checks a typed pattern's usefulness before checking its body.
 pub add_coverage : (E.TypeEnv, E.CheckState, CoverageRows, C.CorePattern, T.Ty, ByteSpan) -> (E.CheckState, CoverageRows)
@@ -452,7 +492,7 @@ add_useful_row (ctx, st, coverage, row, ty) = {
             (checked, CoverageRows(rows, fuel))
         }
         Uncovered(next) => (st, CoverageRows(Cons(row, rows), next))
-        CoverageLimit => (coverage_limit((st, sp)), CoverageRows(rows, 0))
+        CoverageLimit => (coverage_limit((st, sp)), CoverageRows(rows, 1000000))
     }
 }
 
@@ -500,7 +540,7 @@ check_binding_coverage (env, st, pat, ty, sp) = match E.state_diags(st) {
         let ctx = CoverageContext(env, E.state_subst(st), sp)
         let tys = Cons(ty, Nil)
         let rows = Cons(Cons(pat, Nil), Nil)
-        match matrix_covers((ctx, rows, tys, mk_wildcards((tys, sp)), 20000)) {
+        match matrix_covers((ctx, rows, tys, mk_wildcards((tys, sp)), 0)) {
             Covered(_) => st
             Uncovered(_) => E.add_diag((st, T.diag_simple(("pattern.refutable-binding", sp, "A let pattern must cover its entire initializer type"))))
             CoverageLimit => coverage_limit((st, sp))

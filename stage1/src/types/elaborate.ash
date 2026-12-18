@@ -299,7 +299,7 @@ synth_app (env, st, callee, arg, sp) = {
             let eff_z = U.apply_subst_row((E.state_subst(st2), eff))
             let st3 = match is_pure_row(eff_z) {
                 true => st2
-                false => E.unify_rows_or_diag((st2, E.env_row(env), eff_z, sp, "Call effect row is not permitted in ambient effect row"))
+                false => E.admit_call_row_or_diag((st2, E.env_row(env), eff_z, sp, "Call effect row is not permitted in ambient effect row"))
             }
             let res_ty = U.apply_subst_ty((E.state_subst(st3), cod))
             (C.CExprApp(c_callee, c_arg, res_ty, C.CoreProvenance(sp, C.OriginExpr)), st3)
@@ -1183,6 +1183,15 @@ handler_callback (sub, runner_ty, is_cont) = match U.expose_function((sub, runne
     }
 }
 
+handler_runner_row : (U.Subst, T.Ty, Bool) -> T.EffectRowTy
+handler_runner_row (sub, runner_ty, is_cont) = match U.expose_function((sub, runner_ty)) {
+    None => T.pure_row ()
+    Some((_, result, eff)) => match is_cont {
+        false => eff
+        true => handler_runner_row((sub, result, false))
+    }
+}
+
 handler_shares_slot : (U.Subst, T.Ty, Bool) -> Bool
 handler_shares_slot (sub, runner_ty, is_cont) = match handler_callback((sub, runner_ty, is_cont)) {
     None => false
@@ -1315,12 +1324,18 @@ lower_handler (env, st, sels, preds, is_cont, c_runner, body, exp_ty, ctx, k, sp
     let k_ty = T.ty_fun_pure((body_ty, ans_ty))
     let cb_dom = T.TyTuple(append((h_tys, Cons(k_ty, Nil))))
     let cb_ty = T.ty_fun_pure((cb_dom, ans_ty))
-    let runner_tail = T.ty_fun_pure((cb_ty, outer_ans))
+    let runner_eff = handler_runner_row((E.state_subst(st4), runner_ty, is_cont))
+    let runner_tail = T.TyFun(cb_ty, outer_ans, runner_eff)
     let expected_runner_ty = match is_cont {
-        false => T.ty_fun_pure((cb_ty, exp_ty))
+        false => T.TyFun(cb_ty, exp_ty, runner_eff)
         true => T.ty_fun_pure((T.ty_fun_pure((exp_ty, outer_ans)), runner_tail))
     }
-    let st5 = E.unify_or_diag((st4, expected_runner_ty, runner_ty, sp, "Handler runner does not accept the selected slots and continuation"))
+    let st5a = E.unify_or_diag((st4, expected_runner_ty, runner_ty, sp, "Handler runner does not accept the selected slots and continuation"))
+    let runner_eff_z = U.apply_subst_row((E.state_subst(st5a), runner_eff))
+    let st5 = match is_pure_row(runner_eff_z) {
+        true => st5a
+        false => E.admit_call_row_or_diag((st5a, E.env_row(env), runner_eff_z, sp, "Handler runner effect row is not permitted in ambient effect row"))
+    }
     let (groups, st6) = match preds {
         Nil => (exact_groups, st5)
         Cons(_, _) => {
@@ -1642,7 +1657,7 @@ cps_fixed_call (env, st, bid, bsp, f_slots, f_ans, arg, exp_ty, ctx, k, sp) = {
             let residual = E.fixed_residual_row((env, row))
             let st5 = match is_pure_row(residual) {
                 true => st4
-                false => E.unify_rows_or_diag((st4, E.env_row(env), residual, sp, "Fixed call's direct effect row is not permitted here"))
+                false => E.admit_call_row_or_diag((st4, E.env_row(env), residual, sp, "Fixed call's direct effect row is not permitted here"))
             }
             let lowered_ty = E.fixed_entry_type((inst_slots, dom, cod, inst_ans, residual))
             let fn_ref = C.CExprVal(C.CValVar(ref, lowered_ty, C.CoreProvenance(bsp, C.OriginExpr)))

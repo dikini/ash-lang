@@ -27,6 +27,7 @@ pub type CoreProvenance = CoreProvenance(ByteSpan, CoreOrigin)
 /// Typed operation-family boundary isolating effect operations from pure Core syntax (AD-0007).
 pub type CoreOpFamily =
     OpEffectRequest(ID.EffectId, List<T.Ty>, ID.OperationId, Option<CoreExpr>)
+    | OpForeignRequest(ID.EffectId, ID.OperationId, CoreExpr)
 
 /// Typed Core pattern; every node exposes its structural type and provenance.
 pub type CorePattern =
@@ -86,11 +87,14 @@ pub global_fields : CoreGlobal -> GlobalFields
 global_fields (CoreGlobal(bid, name, sch, body, ua, prov)) = GlobalFields(bid, name, sch, body, ua, prov)
 global_fields (CoreImplementationMethod(_, global)) = global_fields(global)
 
+/// Authenticated passive foreign symbol, retained across linking.
+pub type CoreForeignSymbol = CoreForeignSymbol(ID.EffectId, String, String, String, T.Ty, T.Ty, CoreProvenance)
+
 /// Checked module's lowered Core fragment before linking (AD-0006, AD-0007).
-pub type CoreModuleFragment = CoreModuleFragment(ID.ModuleId, CoreDialect, List<CoreCtorSig>, List<CoreGlobal>, Bool)
+pub type CoreModuleFragment = CoreModuleFragment(ID.ModuleId, CoreDialect, List<CoreCtorSig>, List<CoreGlobal>, Bool, List<CoreForeignSymbol>)
 
 /// Linked Core program ready for independent validation and evaluation.
-pub type CoreProgram = CoreProgram(CoreDialect, List<CoreCtorSig>, List<CoreGlobal>, Bool)
+pub type CoreProgram = CoreProgram(CoreDialect, List<CoreCtorSig>, List<CoreGlobal>, Bool, List<CoreForeignSymbol>)
 
 // --- Structural type and provenance accessors ---
 

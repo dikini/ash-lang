@@ -22,13 +22,13 @@ type ParseMode = ParseMode(Int, Int)
 pub type State = State(List<T.Token>, Int, ByteSpan, List<C.Event>, Int, List<PendingDiagnostic>, Int, Option<C.ResourceFailure>, ParseMode, Bool, MatcherInfo, Int)
 
 pub initial : List<T.Token> -> State
-initial tokens = State(tokens, 0, ByteSpan(0, 0), Nil, 0, Nil, 0, None, ParseMode(0, 0), false, MatcherInfo(Nil, false, false, false), 1500000)
+initial tokens = State(tokens, 0, ByteSpan(0, 0), Nil, 0, Nil, 0, None, ParseMode(0, 0), false, MatcherInfo(Nil, false, false, false), 0)
 
 pub initial_with_matchers : (List<T.Token>, SE.MatcherEnv, State -> State) -> State
 initial_with_matchers (tokens, env, parse_expression) = initial_mode((tokens, ImportedParseMode(0, 0, env, Nil, parse_expression)))
 
 initial_mode : (List<T.Token>, ParseMode) -> State
-initial_mode (tokens, parser_mode) = State(tokens, 0, ByteSpan(0, 0), Nil, 0, Nil, 0, None, parser_mode, false, MatcherInfo(Nil, false, false, false), 1500000)
+initial_mode (tokens, parser_mode) = State(tokens, 0, ByteSpan(0, 0), Nil, 0, Nil, 0, None, parser_mode, false, MatcherInfo(Nil, false, false, false), 0)
 
 pub position : State -> Int
 position (State(_, p, _, _, _, _, _, _, _, _, _, work)) = p
@@ -164,9 +164,9 @@ not true = false
 not false = true
 
 pub emit : (State, C.Event) -> State
-emit (State(ts, p, last, es, n, ds, d, f, m, group, matcher, work), e) = match compare_int((work, 0)) {
-    Gt => State(ts, p, last, Cons(e, es), I.add((n, 1)), ds, d, f, m, group, matcher, sub_int((work, 1)))
-    _ => State(ts, p, last, es, n, ds, d, Some(C.SyntaxWork(1500000)), m, group, matcher, work)
+emit (State(ts, p, last, es, n, ds, d, f, m, group, matcher, work), e) = match I.equal((work, 1500000)) {
+    true => State(ts, p, last, es, n, ds, d, Some(C.SyntaxWork(1500000)), m, group, matcher, work)
+    false => State(ts, p, last, Cons(e, es), I.add((n, 1)), ds, d, f, m, group, matcher, I.add((work, 1)))
 }
 pub start : (State, C.NodeKind) -> State
 start (s, k) = emit((s, C.Start(k)))
@@ -304,9 +304,9 @@ insert_event (es, n, e) = match I.equal((n, 0)) {
     }
 }
 pub wrap : (State, Int, C.NodeKind) -> State
-wrap (State(ts, p, last, es, n, ds, d, f, m, group, matcher, work), before, kind) = match compare_int((work, 0)) {
-    Gt => State(ts, p, last, insert_event((es, sub_int((n, before)), C.Start(kind))), I.add((n, 1)), ds, d, f, m, group, matcher, sub_int((work, 1)))
-    _ => State(ts, p, last, es, n, ds, d, Some(C.SyntaxWork(1500000)), m, group, matcher, work)
+wrap (State(ts, p, last, es, n, ds, d, f, m, group, matcher, work), before, kind) = match I.equal((work, 1500000)) {
+    true => State(ts, p, last, es, n, ds, d, Some(C.SyntaxWork(1500000)), m, group, matcher, work)
+    false => State(ts, p, last, insert_event((es, sub_int((n, before)), C.Start(kind))), I.add((n, 1)), ds, d, f, m, group, matcher, I.add((work, 1)))
 }
 
 pub type Frame = Frame(C.NodeKind, List<C.ConcreteElement>)
@@ -424,9 +424,12 @@ clear_recovered_group (State(ts, p, last, es, n, ds, d, f, m, _, matcher, work))
 
 /// Charges temporary grammar work independently of event positions.
 pub charge : (State, Int) -> State
-charge (State(ts, p, last, es, n, ds, d, f, m, group, matcher, work), amount) = match compare_int((amount, work)) {
-    Gt => State(ts, p, last, es, n, ds, d, Some(C.SyntaxWork(1500000)), m, group, matcher, 0)
-    _ => State(ts, p, last, es, n, ds, d, f, m, group, matcher, sub_int((work, amount)))
+charge (State(ts, p, last, es, n, ds, d, f, m, group, matcher, work), amount) = {
+    let next = I.add((work, amount))
+    match compare_int((next, 1500000)) {
+        Gt => State(ts, p, last, es, n, ds, d, Some(C.SyntaxWork(1500000)), m, group, matcher, 1500000)
+        _ => State(ts, p, last, es, n, ds, d, f, m, group, matcher, next)
+    }
 }
 pub error_at_span : (State, String, ByteSpan) -> State
 error_at_span (s, reason, sp) = match failed(s) {

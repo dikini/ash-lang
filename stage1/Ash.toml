@@ -78,4 +78,7 @@ entries = [
     "tests/props_evidence_and_hkt.ash",
     "tests/eval_interface_effects.ash",
     "tests/props_effects_algebra.ash",
+    "tests/manifest_check.ash",
+    "tests/foreign_foundations.ash",
+    "tests/eval_machine_scalars.ash",
 ]

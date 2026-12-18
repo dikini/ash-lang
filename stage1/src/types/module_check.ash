@@ -13,6 +13,7 @@ import @stage1.types.unify as U
 import @stage1.types.env as E
 import @stage1.types.determine as D
 import @stage1.types.effect_handlers as EH
+import @stage1.types.foreign as FR
 import @stage1.types.elaborate as EL
 import @stage1.types.effect_handlers (check_backing_methods)
 import @stage1.types.solve as SV
@@ -273,11 +274,15 @@ zonk_recs (ctx, xs) = {
 zonk_op : (LowerCtx, C.CoreOpFamily) -> C.CoreOpFamily
 zonk_op (ctx, op) = {
     let LowerCtx(_, _, _, _, sub, _) = ctx
-    let C.OpEffectRequest(eid, args, oid, arg_opt) = op
+    match op {
+    C.OpForeignRequest(eid, oid, arg) => C.OpForeignRequest(eid, oid, zonk_expr((ctx, arg)))
+    C.OpEffectRequest(eid, args, oid, arg_opt) => {
     let args2 = U.apply_subst_ty_list((sub, args))
     match arg_opt {
         None => C.OpEffectRequest(eid, args2, oid, None)
         Some(a) => C.OpEffectRequest(eid, args2, oid, Some(zonk_expr((ctx, a))))
+    }
+    }
     }
 }
 
@@ -541,6 +546,7 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let acc2 = ExportAcc(ns, cs, ms, imps, bs2, csigs, nexp, cexp, iexp, mexp, eexp, gexp2, lexp)
             (env1, acc2)
         }
+        R.RDeclForeignLibrary(vis, _, _, syms, _) => collect_foreign_library_exports((is_public(vis), syms, env, acc))
         R.RDeclForeignAbstract(vis, nid, name, tvs, sp) => {
             let ni = E.NominalInfo(nid, false, tvs, Nil)
             let env1 = E.env_add_nominal((env, ni))
@@ -580,6 +586,35 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             (env, acc2)
         }
         R.RDeclOther(_) => (env, acc)
+    }
+}
+
+collect_foreign_library_exports : (Bool, List<R.ResolvedForeignSymbol>, E.TypeEnv, ExportAcc) -> (E.TypeEnv, ExportAcc)
+collect_foreign_library_exports (pub_f, syms, env, acc) = match syms {
+    Nil => (env, acc)
+    Cons(sym, rest) => {
+        let R.ResolvedForeignSymbol(eid, sym_name, tvs, rty, _, callable_opt, sym_sp) = sym
+        let ExportAcc(ns, cs, ms, imps, bs, csigs, nexp, cexp, iexp, mexp, eexp, gexp, lexp) = acc
+        let eexp2 = match pub_f {
+            true => Cons(ID.EffectExport(sym_name, eid, tvs, Cons(ID.OperationExport("call", ID.OperationId(eid, 0), eid, sym_sp), Nil), sym_sp), eexp)
+            false => eexp
+        }
+        let (env1, bs2, gexp2) = bind_foreign_callable((pub_f, eid, tvs, rty, callable_opt, sym_sp, env, bs, gexp))
+        let acc2 = ExportAcc(ns, cs, ms, imps, bs2, csigs, nexp, cexp, iexp, mexp, eexp2, gexp2, lexp)
+        collect_foreign_library_exports((pub_f, rest, env1, acc2))
+    }
+}
+
+bind_foreign_callable : (Bool, ID.EffectId, List<ID.TypeVarRecord>, R.ResolvedType, Option<(ID.BinderId, String)>, ByteSpan, E.TypeEnv, List<(ID.BinderId, T.Scheme)>, List<ID.GlobalExport>) -> (E.TypeEnv, List<(ID.BinderId, T.Scheme)>, List<ID.GlobalExport>)
+bind_foreign_callable (pub_f, eid, tvs, rty, callable_opt, sym_sp, env, bs, gexp) = match callable_opt {
+    None => (env, bs, gexp)
+    Some((bid, cname)) => {
+        let (sch, _, _, _) = FR.symbol_callable_scheme((eid, tvs, rty))
+        let env1 = E.env_bind((env, bid, sch))
+        match pub_f {
+            true => (env1, Cons((bid, sch), bs), Cons(ID.GlobalExport(cname, bid, sym_sp), gexp))
+            false => (env1, bs, gexp)
+        }
     }
 }
 
@@ -662,6 +697,14 @@ elaborate_decls (env, st, decls, acc_g) = match decls {
             let givens = reqs_to_constraints(reqs)
             let (acc_g2, st1) = elaborate_impl_methods((env, st, impl_tvs, impl_id, head_constraint, givens, methods, acc_g))
             elaborate_decls((env, st1, rest, acc_g2))
+        }
+        R.RDeclForeignLibrary(_, _, profiles, syms, sp) => {
+            let (acc_g2, st1) = FR.elaborate_foreign_library((st, profiles, syms, Nil, sp, acc_g))
+            elaborate_decls((env, st1, rest, acc_g2))
+        }
+        R.RDeclForeignAbstract(_, _, _, _, sp) => {
+            let st1 = E.add_diag((st, T.diag_simple(("foreign.contract", sp, "Foreign abstract declarations require checked representations and support"))))
+            elaborate_decls((env, st1, rest, acc_g))
         }
         _ => elaborate_decls((env, st, rest, acc_g))
     }
@@ -882,7 +925,7 @@ check_resolved_module_with_syntax (mod_path, rmod, deps, owners, publishes_synta
                 false => C.DialectPure
             }
             let core_ctors = append((reverse(csigs), E.state_lexical_ctors(st1)))
-            let frag = C.CoreModuleFragment(mod_id, dialect, core_ctors, core_globals, E.state_uses_assume(st1))
+            let frag = C.CoreModuleFragment(mod_id, dialect, core_ctors, core_globals, E.state_uses_assume(st1), FR.collect_foreign_symbols(decls))
             let definition = match publishes_syntax {
                 true => Some(E.definition_typing((env1, mod_id)))
                 false => None

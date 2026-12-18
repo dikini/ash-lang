@@ -4,12 +4,10 @@ import @builtin.bytes as B
 import @builtin.integer as I
 import @builtin.string as S
 import @std.bytes.builder as BB
-import @std.bytes.slice as BS
 import @std.core.option (Option, None, Some)
 import @std.core.ord (Ordering, Lt, Gt, compare_int, sub_int)
 import @std.core.result (Result, Ok, Err)
 import @std.data.list (List, Nil, Cons, reverse)
-import @std.text.ascii (is_digit, is_lower, is_upper, is_ident_continue)
 import @stage1.source (ByteSpan)
 import @stage1.lex.token (
     Token,
@@ -123,16 +121,35 @@ type LexState = LexState(
     Bool
 )
 
-byte_at : (Bytes, Int, Int) -> Option<Int>
-byte_at (data, len, idx) = match compare_int((idx, 0)) {
-    Lt => None
-    _ => match compare_int((idx, len)) {
-        Lt => match B.at((data, idx)) {
-            B.ByteAt(b) => Some(b)
-            B.InvalidIndex => None
-        }
-        _ => None
+// 128-byte ASCII class table: 49='1' digit, 50='2' upper, 51='3' lower, 52='4' underscore.
+ascii_class : Int -> Int
+ascii_class b = match B.at((S.to_utf8("................................................1111111111.......22222222222222222222222222....4.33333333333333333333333333....."), b)) {
+    B.ByteAt(c) => c
+    B.InvalidIndex => 46
+}
+
+is_digit : Int -> Bool
+is_digit b = I.equal((ascii_class(b), 49))
+
+is_upper : Int -> Bool
+is_upper b = I.equal((ascii_class(b), 50))
+
+is_lower : Int -> Bool
+is_lower b = I.equal((ascii_class(b), 51))
+
+is_ident_continue : Int -> Bool
+is_ident_continue b = {
+    let c = ascii_class(b)
+    match I.equal((c, 46)) {
+        true => false
+        false => true
     }
+}
+
+byte_at : (Bytes, Int, Int) -> Option<Int>
+byte_at (data, _, idx) = match B.at((data, idx)) {
+    B.ByteAt(b) => Some(b)
+    B.InvalidIndex => None
 }
 
 is_byte_eq : (Bytes, Int, Int, Int) -> Bool
@@ -141,9 +158,21 @@ is_byte_eq (data, len, idx, expected) = match byte_at((data, len, idx)) {
     None => false
 }
 
+slice_bytes_loop : (Bytes, Int, Int, Bytes) -> Bytes
+slice_bytes_loop (data, pos, end, acc) = match I.equal((pos, end)) {
+    true => acc
+    false => match B.at((data, pos)) {
+        B.ByteAt(b) => match B.append_byte((acc, b)) {
+            B.BytesAppended(next) => slice_bytes_loop((data, I.add((pos, 1)), end, next))
+            B.InvalidByte => acc
+        }
+        B.InvalidIndex => acc
+    }
+}
+
 slice_to_string : (Bytes, Int, Int) -> String
 slice_to_string (data, start, end) = {
-    let raw = BS.to_bytes(BS.ByteSlice(data, start, sub_int((end, start))))
+    let raw = slice_bytes_loop((data, start, end, B.empty ()))
     match S.from_utf8(raw) {
         S.Decoded(text) => text
         S.InvalidUtf8 => ""

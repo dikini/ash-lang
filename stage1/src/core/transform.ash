@@ -36,10 +36,14 @@ map_val (f, v) = match v {
 
 map_op : (C.CoreExpr -> C.CoreExpr, C.CoreOpFamily) -> C.CoreOpFamily
 map_op (f, op) = {
-    let C.OpEffectRequest(eid, args, oid, arg_opt) = op
+    match op {
+    C.OpForeignRequest(eid, oid, arg) => C.OpForeignRequest(eid, oid, f(arg))
+    C.OpEffectRequest(eid, args, oid, arg_opt) => {
     match arg_opt {
         None => C.OpEffectRequest(eid, args, oid, None)
         Some(arg) => C.OpEffectRequest(eid, args, oid, Some(f(arg)))
+    }
+    }
     }
 }
 
@@ -89,7 +93,7 @@ map_expr_identity e = map_expr_children((map_expr_identity, e))
 
 /// Identity traversal over a complete Core program (AD-0007).
 pub map_core_identity : C.CoreProgram -> C.CoreProgram
-map_core_identity (C.CoreProgram(d, ctors, globals, ua)) = C.CoreProgram(d, ctors, map_globals((map_expr_identity, globals)), ua)
+map_core_identity (C.CoreProgram(d, ctors, globals, ua, foreign)) = C.CoreProgram(d, ctors, map_globals((map_expr_identity, globals)), ua, foreign)
 
 expr_as_var_bid : C.CoreExpr -> Option<ID.BinderId>
 expr_as_var_bid e = match e {
@@ -147,4 +151,4 @@ simplify_expr_identities e = {
 
 /// Local Core transform preserving validation and causal provenance (AD-0007).
 pub simplify_core_identities : C.CoreProgram -> C.CoreProgram
-simplify_core_identities (C.CoreProgram(d, ctors, globals, ua)) = C.CoreProgram(d, ctors, map_globals((simplify_expr_identities, globals)), ua)
+simplify_core_identities (C.CoreProgram(d, ctors, globals, ua, foreign)) = C.CoreProgram(d, ctors, map_globals((simplify_expr_identities, globals)), ua, foreign)

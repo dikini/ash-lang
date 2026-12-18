@@ -9,6 +9,7 @@ import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
 import @stage1.types.compiler_syntax as Syntax
 import @stage1.types.machine_u32 as U32
+import @stage1.types.machine_scalars as MS
 import @stage1.types.unify as U
 import @stage1.core.core as C
 
@@ -271,6 +272,12 @@ unify_rows_or_diag (st, expected, found, sp, help) = {
         U.UnifyOk(sub2) => set_subst((st, sub2))
         _ => add_diag((st, T.diag_simple(("type.effect-row-mismatch", sp, help))))
     }
+}
+
+pub admit_call_row_or_diag : (CheckState, T.EffectRowTy, T.EffectRowTy, ByteSpan, String) -> CheckState
+admit_call_row_or_diag (st, ambient, required, sp, help) = match U.admit_call_row((state_subst(st), ambient, required)) {
+    U.UnifyOk(sub) => set_subst((st, sub))
+    _ => add_diag((st, T.diag_simple(("type.effect-row-mismatch", sp, help))))
 }
 
 // --- TypeEnv lookup & extension helpers ---
@@ -842,7 +849,24 @@ with_builtin_env env = {
     let b11 = env_bind((b10, ID.BinderId(str_mid, 2), T.mono_scheme(T.ty_fun_pure((bytes_t, dec_ty)))))
     let b12 = env_bind((b11, ID.BinderId(str_mid, 3), T.mono_scheme(T.ty_fun_pure((str_t, int_t)))))
     let b13 = env_bind((b12, ID.BinderId(str_mid, 4), T.mono_scheme(T.ty_fun_pure((str_pair, bool_t)))))
-    with_machine_u32_env(with_machine_i32_env(b13))
+    with_extra_scalars_env(with_machine_u32_env(with_machine_i32_env(b13)))
+}
+
+install_opaque_nominals : (TypeEnv, List<ID.NominalId>) -> TypeEnv
+install_opaque_nominals (env, nids) = match nids {
+    Nil => env
+    Cons(nid, rest) => install_opaque_nominals((env_add_nominal((env, NominalInfo(nid, false, Nil, Nil))), rest))
+}
+
+with_extra_scalars_env : TypeEnv -> TypeEnv
+with_extra_scalars_env env = {
+    let (extra_noms, _, _) = ID.extra_scalar_exports ()
+    let e1 = env_add_nominal((env, NominalInfo(MS.foreign_address_nominal (), false, Nil, Nil)))
+    let e2 = install_opaque_nominals((e1, MS.opaque_machine_nominals ()))
+    let e3 = install_u32_nominals((e2, extra_noms))
+    let e4 = install_u32_ctors((e3, MS.ctor_sigs ()))
+    let e5 = install_u32_schemes((e4, MS.foreign_schemes ()))
+    install_u32_schemes((e5, MS.schemes ()))
 }
 
 with_machine_u32_env : TypeEnv -> TypeEnv

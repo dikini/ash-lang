@@ -31,7 +31,7 @@ mk_single_prog : C.CoreExpr -> C.CoreProgram
 mk_single_prog body = {
     let prov = C.CoreProvenance(ByteSpan(0, 1), C.OriginEquationalClause)
     let g = C.CoreGlobal(ID.BinderId(ID.ModuleId(1), 1), "main", T.mono_scheme(C.core_expr_ty(body)), body, false, prov)
-    C.CoreProgram(C.DialectPure, Nil, Cons(g, Nil), false)
+    C.CoreProgram(C.DialectPure, Nil, Cons(g, Nil), false, Nil)
 }
 
 test_deep_frames : Unit -> Bool

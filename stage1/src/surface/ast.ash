@@ -262,7 +262,9 @@ pub type EffectOperation = EffectOperation(SpannedName, TypeExpr, ByteSpan)
 pub type EffectHandlerSpec = EffectHandlerSpec(SpannedName, SpannedName, InterfaceApp, ByteSpan)
 
 /// One member inside a `foreign library` declaration.
-pub type ForeignMember = ForeignMember(SpannedName, List<TypeParam>, Option<SpannedName>, TypeExpr, ByteSpan)
+pub type ForeignMember =
+    ForeignProfile(String, ByteSpan)
+    | ForeignSymbol(SpannedName, List<TypeParam>, TypeExpr, String, Option<SpannedName>, ByteSpan)
 
 /// Presentation provenance for global function definitions.
 pub type GlobalPresentation =

@@ -79,7 +79,7 @@ check_case seed = {
     let prov = C.CoreProvenance(ByteSpan(0, 4), C.OriginEquationalClause)
     let (body, s1, _) = gen_int_expr((mid, seed, 2, 10))
     let g = C.CoreGlobal(ID.BinderId(mid, 1), "main", T.mono_scheme(T.ty_int ()), body, false, prov)
-    let prog = C.CoreProgram(C.DialectPure, Nil, Cons(g, Nil), false)
+    let prog = C.CoreProgram(C.DialectPure, Nil, Cons(g, Nil), false, Nil)
     let ok0 = is_valid(V.validate_program((prog, true)))
     let ok1 = is_valid(V.validate_program((TR.map_core_identity(prog), true)))
     let simp1 = TR.simplify_core_identities(prog)
@@ -91,7 +91,7 @@ check_case seed = {
 
 selected_binders : C.CoreProgram -> List<ID.BinderId>
 selected_binders program = {
-    let C.CoreProgram(_, _, globals, _) = program
+    let C.CoreProgram(_, _, globals, _, _) = program
     global_binders(globals)
 }
 
@@ -124,7 +124,7 @@ check_closure seed = {
     let helper_def = C.CoreGlobal(helper, "helper", scheme, C.CExprVal(C.CValVar(leaf, ty, prov)), false, prov)
     let root_def = C.CoreGlobal(root, "root", scheme, C.CExprVal(C.CValVar(helper, ty, prov)), false, prov)
     let globals = Cons(leaf_def, Cons(helper_def, Cons(unused, Cons(root_def, Nil))))
-    let full = C.CoreProgram(C.DialectPure, Nil, globals, true)
+    let full = C.CoreProgram(C.DialectPure, Nil, globals, true, Nil)
     let expected = Cons(leaf, Cons(helper, Cons(root, Nil)))
     let selected = TC.select((full, root))
     let selected_twice = TC.select((selected, root))

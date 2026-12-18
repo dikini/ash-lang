@@ -27,6 +27,7 @@ type PreDecl =
     | PreEffect(A.Decl, ID.EffectId)
     | PreImpl(A.Decl, ID.ImplId)
     | PreGlobal(A.Decl, ID.BinderId)
+    | PreForeignLibrary(A.Decl, List<(ID.EffectId, Option<ID.BinderId>)>)
     | PreForeignAbstract(A.Decl, ID.NominalId)
     | PreIndex(A.Decl, ID.NominalId)
     | PreLaw(A.Decl, ID.LawId)
@@ -87,6 +88,7 @@ allocate_one_decl (decl, env, c) = match decl {
     A.DeclEffect(_, name, params, _, _, _) => alloc_effect_decl((decl, name, params, env, c))
     A.DeclImpl(_, _, _, _, _, _, _, _) => alloc_impl_decl((decl, env, c))
     A.DeclGlobal(_, _, name, _, _, _, _, _, _, _) => alloc_global_decl((decl, name, env, c))
+    A.DeclForeignLibrary(_, _, members, _) => alloc_foreign_library((decl, members, env, c))
     A.DeclForeignAbstract(_, name, params, _) => alloc_foreign_abstract((decl, name, params, env, c))
     A.DeclIndex(_, name, is_event, _) => alloc_index_decl((decl, name, is_event, env, c))
     A.DeclLaw(_, _, _, _, _, _) => alloc_law_decl((decl, env, c))
@@ -171,6 +173,38 @@ alloc_global_decl (decl, sn, env, c) = {
     (PreGlobal(decl, bid), env2, c)
 }
 
+alloc_foreign_members : (List<A.ForeignMember>, E.ResolveEnv, Counters, List<(ID.EffectId, Option<ID.BinderId>)>) -> (List<(ID.EffectId, Option<ID.BinderId>)>, E.ResolveEnv, Counters)
+alloc_foreign_members (members, env, c, acc) = match members {
+    Nil => (reverse(acc), env, c)
+    Cons(m, rest) => match m {
+        A.ForeignProfile(_, _) => alloc_foreign_members((rest, env, c, acc))
+        A.ForeignSymbol(sn, params, _, _, callable_opt, _) => {
+            let Counters(no, io, eo, mo, ro, lo, lx, le) = c
+            let eid = ID.EffectId(E.env_module_id(env), eo)
+            let env1 = E.define_named_module_type((env, sn, E.TEffect(eid, RT.surface_param_kinds(params))))
+            let (bid_opt, env2) = alloc_foreign_callable((callable_opt, env1))
+            let c1 = Counters(no, io, I.add((eo, 1)), mo, ro, lo, lx, le)
+            alloc_foreign_members((rest, env2, c1, Cons((eid, bid_opt), acc)))
+        }
+    }
+}
+
+alloc_foreign_callable : (Option<A.SpannedName>, E.ResolveEnv) -> (Option<ID.BinderId>, E.ResolveEnv)
+alloc_foreign_callable (callable_opt, env) = match callable_opt {
+    None => (None, env)
+    Some(csn) => {
+        let (bid, env1) = E.alloc_binder(env)
+        let env2 = E.define_named_module_term((env1, csn, E.VGlobal(bid)))
+        (Some(bid), env2)
+    }
+}
+
+alloc_foreign_library : (A.Decl, List<A.ForeignMember>, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
+alloc_foreign_library (decl, members, env, c) = {
+    let (ids, env1, c1) = alloc_foreign_members((members, env, c, Nil))
+    (PreForeignLibrary(decl, ids), env1, c1)
+}
+
 alloc_foreign_abstract : (A.Decl, A.SpannedName, List<A.TypeParam>, E.ResolveEnv, Counters) -> (PreDecl, E.ResolveEnv, Counters)
 alloc_foreign_abstract (decl, sn, params, env, c) = {
     let Counters(no, io, eo, mo, ro, lo, lx, le) = c
@@ -217,6 +251,7 @@ resolve_one_pre_decl (pd, env, c) = match pd {
     PreEffect(d, eid) => resolve_effect_decl((d, eid, env, c))
     PreImpl(d, impl_id) => resolve_impl_decl((d, impl_id, env, c))
     PreGlobal(d, bid) => resolve_global_decl((d, bid, env, c))
+    PreForeignLibrary(d, sym_ids) => resolve_foreign_library_decl((d, sym_ids, env, c))
     PreForeignAbstract(d, nid) => resolve_foreign_abstract_decl((d, nid, env, c))
     PreIndex(d, nid) => resolve_index_decl((d, nid, env, c))
     PreLaw(d, lid) => resolve_law_decl((d, lid, env, c))
@@ -514,6 +549,44 @@ resolve_global_equations (eqs, expected_name, sig_sp, env, c, acc) = match eqs {
         let (req, env2, c1) = resolve_equation((eq, env1, c))
         resolve_global_equations((rest, expected_name, sig_sp, env2, c1, Cons(req, acc)))
     }
+}
+
+resolve_foreign_members : (List<A.ForeignMember>, List<(ID.EffectId, Option<ID.BinderId>)>, E.ResolveEnv, List<(String, ByteSpan)>, List<R.ResolvedForeignSymbol>) -> (List<(String, ByteSpan)>, List<R.ResolvedForeignSymbol>, E.ResolveEnv)
+resolve_foreign_members (members, ids, env, profs, syms) = match members {
+    Nil => (reverse(profs), reverse(syms), env)
+    Cons(m, mrest) => match m {
+        A.ForeignProfile(p, psp) => resolve_foreign_members((mrest, ids, env, Cons((p, psp), profs), syms))
+        A.ForeignSymbol(sn, params, ty, link_name, callable_opt, sp) => match ids {
+            Nil => (reverse(profs), reverse(syms), env)
+            Cons((eid, bid_opt), irest) => {
+                let A.SpannedName(w, _, _) = sn
+                let saved_ty = E.snapshot_types(env)
+                let saved_tm = E.snapshot_terms(env)
+                let (tv_recs, env1) = RT.bind_explicit_params((env, params, Nil))
+                let (rty, _, env2) = RT.resolve_type((env1, ty, "type"))
+                let env3 = E.restore_scopes((env2, saved_ty, saved_tm))
+                let call_pair = pair_callable((bid_opt, callable_opt))
+                let rsym = R.ResolvedForeignSymbol(eid, w, tv_recs, rty, link_name, call_pair, sp)
+                resolve_foreign_members((mrest, irest, env3, profs, Cons(rsym, syms)))
+            }
+        }
+    }
+}
+
+pair_callable : (Option<ID.BinderId>, Option<A.SpannedName>) -> Option<(ID.BinderId, String)>
+pair_callable (bid_opt, name_opt) = match (bid_opt, name_opt) {
+    (Some(bid), Some(A.SpannedName(w, _, _))) => Some((bid, w))
+    _ => None
+}
+
+resolve_foreign_library_decl : (A.Decl, List<(ID.EffectId, Option<ID.BinderId>)>, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
+resolve_foreign_library_decl (decl, sym_ids, env, c) = match decl {
+    A.DeclForeignLibrary(vis, sn, members, sp) => {
+        let A.SpannedName(w, _, _) = sn
+        let (profs, syms, env1) = resolve_foreign_members((members, sym_ids, env, Nil, Nil))
+        (R.RDeclForeignLibrary(vis, w, profs, syms, sp), env1, c)
+    }
+    _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
 }
 
 resolve_foreign_abstract_decl : (A.Decl, ID.NominalId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)

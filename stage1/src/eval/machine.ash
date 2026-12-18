@@ -444,7 +444,7 @@ last_global_module_id (gs, cur) = match gs {
 pub eval_validated_expr : (Val.ValidatedCore, C.CoreExpr, Int) -> V.EvalOutcome
 eval_validated_expr (validated, expr, budget) = {
     let Val.ValidatedCore(prog) = validated
-    let C.CoreProgram(_, ctors, globals, _) = prog
+    let C.CoreProgram(_, ctors, globals, _, _) = prog
     let all_ctors = append((ctors, builtin_ctor_sigs ()))
     let builtins = V.global_env(BI.builtin_env_entries ())
     match init_global_env((globals, all_ctors, builtins, budget)) {
@@ -461,7 +461,7 @@ eval_validated_expr (validated, expr, budget) = {
 pub eval_transformer : (Val.ValidatedCore, ID.BinderId, V.RuntimeValue, ByteSpan, Int) -> V.EvalOutcome
 eval_transformer (validated, binder, input, span, budget) = {
     let Val.ValidatedCore(program) = validated
-    let C.CoreProgram(_, ctors, globals, _) = program
+    let C.CoreProgram(_, ctors, globals, _, _) = program
     let all_ctors = append((CS.ctor_sigs (), append((ctors, builtin_ctor_sigs ()))))
     let builtins = V.global_env(append((BI.builtin_env_entries (), append((BI.syntax_env_entries (), BI.quote_env_entries(input))))))
     let initialized = init_global_env((globals, all_ctors, builtins, budget))
@@ -492,7 +492,7 @@ finish_transformer_step step = match step {
 pub eval_entry_main : (Val.ValidatedCore, ID.ModuleId, Int) -> MainEvalOutcome
 eval_entry_main (validated, entry_mid, budget) = {
     let Val.ValidatedCore(prog) = validated
-    let C.CoreProgram(_, ctors, globals, _) = prog
+    let C.CoreProgram(_, ctors, globals, _, _) = prog
     let all_ctors = append((ctors, builtin_ctor_sigs ()))
     match find_module_main((globals, entry_mid)) {
         None => MainMissing
@@ -519,7 +519,7 @@ eval_entry_main (validated, entry_mid, budget) = {
 pub eval_main : (Val.ValidatedCore, Int) -> MainEvalOutcome
 eval_main (validated, budget) = {
     let Val.ValidatedCore(prog) = validated
-    let C.CoreProgram(_, _, globals, _) = prog
+    let C.CoreProgram(_, _, globals, _, _) = prog
     let entry_mid = last_global_module_id((globals, ID.ModuleId(1)))
     eval_entry_main((validated, entry_mid, budget))
 }

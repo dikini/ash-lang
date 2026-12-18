@@ -11,6 +11,8 @@ import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
 import @stage1.types.compiler_syntax as Syntax
 import @stage1.types.machine_u32 as U32
+import @stage1.types.machine_scalars as MS
+import @stage1.types.foreign as FR
 import @stage1.types.unify as U
 import @stage1.core.core as C
 
@@ -25,7 +27,7 @@ pub type ValidationOutcome =
     Validated(ValidatedCore)
     | ValidationFailed(List<CoreValidationError>)
 
-type ValEnv = ValEnv(C.CoreDialect, Bool, List<C.CoreCtorSig>, List<(ID.BinderId, T.Scheme)>, List<(ID.BinderId, ID.ImplMethodId)>)
+type ValEnv = ValEnv(C.CoreDialect, Bool, List<C.CoreCtorSig>, List<(ID.BinderId, T.Scheme)>, List<(ID.BinderId, ID.ImplMethodId)>, List<C.CoreForeignSymbol>)
 
 lookup_binder : (ID.BinderId, List<(ID.BinderId, T.Scheme)>) -> Option<T.Scheme>
 lookup_binder (bid, xs) = {
@@ -191,7 +193,7 @@ collect_pat_binders (env, pat, expected_ty, binds, errs) = {
             _ => (binds, Cons(CoreValidationError("core.pattern-type", sp, "Tuple pattern must have tuple type"), errs2))
         }
         C.CPatConstructor(cid, subpats, _, _) => {
-            let ValEnv(_, _, ctors, _, _) = env
+            let ValEnv(_, _, ctors, _, _, _) = env
             match lookup_ctor((cid, ctors)) {
                 None => (binds, Cons(CoreValidationError("core.unknown-constructor", sp, "Constructor is not registered in Core program"), errs2))
                 Some(sig) => {
@@ -346,14 +348,14 @@ validate_val (env, v, errs) = {
         C.CValBool(_, ty, _) => check_ty_eq((T.ty_bool (), ty, sp, "core.type-mismatch", "Bool literal node must have Bool type", errs1))
         C.CValUnit(ty, _) => check_ty_eq((T.ty_unit (), ty, sp, "core.type-mismatch", "Unit literal node must have Unit type", errs1))
         C.CValVar(bid, ty, _) => {
-            let ValEnv(_, _, _, binds, _) = env
+            let ValEnv(_, _, _, binds, _, _) = env
             match lookup_binder((bid, binds)) {
                 None => Cons(CoreValidationError("core.unbound-binder", sp, "Reference to unbound Core binder"), errs1)
                 Some(sch) => check_scheme_instance((sch, ty, sp, errs1))
             }
         }
         C.CValConstructor(cid, ty, _) => {
-            let ValEnv(_, _, ctors, _, _) = env
+            let ValEnv(_, _, ctors, _, _, _) = env
             match lookup_ctor((cid, ctors)) {
                 None => Cons(CoreValidationError("core.unknown-constructor", sp, "Reference to unregistered constructor"), errs1)
                 Some(C.CoreCtorSig(_, _, payload, result)) => check_syntax_ctor_type((cid, payload, result, ty, sp, errs1))
@@ -380,9 +382,9 @@ check_syntax_ctor_type (cid, payload, result, actual, sp, errs) = {
 
 validate_lambda : (ValEnv, ID.BinderId, String, T.Ty, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
 validate_lambda (env, param_bid, param_name, param_ty, body, lam_ty, sp, errs) = {
-    let ValEnv(d, da, ctors, binds, methods) = env
+    let ValEnv(d, da, ctors, binds, methods, symbols) = env
     let param_sch = T.mono_scheme(param_ty)
-    let env2 = ValEnv(d, da, ctors, Cons((param_bid, param_sch), binds), methods)
+    let env2 = ValEnv(d, da, ctors, Cons((param_bid, param_sch), binds), methods, symbols)
     let errs1 = match S.equal((param_name, "$ev")) {
         true => validate_global_body((env2, body, errs))
         false => validate_expr((env2, body, check_ordinary_type((param_ty, sp, errs))))
@@ -412,11 +414,11 @@ validate_arms (env, scrut_ty, res_ty, arms, errs) = match arms {
     Nil => errs
     Cons(arm, rest) => {
         let C.CoreMatchArm(pat, body, prov) = arm
-        let ValEnv(d, da, ctors, binds, methods) = env
+        let ValEnv(d, da, ctors, binds, methods, symbols) = env
         let sp = C.prov_span(prov)
         let errs1 = check_prov((prov, errs))
         let (binds2, errs2) = collect_pat_binders((env, pat, scrut_ty, binds, errs1))
-        let errs3 = validate_expr((ValEnv(d, da, ctors, binds2, methods), body, errs2))
+        let errs3 = validate_expr((ValEnv(d, da, ctors, binds2, methods, symbols), body, errs2))
         let errs4 = check_ty_eq((res_ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Match arm body type disagrees with match result type", errs3))
         validate_arms((env, scrut_ty, res_ty, rest, errs4))
     }
@@ -463,7 +465,7 @@ validate_app (env, callee, arg, res_ty, sp, errs) = {
 validate_evidence_callee : (ValEnv, C.CoreExpr, List<CoreValidationError>) -> List<CoreValidationError>
 validate_evidence_callee (env, expr, errs) = match expr {
     C.CExprVal(C.CValVar(bid, _, prov)) => {
-        let ValEnv(_, _, _, binds, _) = env
+        let ValEnv(_, _, _, binds, _, _) = env
         match lookup_binder((bid, binds)) {
             Some(T.Scheme(_, _, bound)) => match ordinary_type(bound) {
                 true => validate_node((env, expr, position_error((C.prov_span(prov), errs))))
@@ -490,7 +492,7 @@ validate_callee (env, expr, errs) = {
 
 validate_evidence_argument : (ValEnv, C.CoreExpr, List<CoreValidationError>) -> List<CoreValidationError>
 validate_evidence_argument (env, expr, errs) = {
-    let ValEnv(_, _, _, binds, _) = env
+    let ValEnv(_, _, _, binds, _, _) = env
     match expr {
         C.CExprEvidence(_, _, _, _) => validate_node((env, expr, errs))
         C.CExprVal(C.CValVar(bid, _, _)) => match lookup_binder((bid, binds)) {
@@ -513,14 +515,67 @@ validate_global_body (env, expr, errs) = match expr {
     _ => validate_expr((env, expr, errs))
 }
 
-validate_op : (ValEnv, C.CoreOpFamily, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
-validate_op (env, op, sp, errs) = {
-    let ValEnv(dialect, _, _, _, _) = env
-    let errs1 = match dialect {
-        C.DialectPure => Cons(CoreValidationError("core.dialect-violation", sp, "Effect operation node is not permitted in DialectPure"), errs)
-        C.DialectEffectful => errs
+foreign_error : (ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+foreign_error (sp, errs) = Cons(CoreValidationError("core.foreign-contract", sp, "Invalid passive foreign symbol or request"), errs)
+
+valid_symbol_slots : (String, String, T.Ty, T.Ty) -> Bool
+valid_symbol_slots (profile, link, dom, res) = match S.equal((profile, FR.supported_profile ())) {
+    false => false
+    true => match FR.is_valid_link_name(link) {
+        false => false
+        true => match FR.is_valid_foreign_domain((dom, false, Nil)) {
+            false => false
+            true => FR.is_valid_foreign_result((res, false, Nil))
+        }
     }
-    let C.OpEffectRequest(_, args, _, arg_opt) = op
+}
+
+validate_foreign_symbols : (List<C.CoreForeignSymbol>, List<C.CoreForeignSymbol>, List<CoreValidationError>) -> List<CoreValidationError>
+validate_foreign_symbols (symbols, seen, errs) = match symbols {
+    Nil => errs
+    Cons(sym, rest) => {
+        let C.CoreForeignSymbol(eid, _, profile, link, dom, res, prov) = sym
+        let sp = C.prov_span(prov)
+        let next = match valid_symbol_slots((profile, link, dom, res)) {
+            false => foreign_error((sp, errs))
+            true => match FR.lookup_foreign_symbol((eid, seen)) {
+                None => errs
+                Some(_) => foreign_error((sp, errs))
+            }
+        }
+        validate_foreign_symbols((rest, Cons(sym, seen), next))
+    }
+}
+
+valid_foreign_operation : (ID.EffectId, ID.OperationId) -> Bool
+valid_foreign_operation (eid, ID.OperationId(owner, ord)) = match ID.effect_id_equal((eid, owner)) {
+    true => I.equal((ord, 0))
+    false => false
+}
+
+validate_foreign_request : (ValEnv, ID.EffectId, ID.OperationId, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+validate_foreign_request (env, eid, oid, arg, result, sp, errs) = {
+    let ValEnv(_, _, _, _, _, symbols) = env
+    let errs1 = validate_expr((env, arg, errs))
+    match FR.lookup_foreign_symbol((eid, symbols)) {
+        None => foreign_error((sp, errs1))
+        Some(C.CoreForeignSymbol(_, _, _, _, dom, res, _)) => match valid_foreign_operation((eid, oid)) {
+            false => foreign_error((sp, errs1))
+            true => {
+                let errs2 = check_ty_eq((dom, C.core_expr_ty(arg), sp, "core.foreign-contract", "Foreign request argument does not match ABI", errs1))
+                check_ty_eq((res, result, sp, "core.foreign-contract", "Foreign request result does not match ABI", errs2))
+            }
+        }
+    }
+}
+
+validate_effect_request : (ValEnv, ID.EffectId, List<T.Ty>, Option<C.CoreExpr>, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+validate_effect_request (env, eid, args, arg_opt, sp, errs) = {
+    let ValEnv(_, _, _, _, _, symbols) = env
+    let errs1 = match FR.lookup_foreign_symbol((eid, symbols)) {
+        None => errs
+        Some(_) => foreign_error((sp, errs))
+    }
     let errs2 = match ordinary_types(args) {
         true => errs1
         false => position_error((sp, errs1))
@@ -528,6 +583,19 @@ validate_op (env, op, sp, errs) = {
     match arg_opt {
         None => errs2
         Some(arg) => validate_expr((env, arg, errs2))
+    }
+}
+
+validate_op : (ValEnv, C.CoreOpFamily, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+validate_op (env, op, result, sp, errs) = {
+    let ValEnv(dialect, _, _, _, _, _) = env
+    let errs1 = match dialect {
+        C.DialectPure => Cons(CoreValidationError("core.dialect-violation", sp, "Effect operation node is not permitted in DialectPure"), errs)
+        C.DialectEffectful => errs
+    }
+    match op {
+        C.OpEffectRequest(eid, args, _, arg_opt) => validate_effect_request((env, eid, args, arg_opt, sp, errs1))
+        C.OpForeignRequest(eid, oid, arg) => validate_foreign_request((env, eid, oid, arg, result, sp, errs1))
     }
 }
 
@@ -552,7 +620,7 @@ evidence_producer (C.CExprApp(callee, _, _, _)) = evidence_producer(callee)
 evidence_producer _ = None
 
 check_evidence_producer : (ValEnv, ID.ImplMethodId, C.CoreExpr, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
-check_evidence_producer (ValEnv(_, _, _, _, methods), method, expr, sp, errs) = match evidence_producer(expr) {
+check_evidence_producer (ValEnv(_, _, _, _, methods, _), method, expr, sp, errs) = match evidence_producer(expr) {
     Some(bid) => match method_at_binder((bid, method, methods)) {
         true => errs
         false => Cons(CoreValidationError("core.evidence-producer", sp, "Adapter references a different implementation method"), errs)
@@ -576,7 +644,7 @@ validate_evidence (env, method, expr, ty, sp, errs) = {
 
 validate_lexical_method : (ValEnv, ID.MethodId, ID.BinderId, T.Ty, C.CoreExpr, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
 validate_lexical_method (env, mid, bid, bound, rhs, body, ty, sp, errs) = {
-    let ValEnv(d, da, ctors, binds, methods) = env
+    let ValEnv(d, da, ctors, binds, methods, symbols) = env
     let errs1 = validate_expr((env, rhs, errs))
     let errs2 = match bound {
         T.TyEvidence(method, args, Cons(_, _), inner) => match (ID.method_id_equal((mid, method)), ordinary_types(Cons(inner, args))) {
@@ -589,7 +657,7 @@ validate_lexical_method (env, mid, bid, bound, rhs, body, ty, sp, errs) = {
         None => errs2
         Some(_) => Cons(CoreValidationError("core.duplicate-binder", sp, "Lexical method binder is already in scope"), errs2)
     }
-    let next = ValEnv(d, da, ctors, Cons((bid, T.mono_scheme(bound)), binds), methods)
+    let next = ValEnv(d, da, ctors, Cons((bid, T.mono_scheme(bound)), binds), methods, symbols)
     let errs4 = validate_expr((next, body, errs3))
     check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Lexical method let type disagrees with its body", errs4))
 }
@@ -615,16 +683,16 @@ validate_node (env, e, errs) = {
         C.CExprEvidence(method, body, ty, _) => validate_evidence((env, method, body, ty, sp, errs1))
         C.CExprInfix(_, lhs, rhs, _, _) => validate_expr((env, rhs, validate_expr((env, lhs, errs1))))
         C.CExprLet(pat, rhs, body, ty, _) => {
-            let ValEnv(d, da, ctors, binds, methods) = env
+            let ValEnv(d, da, ctors, binds, methods, symbols) = env
             let errs2 = validate_expr((env, rhs, errs1))
             let (binds2, errs3) = collect_pat_binders((env, pat, C.core_expr_ty(rhs), binds, errs2))
-            let errs4 = validate_expr((ValEnv(d, da, ctors, binds2, methods), body, errs3))
+            let errs4 = validate_expr((ValEnv(d, da, ctors, binds2, methods, symbols), body, errs3))
             check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Let expression type disagrees with body type", errs4))
         }
         C.CExprLetMethod(_, mid, bid, bound, rhs, body, ty, _) => validate_lexical_method((env, mid, bid, bound, rhs, body, ty, sp, errs1))
         C.CExprLetRec(defs, body, ty, _) => {
-            let ValEnv(d, da, ctors, binds, methods) = env
-            let env2 = ValEnv(d, da, ctors, collect_rec_binds((defs, binds)), methods)
+            let ValEnv(d, da, ctors, binds, methods, symbols) = env
+            let env2 = ValEnv(d, da, ctors, collect_rec_binds((defs, binds)), methods, symbols)
             let errs2 = validate_rec_defs((env2, defs, errs1))
             let errs3 = validate_expr((env2, body, errs2))
             check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Let-rec expression type disagrees with body type", errs3))
@@ -643,13 +711,13 @@ validate_node (env, e, errs) = {
         }
         C.CExprHole(_, _, _) => errs1
         C.CExprAssume(_, _) => {
-            let ValEnv(_, deny_assumed, _, _, _) = env
+            let ValEnv(_, deny_assumed, _, _, _, _) = env
             match deny_assumed {
                 true => Cons(CoreValidationError("core.assumed-denied", sp, "Explicit assumption is rejected under deny_assumed admission"), errs1)
                 false => errs1
             }
         }
-        C.CExprOp(op, _, _) => validate_op((env, op, sp, errs1))
+        C.CExprOp(op, result, _) => validate_op((env, op, result, sp, errs1))
     }
 }
 
@@ -746,7 +814,7 @@ machine_core_ctors () = {
         C.CoreCtorSig(ID.ConstructorId(arith_nid, 0), arith_nid, Some(i32_t), arith_ty),
         Cons(
         C.CoreCtorSig(ID.ConstructorId(arith_nid, 1), arith_nid, None, arith_ty),
-        Cons(C.CoreCtorSig(ID.ConstructorId(arith_nid, 2), arith_nid, None, arith_ty), U32.ctor_sigs ())
+        Cons(C.CoreCtorSig(ID.ConstructorId(arith_nid, 2), arith_nid, None, arith_ty), append((U32.ctor_sigs (), MS.ctor_sigs ())))
         )
         )
         )
@@ -771,7 +839,7 @@ machine_core_binds () = {
         (ID.BinderId(m_mid, 8), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))),
         Cons(
         (ID.BinderId(m_mid, 9), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))),
-        Cons((ID.BinderId(m_mid, 10), T.mono_scheme(T.ty_fun_pure((T.TyFun(unit_t, i32_t, fail_row), arith_ty)))), U32.schemes ())
+        Cons((ID.BinderId(m_mid, 10), T.mono_scheme(T.ty_fun_pure((T.TyFun(unit_t, i32_t, fail_row), arith_ty)))), append((U32.schemes (), append((MS.schemes (), MS.foreign_schemes ())))))
         )
         )
         )
@@ -847,12 +915,13 @@ builtin_core_binds () = {
 /// Independently validates a linked Core program (AD-0007).
 pub validate_program : (C.CoreProgram, Bool) -> ValidationOutcome
 validate_program (prog, deny_assumed) = {
-    let C.CoreProgram(dialect, ctors, globals, _) = prog
+    let C.CoreProgram(dialect, ctors, globals, _, symbols) = prog
     let all_ctors = append((ctors, append((builtin_core_ctors (), machine_core_ctors ()))))
     let binds = append((collect_global_binds((globals, Nil)), builtin_core_binds ()))
     let methods = collect_global_methods((globals, Nil))
-    let env = ValEnv(dialect, deny_assumed, all_ctors, binds, methods)
-    let errs = reverse(validate_globals((env, globals, Nil)))
+    let env = ValEnv(dialect, deny_assumed, all_ctors, binds, methods, symbols)
+    let errs0 = validate_foreign_symbols((symbols, Nil, Nil))
+    let errs = reverse(validate_globals((env, globals, errs0)))
     match errs {
         Nil => Validated(ValidatedCore(prog))
         Cons(_, _) => ValidationFailed(errs)
@@ -861,20 +930,24 @@ validate_program (prog, deny_assumed) = {
 
 
 /// Checks the production Unit application against the independently validated binder table.
-validate_entry_call : (ValidatedCore, ID.BinderId, T.Ty, ByteSpan) -> Result<List<CoreValidationError>, C.CoreExpr>
-validate_entry_call (vc, bid, result_ty, sp) = {
+validate_entry_call : (ValidatedCore, ID.BinderId, T.Ty, T.EffectRowTy, ByteSpan) -> Result<List<CoreValidationError>, C.CoreExpr>
+validate_entry_call (vc, bid, result_ty, row, sp) = {
     let ValidatedCore(program) = vc
-    let C.CoreProgram(dialect, ctors, globals, _) = program
+    let C.CoreProgram(dialect, ctors, globals, _, symbols) = program
     let all_ctors = append((ctors, append((builtin_core_ctors (), machine_core_ctors ()))))
     let binds = append((collect_global_binds((globals, Nil)), builtin_core_binds ()))
-    let env = ValEnv(dialect, false, all_ctors, binds, collect_global_methods((globals, Nil)))
+    let env = ValEnv(dialect, false, all_ctors, binds, collect_global_methods((globals, Nil)), symbols)
     let prov = C.CoreProvenance(sp, C.OriginSynthetic)
     let unit_ty = T.ty_unit ()
-    let main_ty = T.ty_fun_pure((unit_ty, result_ty))
+    let main_ty = T.TyFun(unit_ty, result_ty, row)
     let main_ref = C.CExprVal(C.CValVar(bid, main_ty, prov))
     let arg = C.CExprVal(C.CValUnit(unit_ty, prov))
     let entry = C.CExprApp(main_ref, arg, result_ty, prov)
-    match reverse(validate_expr((env, entry, Nil))) {
+    let errs0 = match FR.native_entry_row((row, symbols)) {
+        true => Nil
+        false => foreign_error((sp, Nil))
+    }
+    match reverse(validate_expr((env, entry, errs0))) {
         Nil => Ok(entry)
         errs => Err(errs)
     }
@@ -901,7 +974,7 @@ find_linked_main (globals, mid) = match globals {
 pub validate_module_entry : (ValidatedCore, ID.ModuleId) -> Result<List<CoreValidationError>, C.CoreExpr>
 validate_module_entry (vc, mid) = {
     let ValidatedCore(program) = vc
-    let C.CoreProgram(_, _, globals, _) = program
+    let C.CoreProgram(_, _, globals, _, _) = program
     match find_linked_main((globals, mid)) {
         None => Err(Cons(CoreValidationError("core.missing-entry", ByteSpan(0, 0), "The admitted main binder is absent"), Nil))
         Some(g) => validate_linked_main((vc, g))
@@ -913,7 +986,7 @@ validate_linked_main (vc, g) = {
     let C.GlobalFields(bid, _, scheme, _, _, prov) = C.global_fields(g)
     let sp = C.prov_span(prov)
     match scheme {
-        T.Scheme(Nil, Nil, T.TyFun(_, cod, _)) => validate_entry_call((vc, bid, cod, sp))
+        T.Scheme(Nil, Nil, T.TyFun(_, cod, row)) => validate_entry_call((vc, bid, cod, row, sp))
         _ => Err(Cons(CoreValidationError("core.type-mismatch", sp, "The admitted main must be an ordinary monomorphic function"), Nil))
     }
 }

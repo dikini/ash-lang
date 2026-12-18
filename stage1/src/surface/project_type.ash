@@ -8,7 +8,7 @@ import @stage1.parse.cst as C
 import @stage1.surface.ast as A
 import @stage1.surface.cst_util as U
 
-pub project_type_params_opt : (List<T.Token>, List<C.ConcreteNode>) -> (List<A.TypeParam>, Bool)
+pub project_type_params_opt : (U.TokenTable, List<C.ConcreteNode>) -> (List<A.TypeParam>, Bool)
 project_type_params_opt (tokens, nodes) = match U.find_child_kind((nodes, "TypeParameters")) {
     None => (Nil, false)
     Some(tp_node) => {
@@ -17,16 +17,16 @@ project_type_params_opt (tokens, nodes) = match U.find_child_kind((nodes, "TypeP
     }
 }
 
-project_type_params : (List<T.Token>, List<C.ConcreteNode>) -> List<A.TypeParam>
+project_type_params : (U.TokenTable, List<C.ConcreteNode>) -> List<A.TypeParam>
 project_type_params (tokens, nodes) = reverse(project_type_params_acc((tokens, nodes, Nil)))
 
-project_type_params_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.TypeParam>) -> List<A.TypeParam>
+project_type_params_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.TypeParam>) -> List<A.TypeParam>
 project_type_params_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => project_type_params_acc((tokens, rest, Cons(project_type_param((tokens, n)), acc)))
 }
 
-project_type_param : (List<T.Token>, C.ConcreteNode) -> A.TypeParam
+project_type_param : (U.TokenTable, C.ConcreteNode) -> A.TypeParam
 project_type_param (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
@@ -38,7 +38,7 @@ project_type_param (tokens, node) = {
     A.TypeParam(name, kind_opt, sp)
 }
 
-pub project_kind : (List<T.Token>, C.ConcreteNode) -> A.KindExpr
+pub project_kind : (U.TokenTable, C.ConcreteNode) -> A.KindExpr
 project_kind (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
@@ -50,13 +50,13 @@ project_kind (tokens, node) = {
     }
 }
 
-project_kind_non_arrow : (List<T.Token>, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.KindExpr
+project_kind_non_arrow : (U.TokenTable, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.KindExpr
 project_kind_non_arrow (tokens, nodes, idxs, sp) = match U.find_child_kind((nodes, "ParenthesizedKind")) {
     Some(pk) => project_paren_kind((tokens, pk, sp))
     None => project_kind_atom((tokens, idxs, sp))
 }
 
-project_paren_kind : (List<T.Token>, C.ConcreteNode, ByteSpan) -> A.KindExpr
+project_paren_kind : (U.TokenTable, C.ConcreteNode, ByteSpan) -> A.KindExpr
 project_paren_kind (tokens, pk, sp) = {
     let C.ConcreteNode(_, pk_elems) = pk
     match U.find_child_kind((U.child_nodes(pk_elems), "Kind")) {
@@ -65,7 +65,7 @@ project_paren_kind (tokens, pk, sp) = {
     }
 }
 
-project_kind_arrow : (List<T.Token>, List<C.ConcreteElement>, ByteSpan) -> A.KindExpr
+project_kind_arrow : (U.TokenTable, List<C.ConcreteElement>, ByteSpan) -> A.KindExpr
 project_kind_arrow (tokens, elems, sp) = {
     let nodes = U.child_nodes(elems)
     let left = project_kind_non_arrow((tokens, nodes, U.child_tokens(elems), sp))
@@ -76,7 +76,7 @@ project_kind_arrow (tokens, elems, sp) = {
     A.KindArrow(left, right, sp)
 }
 
-project_kind_atom : (List<T.Token>, List<Int>, ByteSpan) -> A.KindExpr
+project_kind_atom : (U.TokenTable, List<Int>, ByteSpan) -> A.KindExpr
 project_kind_atom (tokens, idxs, sp) = match U.collect_upper_tokens((tokens, idxs)) {
     Nil => A.KindType(sp)
     Cons(n, _) => classify_kind_name(n)
@@ -100,7 +100,7 @@ classify_kind_name_rest (w, n, nsp) = match S.equal((w, "EffectRow")) {
     }
 }
 
-pub project_where_clause : (List<T.Token>, List<C.ConcreteNode>) -> List<A.InterfaceApp>
+pub project_where_clause : (U.TokenTable, List<C.ConcreteNode>) -> List<A.InterfaceApp>
 project_where_clause (tokens, nodes) = match U.find_child_kind((nodes, "WhereClause")) {
     None => Nil
     Some(wc) => {
@@ -109,16 +109,16 @@ project_where_clause (tokens, nodes) = match U.find_child_kind((nodes, "WhereCla
     }
 }
 
-pub project_interface_apps : (List<T.Token>, List<C.ConcreteNode>) -> List<A.InterfaceApp>
+pub project_interface_apps : (U.TokenTable, List<C.ConcreteNode>) -> List<A.InterfaceApp>
 project_interface_apps (tokens, nodes) = reverse(project_interface_apps_acc((tokens, nodes, Nil)))
 
-project_interface_apps_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.InterfaceApp>) -> List<A.InterfaceApp>
+project_interface_apps_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.InterfaceApp>) -> List<A.InterfaceApp>
 project_interface_apps_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => project_interface_apps_acc((tokens, rest, Cons(project_interface_app((tokens, n)), acc)))
 }
 
-pub project_interface_app : (List<T.Token>, C.ConcreteNode) -> A.InterfaceApp
+pub project_interface_app : (U.TokenTable, C.ConcreteNode) -> A.InterfaceApp
 project_interface_app (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -129,16 +129,16 @@ project_interface_app (tokens, node) = {
     A.InterfaceApp(target, args, sp)
 }
 
-pub project_types : (List<T.Token>, List<C.ConcreteNode>) -> List<A.TypeExpr>
+pub project_types : (U.TokenTable, List<C.ConcreteNode>) -> List<A.TypeExpr>
 project_types (tokens, nodes) = reverse(project_types_acc((tokens, nodes, Nil)))
 
-project_types_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.TypeExpr>) -> List<A.TypeExpr>
+project_types_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.TypeExpr>) -> List<A.TypeExpr>
 project_types_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => project_types_acc((tokens, rest, Cons(project_type((tokens, n)), acc)))
 }
 
-pub project_type : (List<T.Token>, C.ConcreteNode) -> A.TypeExpr
+pub project_type : (U.TokenTable, C.ConcreteNode) -> A.TypeExpr
 project_type (tokens, node) = {
     let C.ConcreteNode(kind, elems) = node
     let k = C.node_kind_name(kind)
@@ -152,7 +152,7 @@ project_type (tokens, node) = {
     }
 }
 
-project_type_1 : (List<T.Token>, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
+project_type_1 : (U.TokenTable, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
 project_type_1 (tokens, k, nodes, idxs, sp) = match S.equal((k, "QualifiedType")) {
     true => project_qualified_type((tokens, nodes, idxs, sp))
     false => match S.equal((k, "AtomicType")) {
@@ -161,7 +161,7 @@ project_type_1 (tokens, k, nodes, idxs, sp) = match S.equal((k, "QualifiedType")
     }
 }
 
-project_parenthesized_type : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.TypeExpr
+project_parenthesized_type : (U.TokenTable, List<C.ConcreteNode>, ByteSpan) -> A.TypeExpr
 project_parenthesized_type (tokens, nodes, sp) = match U.find_child_kind((nodes, "TupleType")) {
     Some(tt) => project_type((tokens, tt))
     None => match U.find_child_kind((nodes, "Type")) {
@@ -170,7 +170,7 @@ project_parenthesized_type (tokens, nodes, sp) = match U.find_child_kind((nodes,
     }
 }
 
-project_type_2 : (List<T.Token>, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
+project_type_2 : (U.TokenTable, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
 project_type_2 (tokens, k, nodes, _, sp) = match S.equal((k, "ParenthesizedType")) {
     true => project_parenthesized_type((tokens, nodes, sp))
     false => match S.equal((k, "TupleType")) {
@@ -179,7 +179,7 @@ project_type_2 (tokens, k, nodes, _, sp) = match S.equal((k, "ParenthesizedType"
     }
 }
 
-project_trace_events : (List<T.Token>, List<C.ConcreteElement>) -> List<A.NameRef>
+project_trace_events : (U.TokenTable, List<C.ConcreteElement>) -> List<A.NameRef>
 project_trace_events (tokens, elems) = match elems {
     Nil => Nil
     Cons(e, rest) => match e {
@@ -195,7 +195,7 @@ project_trace_events (tokens, elems) = match elems {
     }
 }
 
-project_trace_parts : (List<T.Token>, List<C.ConcreteNode>) -> List<A.TypeExpr>
+project_trace_parts : (U.TokenTable, List<C.ConcreteNode>) -> List<A.TypeExpr>
 project_trace_parts (tokens, nodes) = match nodes {
     Nil => Nil
     Cons(node, rest) => match U.node_kind_is((node, "AtomicType")) {
@@ -207,7 +207,7 @@ project_trace_parts (tokens, nodes) = match nodes {
     }
 }
 
-project_type_node : (List<T.Token>, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
+project_type_node : (U.TokenTable, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
 project_type_node (tokens, nodes, idxs, sp) = {
     let base = match U.has_token_tag((tokens, idxs, "PlusPlus")) {
         true => A.TypeTraceConcat(project_trace_parts((tokens, nodes)), sp)
@@ -226,7 +226,7 @@ project_type_node (tokens, nodes, idxs, sp) = {
     wrap_type_contracts((tokens, nodes, inner, sp))
 }
 
-project_type_atomics : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.TypeExpr
+project_type_atomics : (U.TokenTable, List<C.ConcreteNode>, ByteSpan) -> A.TypeExpr
 project_type_atomics (tokens, nodes, sp) = {
     let ats = U.filter_child_kind((nodes, "AtomicType"))
     match ats {
@@ -238,7 +238,7 @@ project_type_atomics (tokens, nodes, sp) = {
     }
 }
 
-project_type_base : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.TypeExpr
+project_type_base : (U.TokenTable, List<C.ConcreteNode>, ByteSpan) -> A.TypeExpr
 project_type_base (tokens, nodes, sp) = {
     let qts = U.filter_child_kind((nodes, "QualifiedType"))
     match qts {
@@ -250,13 +250,13 @@ project_type_base (tokens, nodes, sp) = {
     }
 }
 
-project_type_trace_fallback : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.TypeExpr
+project_type_trace_fallback : (U.TokenTable, List<C.ConcreteNode>, ByteSpan) -> A.TypeExpr
 project_type_trace_fallback (tokens, nodes, sp) = match U.find_child_kind((nodes, "TraceLiteral")) {
     Some(tr) => project_type((tokens, tr))
     None => A.TypePrimitive(A.PrimUnit, sp)
 }
 
-wrap_type_contracts : (List<T.Token>, List<C.ConcreteNode>, A.TypeExpr, ByteSpan) -> A.TypeExpr
+wrap_type_contracts : (U.TokenTable, List<C.ConcreteNode>, A.TypeExpr, ByteSpan) -> A.TypeExpr
 wrap_type_contracts (tokens, nodes, inner, sp) = {
     let with_sup = match U.find_child_kind((nodes, "ScopeSupport")) {
         Some(ss) => A.TypeSupport(project_support_bounds((tokens, ss)), inner, sp)
@@ -268,7 +268,7 @@ wrap_type_contracts (tokens, nodes, inner, sp) = {
     }
 }
 
-project_qualified_type : (List<T.Token>, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
+project_qualified_type : (U.TokenTable, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
 project_qualified_type (tokens, nodes, idxs, sp) = {
     let apps = project_interface_apps((tokens, U.filter_child_kind((nodes, "InterfaceApplication"))))
     let body = match U.find_child_kind((nodes, "AtomicType")) {
@@ -288,7 +288,7 @@ project_qualified_type (tokens, nodes, idxs, sp) = {
     }
 }
 
-project_atomic_type : (List<T.Token>, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
+project_atomic_type : (U.TokenTable, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
 project_atomic_type (tokens, nodes, idxs, sp) = match U.find_child_kind((nodes, "TupleType")) {
     Some(tt) => project_type((tokens, tt))
     None => match U.find_child_kind((nodes, "ParenthesizedType")) {
@@ -300,7 +300,7 @@ project_atomic_type (tokens, nodes, idxs, sp) = match U.find_child_kind((nodes, 
     }
 }
 
-project_atomic_leaf : (List<T.Token>, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
+project_atomic_leaf : (U.TokenTable, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
 project_atomic_leaf (tokens, nodes, idxs, sp) = match first_primitive_type((tokens, idxs)) {
     Some(p) => A.TypePrimitive(p, sp)
     None => {
@@ -310,7 +310,7 @@ project_atomic_leaf (tokens, nodes, idxs, sp) = match first_primitive_type((toke
     }
 }
 
-first_primitive_type : (List<T.Token>, List<Int>) -> Option<A.PrimitiveType>
+first_primitive_type : (U.TokenTable, List<Int>) -> Option<A.PrimitiveType>
 first_primitive_type (tokens, idxs) = match idxs {
     Nil => None
     Cons(i, rest) => match token_primitive(U.token_kind_at((tokens, i))) {
@@ -343,7 +343,7 @@ token_primitive_1 tag = match S.equal((tag, "UnitType")) {
     }
 }
 
-pub project_effect_row : (List<T.Token>, C.ConcreteNode) -> A.EffectRow
+pub project_effect_row : (U.TokenTable, C.ConcreteNode) -> A.EffectRow
 project_effect_row (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -354,7 +354,7 @@ project_effect_row (tokens, node) = {
     A.EffectRow(instances, tail, sp)
 }
 
-find_row_tail : (List<T.Token>, List<Int>) -> Option<A.SpannedName>
+find_row_tail : (U.TokenTable, List<Int>) -> Option<A.SpannedName>
 find_row_tail (tokens, idxs) = match idxs {
     Nil => None
     Cons(i, rest) => match U.token_is_tag((tokens, i, "Pipe")) {
@@ -366,16 +366,16 @@ find_row_tail (tokens, idxs) = match idxs {
     }
 }
 
-project_effect_instances : (List<T.Token>, List<C.ConcreteNode>) -> List<A.EffectInstance>
+project_effect_instances : (U.TokenTable, List<C.ConcreteNode>) -> List<A.EffectInstance>
 project_effect_instances (tokens, nodes) = reverse(project_effect_instances_acc((tokens, nodes, Nil)))
 
-project_effect_instances_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.EffectInstance>) -> List<A.EffectInstance>
+project_effect_instances_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.EffectInstance>) -> List<A.EffectInstance>
 project_effect_instances_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => project_effect_instances_acc((tokens, rest, Cons(project_effect_instance((tokens, n)), acc)))
 }
 
-pub project_effect_instance : (List<T.Token>, C.ConcreteNode) -> A.EffectInstance
+pub project_effect_instance : (U.TokenTable, C.ConcreteNode) -> A.EffectInstance
 project_effect_instance (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -386,26 +386,26 @@ project_effect_instance (tokens, node) = {
     A.EffectInstance(ref, args, sp)
 }
 
-project_support_bounds : (List<T.Token>, C.ConcreteNode) -> List<A.SupportBound>
+project_support_bounds : (U.TokenTable, C.ConcreteNode) -> List<A.SupportBound>
 project_support_bounds (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     reverse(project_support_elems_acc((tokens, elems, Nil)))
 }
 
-project_support_elems_acc : (List<T.Token>, List<C.ConcreteElement>, List<A.SupportBound>) -> List<A.SupportBound>
+project_support_elems_acc : (U.TokenTable, List<C.ConcreteElement>, List<A.SupportBound>) -> List<A.SupportBound>
 project_support_elems_acc (tokens, elems, acc) = match elems {
     Nil => acc
     Cons(elem, rest) => project_support_elems_acc((tokens, rest, project_support_elem((tokens, elem, acc))))
 }
 
-project_support_elem : (List<T.Token>, C.ConcreteElement, List<A.SupportBound>) -> List<A.SupportBound>
+project_support_elem : (U.TokenTable, C.ConcreteElement, List<A.SupportBound>) -> List<A.SupportBound>
 project_support_elem (tokens, elem, acc) = match elem {
     C.Node(n) => project_support_node((tokens, n, acc))
     C.TokenIndex(i) => project_support_token((tokens, i, acc))
     _ => acc
 }
 
-project_support_node : (List<T.Token>, C.ConcreteNode, List<A.SupportBound>) -> List<A.SupportBound>
+project_support_node : (U.TokenTable, C.ConcreteNode, List<A.SupportBound>) -> List<A.SupportBound>
 project_support_node (tokens, n, acc) = match U.node_kind_is((n, "SupportProjection")) {
     true => {
         let C.ConcreteNode(_, pe) = n
@@ -419,7 +419,7 @@ project_support_node (tokens, n, acc) = match U.node_kind_is((n, "SupportProject
     }
 }
 
-project_support_token : (List<T.Token>, Int, List<A.SupportBound>) -> List<A.SupportBound>
+project_support_token : (U.TokenTable, Int, List<A.SupportBound>) -> List<A.SupportBound>
 project_support_token (tokens, i, acc) = {
     let (tag, payload) = T.kind_tag_and_payload(U.token_kind_at((tokens, i)))
     match S.equal((tag, "UpperIdentifier")) {
@@ -434,13 +434,13 @@ project_support_token (tokens, i, acc) = {
     }
 }
 
-project_authority_steps : (List<T.Token>, C.ConcreteNode) -> List<A.AuthorityStep>
+project_authority_steps : (U.TokenTable, C.ConcreteNode) -> List<A.AuthorityStep>
 project_authority_steps (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     reverse(project_authority_steps_acc((tokens, U.filter_child_kind((U.child_nodes(elems), "AuthorityStep")), Nil)))
 }
 
-project_authority_steps_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.AuthorityStep>) -> List<A.AuthorityStep>
+project_authority_steps_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.AuthorityStep>) -> List<A.AuthorityStep>
 project_authority_steps_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => {
@@ -456,7 +456,7 @@ project_authority_steps_acc (tokens, nodes, acc) = match nodes {
     }
 }
 
-pub project_newtype_ctor : (List<T.Token>, C.ConcreteNode) -> (A.SpannedName, A.TypeExpr)
+pub project_newtype_ctor : (U.TokenTable, C.ConcreteNode) -> (A.SpannedName, A.TypeExpr)
 project_newtype_ctor (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
@@ -468,16 +468,16 @@ project_newtype_ctor (tokens, node) = {
     (ctor_name, repr)
 }
 
-pub project_patterns : (List<T.Token>, List<C.ConcreteNode>) -> List<A.Pattern>
+pub project_patterns : (U.TokenTable, List<C.ConcreteNode>) -> List<A.Pattern>
 project_patterns (tokens, nodes) = reverse(project_patterns_acc((tokens, nodes, Nil)))
 
-project_patterns_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.Pattern>) -> List<A.Pattern>
+project_patterns_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.Pattern>) -> List<A.Pattern>
 project_patterns_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => project_patterns_acc((tokens, rest, Cons(project_pattern((tokens, n)), acc)))
 }
 
-pub project_pattern : (List<T.Token>, C.ConcreteNode) -> A.Pattern
+pub project_pattern : (U.TokenTable, C.ConcreteNode) -> A.Pattern
 project_pattern (tokens, node) = {
     let C.ConcreteNode(kind, elems) = node
     let k = C.node_kind_name(kind)
@@ -490,7 +490,7 @@ project_pattern (tokens, node) = {
     }
 }
 
-project_pattern_1 : (List<T.Token>, C.ConcreteNode, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.Pattern
+project_pattern_1 : (U.TokenTable, C.ConcreteNode, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.Pattern
 project_pattern_1 (tokens, node, k, nodes, idxs, sp) = match S.equal((k, "WildcardPattern")) {
     true => A.PatWildcard(sp)
     false => match S.equal((k, "UnitPattern")) {
@@ -499,7 +499,7 @@ project_pattern_1 (tokens, node, k, nodes, idxs, sp) = match S.equal((k, "Wildca
     }
 }
 
-project_pattern_2 : (List<T.Token>, C.ConcreteNode, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.Pattern
+project_pattern_2 : (U.TokenTable, C.ConcreteNode, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.Pattern
 project_pattern_2 (tokens, node, k, nodes, idxs, sp) = match S.equal((k, "BooleanPattern")) {
     true => A.PatBool(U.has_token_tag((tokens, idxs, "True")), sp)
     false => match S.equal((k, "Binder")) {
@@ -508,7 +508,7 @@ project_pattern_2 (tokens, node, k, nodes, idxs, sp) = match S.equal((k, "Boolea
     }
 }
 
-project_ctor_pattern_args : (List<T.Token>, List<C.ConcreteNode>) -> List<A.Pattern>
+project_ctor_pattern_args : (U.TokenTable, List<C.ConcreteNode>) -> List<A.Pattern>
 project_ctor_pattern_args (tokens, nodes) = {
     let direct = U.filter_child_kind((nodes, "Pattern"))
     match direct {
@@ -523,7 +523,7 @@ project_ctor_pattern_args (tokens, nodes) = {
     }
 }
 
-project_pattern_3 : (List<T.Token>, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.Pattern
+project_pattern_3 : (U.TokenTable, String, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.Pattern
 project_pattern_3 (tokens, k, nodes, idxs, sp) = match S.equal((k, "ConstructorPattern")) {
     true => A.PatConstructor(U.project_upper_ref((tokens, nodes, idxs, sp)), project_ctor_pattern_args((tokens, nodes)), sp)
     false => match S.equal((k, "TuplePattern")) {
@@ -535,13 +535,13 @@ project_pattern_3 (tokens, k, nodes, idxs, sp) = match S.equal((k, "ConstructorP
     }
 }
 
-project_pattern_wrapper : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.Pattern
+project_pattern_wrapper : (U.TokenTable, List<C.ConcreteNode>, ByteSpan) -> A.Pattern
 project_pattern_wrapper (tokens, nodes, sp) = match nodes {
     Cons(inner, _) => project_pattern((tokens, inner))
     Nil => A.PatWildcard(sp)
 }
 
-project_typed_pat_node : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.Pattern
+project_typed_pat_node : (U.TokenTable, List<C.ConcreteNode>, ByteSpan) -> A.Pattern
 project_typed_pat_node (tokens, nodes, sp) = {
     let pat = match U.find_child_kind((nodes, "Pattern")) {
         Some(pn) => project_pattern((tokens, pn))
@@ -554,10 +554,10 @@ project_typed_pat_node (tokens, nodes, sp) = {
     A.PatTyped(pat, ty, sp)
 }
 
-pub project_typed_binders : (List<T.Token>, List<C.ConcreteNode>) -> List<A.TypedBinder>
+pub project_typed_binders : (U.TokenTable, List<C.ConcreteNode>) -> List<A.TypedBinder>
 project_typed_binders (tokens, nodes) = reverse(project_typed_binders_acc((tokens, nodes, Nil)))
 
-project_typed_binders_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.TypedBinder>) -> List<A.TypedBinder>
+project_typed_binders_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.TypedBinder>) -> List<A.TypedBinder>
 project_typed_binders_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => {

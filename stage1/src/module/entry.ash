@@ -8,6 +8,8 @@ import @stage1.resolve.ids as ID
 import @stage1.resolve.resolved as R
 import @stage1.types.ty as T
 import @stage1.types.unify as U
+import @stage1.types.foreign as FR
+import @stage1.core.core as C
 
 main_name_span : (List<A.Decl>, ByteSpan) -> ByteSpan
 main_name_span (decls, fallback) = match decls {
@@ -77,22 +79,22 @@ entry_result_reason (result, constraints, requirements) = match entry_result_ope
     }
 }
 
-entry_function_reason : (T.Ty, T.Ty, T.EffectRowTy, List<T.ConstraintTy>, List<R.ResolvedRequirement>) -> Option<String>
-entry_function_reason (dom, result, row, constraints, requirements) = match U.ty_equal((dom, T.ty_unit ())) {
+entry_function_reason : (T.Ty, T.Ty, T.EffectRowTy, List<T.ConstraintTy>, List<R.ResolvedRequirement>, List<C.CoreForeignSymbol>) -> Option<String>
+entry_function_reason (dom, result, row, constraints, requirements, symbols) = match U.ty_equal((dom, T.ty_unit ())) {
     false => Some("entry.main-domain")
-    true => match row {
-        T.EffectRowTy(Nil, None) => entry_result_reason((result, constraints, requirements))
-        _ => Some("entry.main-effects")
+    true => match FR.native_entry_row((row, symbols)) {
+        true => entry_result_reason((result, constraints, requirements))
+        false => Some("entry.main-effects")
     }
 }
 
-entry_scheme_reason : (List<ID.TypeVarRecord>, R.ResolvedType, List<R.ResolvedRequirement>) -> Option<String>
-entry_scheme_reason (tvs, rty, reqs) = match tvs {
+entry_scheme_reason : (List<ID.TypeVarRecord>, R.ResolvedType, List<R.ResolvedRequirement>, List<C.CoreForeignSymbol>) -> Option<String>
+entry_scheme_reason (tvs, rty, reqs, symbols) = match tvs {
     Cons(_, _) => Some("entry.main-polymorphic")
     Nil => {
         let (qualified, ty) = U.split_resolved_qualified(rty)
         match ty {
-            T.TyFun(dom, cod, row) => entry_function_reason((dom, cod, row, qualified, reqs))
+            T.TyFun(dom, cod, row) => entry_function_reason((dom, cod, row, qualified, reqs, symbols))
             _ => Some("entry.main-domain")
         }
     }
@@ -121,10 +123,10 @@ local_main_in_decl decl = match decl {
 }
 
 /// Checks the source scheme, before the loader consumes its lowered Core fragment.
-pub source_entry_failure : (List<R.ResolvedDecl>, List<A.Decl>, ByteSpan) -> Option<(String, ByteSpan)>
-source_entry_failure (decls, source_decls, file_span) = match find_local_main(decls) {
+pub source_entry_failure : (List<R.ResolvedDecl>, List<A.Decl>, ByteSpan, List<C.CoreForeignSymbol>) -> Option<(String, ByteSpan)>
+source_entry_failure (decls, source_decls, file_span, symbols) = match find_local_main(decls) {
     NoLocalMain => Some(("entry.missing-main", file_span))
-    MainScheme(tvs, ty, reqs, sp) => match entry_scheme_reason((tvs, ty, reqs)) {
+    MainScheme(tvs, ty, reqs, sp) => match entry_scheme_reason((tvs, ty, reqs, symbols)) {
         None => None
         Some(reason) => Some((reason, main_name_span((source_decls, sp))))
     }

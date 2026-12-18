@@ -32,6 +32,7 @@ import @stage1.types.ty as T
 import @stage1.types.env as E
 import @stage1.types.module_check as MC
 import @stage1.core.link as L
+import @stage1.core.core as C
 import @stage1.core.validate as Val
 import @stage1.eval.format as FM
 
@@ -520,7 +521,7 @@ source_module (DR.SourceContext(_, mp, _, _, _, _)) = mp
 admit_checked_source : (String, List<R.ResolvedDecl>, A.SurfaceModule, E.CheckedModuleExport, FM.NameTable, DR.SourceContext, List<E.CheckedModuleExport>, SE.MatcherEnv, DefinitionView) -> CompileOneOutcome
 admit_checked_source (path, decls, surface, exp, names, context, deps, matcher, view) = {
     let DR.SourceContext(mid, mp, _, raw, _, _) = context
-    match admit_source_entry((mp, path, decls, surface, B.length(raw))) {
+    match admit_source_entry((mp, path, decls, surface, B.length(raw), Cons(exp, deps))) {
         Some(diag) => CompileOneErr(Cons(diag, Nil))
         None => publish_checked_syntax((mp, path, mid, surface, exp, names, deps, matcher, view))
     }
@@ -537,11 +538,22 @@ publish_checked_syntax (module_path, file, mid, surface, exp, names, deps, match
     }
 }
 
-admit_source_entry : (H.CanonicalModulePath, String, List<R.ResolvedDecl>, A.SurfaceModule, Int) -> Option<LoadDiagnostic>
-admit_source_entry (mp, path, rdecls, surface, file_len) = match mp {
+checked_foreign_symbols : List<E.CheckedModuleExport> -> List<C.CoreForeignSymbol>
+checked_foreign_symbols exports = match exports {
+    Nil => Nil
+    Cons(exp, rest) => {
+        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag) = exp
+        let C.CoreModuleFragment(_, _, _, _, _, symbols) = frag
+        append((symbols, checked_foreign_symbols(rest)))
+    }
+}
+
+admit_source_entry : (H.CanonicalModulePath, String, List<R.ResolvedDecl>, A.SurfaceModule, Int, List<E.CheckedModuleExport>) -> Option<LoadDiagnostic>
+admit_source_entry (mp, path, rdecls, surface, file_len, exports) = match mp {
     H.EntryModule(_) => {
         let A.SurfaceModule(_, decls, _) = surface
-        match source_entry_failure((rdecls, decls, ByteSpan(0, file_len))) {
+        let symbols = checked_foreign_symbols(exports)
+        match source_entry_failure((rdecls, decls, ByteSpan(0, file_len), symbols)) {
             None => None
             Some((reason, sp)) => Some(LoadDiagnostic(reason, "source", Some((path, sp))))
         }
@@ -686,6 +698,24 @@ load_and_compile (entry_path, roots, deny_assumed) = match H.validate_root_confi
         let entry_mod = H.EntryModule(entry_path)
         discover_worklist((Cons(WorkItem(entry_mod, None), Nil), entry_path, entry_dir, roots, deny_assumed, Nil))
     }
+}
+
+check_root_paths : (List<H.RootConfig>, String, List<H.RootConfig>, Bool) -> LoadOutcome ! {Fs}
+using (Fs : FsMod.FsHandler) answering FsMod.FsStep<LoadOutcome>
+check_root_paths (pending, entry_path, roots, deny_assumed) = match pending {
+    Nil => load_and_compile((entry_path, roots, deny_assumed))
+    Cons(H.RootConfig(_, path), rest) => match perform Fs.exists (concat((path, "/."))) {
+        true => check_root_paths((rest, entry_path, roots, deny_assumed))
+        false => LoadFailed(2, Cons(LoadDiagnostic("invocation.root-unavailable", "invocation", None), Nil))
+    }
+}
+
+/// Check validates configured POSIX root directories even when they are unused.
+pub check_and_compile : (String, List<H.RootConfig>, Bool) -> LoadOutcome ! {Fs}
+using (Fs : FsMod.FsHandler) answering FsMod.FsStep<LoadOutcome>
+check_and_compile (entry_path, roots, deny_assumed) = match H.validate_root_configs(roots) {
+    Some(H.ModuleDiagnostic(reason, _, _)) => LoadFailed(2, Cons(LoadDiagnostic(reason, "invocation", None), Nil))
+    None => check_root_paths((roots, entry_path, roots, deny_assumed))
 }
 
 find_entry_module_id : (String, List<E.CheckedModuleExport>) -> ID.ModuleId

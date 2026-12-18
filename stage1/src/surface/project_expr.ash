@@ -113,22 +113,22 @@ filter_expr_nodes_acc (nodes, acc) = match nodes {
     }
 }
 
-pub project_first_expr : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.Expr
+pub project_first_expr : (U.TokenTable, List<C.ConcreteNode>, ByteSpan) -> A.Expr
 project_first_expr (tokens, nodes, sp) = match find_first_expr_node(nodes) {
     Some(en) => project_expr((tokens, en))
     None => A.ExprUnit(sp)
 }
 
-pub project_exprs : (List<T.Token>, List<C.ConcreteNode>) -> List<A.Expr>
+pub project_exprs : (U.TokenTable, List<C.ConcreteNode>) -> List<A.Expr>
 project_exprs (tokens, nodes) = reverse(project_exprs_acc((tokens, nodes, Nil)))
 
-project_exprs_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.Expr>) -> List<A.Expr>
+project_exprs_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.Expr>) -> List<A.Expr>
 project_exprs_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => project_exprs_acc((tokens, rest, Cons(project_expr((tokens, n)), acc)))
 }
 
-pub project_expr : (List<T.Token>, C.ConcreteNode) -> A.Expr
+pub project_expr : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_expr (tokens, node) = {
     let C.ConcreteNode(kind, _) = node
     let k = C.node_kind_name(kind)
@@ -138,7 +138,7 @@ project_expr (tokens, node) = {
     }
 }
 
-project_expr_1 : (List<T.Token>, C.ConcreteNode, String) -> A.Expr
+project_expr_1 : (U.TokenTable, C.ConcreteNode, String) -> A.Expr
 project_expr_1 (tokens, node, k) = match S.equal((k, "ParenthesizedExpression")) {
     true => project_paren_expr((tokens, node))
     false => match S.equal((k, "TupleExpression")) {
@@ -147,7 +147,7 @@ project_expr_1 (tokens, node, k) = match S.equal((k, "ParenthesizedExpression"))
     }
 }
 
-project_expr_2 : (List<T.Token>, C.ConcreteNode, String) -> A.Expr
+project_expr_2 : (U.TokenTable, C.ConcreteNode, String) -> A.Expr
 project_expr_2 (tokens, node, k) = match S.equal((k, "ApplicationExpression")) {
     true => project_app_expr((tokens, node))
     false => match S.equal((k, "UnresolvedInfixExpression")) {
@@ -156,7 +156,7 @@ project_expr_2 (tokens, node, k) = match S.equal((k, "ApplicationExpression")) {
     }
 }
 
-project_expr_3 : (List<T.Token>, C.ConcreteNode, String) -> A.Expr
+project_expr_3 : (U.TokenTable, C.ConcreteNode, String) -> A.Expr
 project_expr_3 (tokens, node, k) = match S.equal((k, "MultiplicativeExpression")) {
     true => project_infix_expr((tokens, node))
     false => match S.equal((k, "AdditiveExpression")) {
@@ -165,7 +165,7 @@ project_expr_3 (tokens, node, k) = match S.equal((k, "MultiplicativeExpression")
     }
 }
 
-project_expr_4 : (List<T.Token>, C.ConcreteNode, String) -> A.Expr
+project_expr_4 : (U.TokenTable, C.ConcreteNode, String) -> A.Expr
 project_expr_4 (tokens, node, k) = match S.equal((k, "EqualityExpression")) {
     true => project_infix_expr((tokens, node))
     false => match S.equal((k, "FunctionExpression")) {
@@ -174,7 +174,7 @@ project_expr_4 (tokens, node, k) = match S.equal((k, "EqualityExpression")) {
     }
 }
 
-project_expr_5 : (List<T.Token>, C.ConcreteNode, String) -> A.Expr
+project_expr_5 : (U.TokenTable, C.ConcreteNode, String) -> A.Expr
 project_expr_5 (tokens, node, k) = match S.equal((k, "Block")) {
     true => project_block((tokens, node))
     false => match S.equal((k, "MatchExpression")) {
@@ -183,7 +183,7 @@ project_expr_5 (tokens, node, k) = match S.equal((k, "Block")) {
     }
 }
 
-project_expr_6 : (List<T.Token>, C.ConcreteNode, String) -> A.Expr
+project_expr_6 : (U.TokenTable, C.ConcreteNode, String) -> A.Expr
 project_expr_6 (tokens, node, k) = match S.equal((k, "ScopeExpression")) {
     true => project_scope_expr((tokens, node))
     false => match S.equal((k, "EffectRequest")) {
@@ -192,7 +192,7 @@ project_expr_6 (tokens, node, k) = match S.equal((k, "ScopeExpression")) {
     }
 }
 
-project_expr_7 : (List<T.Token>, C.ConcreteNode, String) -> A.Expr
+project_expr_7 : (U.TokenTable, C.ConcreteNode, String) -> A.Expr
 project_expr_7 (tokens, node, k) = match S.equal((k, "EffectHandler")) {
     true => project_effect_handler((tokens, node))
     false => match S.equal((k, "SyntaxQuote")) {
@@ -201,7 +201,7 @@ project_expr_7 (tokens, node, k) = match S.equal((k, "EffectHandler")) {
     }
 }
 
-project_expr_syntax_kind : (List<T.Token>, C.ConcreteNode, String) -> A.Expr
+project_expr_syntax_kind : (U.TokenTable, C.ConcreteNode, String) -> A.Expr
 project_expr_syntax_kind (tokens, node, k) = match S.equal((k, "SyntaxInvocation")) {
     true => project_expr_syntax_invocation((tokens, node))
     false => match S.equal((k, "SyntaxInfixInvocation")) {
@@ -210,7 +210,7 @@ project_expr_syntax_kind (tokens, node, k) = match S.equal((k, "SyntaxInvocation
     }
 }
 
-project_quote : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_quote : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_quote (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let body = quote_body((tokens, elems))
@@ -218,7 +218,7 @@ project_quote (tokens, node) = {
     A.ExprSyntaxQuote(parts, U.node_span((tokens, node)))
 }
 
-quote_body : (List<T.Token>, List<C.ConcreteElement>) -> List<C.ConcreteElement>
+quote_body : (U.TokenTable, List<C.ConcreteElement>) -> List<C.ConcreteElement>
 quote_body (tokens, elems) = match elems {
     Cons(_, Cons(_, rest)) => match reverse(rest) {
         Cons(_, body) => {
@@ -230,7 +230,7 @@ quote_body (tokens, elems) = match elems {
     _ => Nil
 }
 
-drop_quote_line_end : (List<T.Token>, List<C.ConcreteElement>) -> List<C.ConcreteElement>
+drop_quote_line_end : (U.TokenTable, List<C.ConcreteElement>) -> List<C.ConcreteElement>
 drop_quote_line_end (tokens, elems) = match elems {
     Cons(C.TokenIndex(i), rest) => match U.token_is_tag((tokens, i, "LineEnd")) {
         true => rest
@@ -245,7 +245,7 @@ push_quote_literal (literal, parts) = match literal {
     Cons(_, _) => Cons(A.QuoteLiteral(reverse(literal)), parts)
 }
 
-project_quote_elements : (List<T.Token>, List<C.ConcreteElement>, List<A.SurfaceToken>, List<A.QuotePart>) -> List<A.QuotePart>
+project_quote_elements : (U.TokenTable, List<C.ConcreteElement>, List<A.SurfaceToken>, List<A.QuotePart>) -> List<A.QuotePart>
 project_quote_elements (tokens, elems, literal, parts) = match elems {
     Nil => push_quote_literal((literal, parts))
     Cons(elem, rest) => match elem {
@@ -259,7 +259,7 @@ project_quote_elements (tokens, elems, literal, parts) = match elems {
     }
 }
 
-project_quote_node : (List<T.Token>, C.ConcreteNode, List<C.ConcreteElement>, List<A.SurfaceToken>, List<A.QuotePart>) -> List<A.QuotePart>
+project_quote_node : (U.TokenTable, C.ConcreteNode, List<C.ConcreteElement>, List<A.SurfaceToken>, List<A.QuotePart>) -> List<A.QuotePart>
 project_quote_node (tokens, node, rest, literal, parts) = {
     let C.ConcreteNode(kind, children) = node
     match kind {
@@ -281,7 +281,7 @@ project_quote_node (tokens, node, rest, literal, parts) = {
     }
 }
 
-project_primary_expr : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_primary_expr : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_primary_expr (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -296,7 +296,7 @@ project_primary_expr (tokens, node) = {
     }
 }
 
-project_primary_tokens : (List<T.Token>, List<Int>, ByteSpan) -> A.Expr
+project_primary_tokens : (U.TokenTable, List<Int>, ByteSpan) -> A.Expr
 project_primary_tokens (tokens, idxs, sp) = match idxs {
     Nil => A.ExprUnit(sp)
     Cons(i, rest) => {
@@ -305,7 +305,7 @@ project_primary_tokens (tokens, idxs, sp) = match idxs {
     }
 }
 
-project_primary_tag : (List<T.Token>, Int, List<Int>, String, Option<String>, ByteSpan) -> A.Expr
+project_primary_tag : (U.TokenTable, Int, List<Int>, String, Option<String>, ByteSpan) -> A.Expr
 project_primary_tag (tokens, i, rest, tag, payload, sp) = match S.equal((tag, "Integer")) {
     true => A.ExprInt(U.opt_str(payload), sp)
     false => match S.equal((tag, "FloatLiteral")) {
@@ -314,7 +314,7 @@ project_primary_tag (tokens, i, rest, tag, payload, sp) = match S.equal((tag, "I
     }
 }
 
-project_primary_tag_1 : (List<T.Token>, Int, List<Int>, String, Option<String>, ByteSpan) -> A.Expr
+project_primary_tag_1 : (U.TokenTable, Int, List<Int>, String, Option<String>, ByteSpan) -> A.Expr
 project_primary_tag_1 (tokens, i, rest, tag, payload, sp) = match S.equal((tag, "StringLiteral")) {
     true => A.ExprString(U.opt_str(payload), sp)
     false => match S.equal((tag, "True")) {
@@ -323,7 +323,7 @@ project_primary_tag_1 (tokens, i, rest, tag, payload, sp) = match S.equal((tag, 
     }
 }
 
-project_primary_tag_2 : (List<T.Token>, Int, List<Int>, String, Option<String>, ByteSpan) -> A.Expr
+project_primary_tag_2 : (U.TokenTable, Int, List<Int>, String, Option<String>, ByteSpan) -> A.Expr
 project_primary_tag_2 (tokens, i, rest, tag, payload, sp) = match S.equal((tag, "False")) {
     true => A.ExprBool(false, sp)
     false => match S.equal((tag, "Question")) {
@@ -332,7 +332,7 @@ project_primary_tag_2 (tokens, i, rest, tag, payload, sp) = match S.equal((tag, 
     }
 }
 
-project_primary_tag_3 : (List<T.Token>, Int, String, Option<String>, ByteSpan) -> A.Expr
+project_primary_tag_3 : (U.TokenTable, Int, String, Option<String>, ByteSpan) -> A.Expr
 project_primary_tag_3 (tokens, i, tag, payload, sp) = match S.equal((tag, "Identifier")) {
     true => A.ExprVar(A.Unqualified(U.token_name((tokens, i, U.opt_str(payload)))))
     false => match S.equal((tag, "UpperIdentifier")) {
@@ -341,21 +341,21 @@ project_primary_tag_3 (tokens, i, tag, payload, sp) = match S.equal((tag, "Ident
     }
 }
 
-project_paren_expr : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_paren_expr : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_paren_expr (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
     A.ExprParen(project_first_expr((tokens, U.child_nodes(elems), sp)), sp)
 }
 
-project_tuple_expr : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_tuple_expr : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_tuple_expr (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
     A.ExprTuple(project_exprs((tokens, filter_expr_nodes(U.child_nodes(elems)))), sp)
 }
 
-project_app_expr : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_app_expr : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_app_expr (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
@@ -369,7 +369,7 @@ project_app_expr (tokens, node) = {
     }
 }
 
-project_infix_expr : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_infix_expr : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_infix_expr (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
@@ -379,7 +379,7 @@ project_infix_expr (tokens, node) = {
     build_infix_expr((op, exprs, sp, U.infix_context((tokens, idxs))))
 }
 
-project_unresolved_infix : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_unresolved_infix : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_unresolved_infix (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
@@ -399,10 +399,10 @@ build_infix_expr (op, exprs, sp, context) = match exprs {
     }
 }
 
-project_syntax_arg_exprs : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> List<A.Expr>
+project_syntax_arg_exprs : (U.TokenTable, List<C.ConcreteNode>, ByteSpan) -> List<A.Expr>
 project_syntax_arg_exprs (tokens, nodes, sp) = reverse(project_syntax_arg_exprs_acc((tokens, nodes, sp, Nil)))
 
-project_syntax_arg_exprs_acc : (List<T.Token>, List<C.ConcreteNode>, ByteSpan, List<A.Expr>) -> List<A.Expr>
+project_syntax_arg_exprs_acc : (U.TokenTable, List<C.ConcreteNode>, ByteSpan, List<A.Expr>) -> List<A.Expr>
 project_syntax_arg_exprs_acc (tokens, nodes, sp, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => {
@@ -411,7 +411,7 @@ project_syntax_arg_exprs_acc (tokens, nodes, sp, acc) = match nodes {
     }
 }
 
-project_fn_expr : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_fn_expr : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_fn_expr (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -425,10 +425,10 @@ project_fn_expr (tokens, node) = {
     A.ExprLambda(pats, ret, body, sp)
 }
 
-project_fn_params : (List<T.Token>, List<C.ConcreteNode>) -> List<A.Pattern>
+project_fn_params : (U.TokenTable, List<C.ConcreteNode>) -> List<A.Pattern>
 project_fn_params (tokens, nodes) = reverse(project_fn_params_acc((tokens, nodes, Nil)))
 
-project_fn_params_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.Pattern>) -> List<A.Pattern>
+project_fn_params_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.Pattern>) -> List<A.Pattern>
 project_fn_params_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => match U.node_kind_is((n, "Pattern")) {
@@ -440,7 +440,7 @@ project_fn_params_acc (tokens, nodes, acc) = match nodes {
     }
 }
 
-pub project_block : (List<T.Token>, C.ConcreteNode) -> A.Expr
+pub project_block : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_block (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -450,16 +450,16 @@ project_block (tokens, node) = {
     A.ExprBlock(items, result_expr, sp)
 }
 
-project_last_expr : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.Expr
+project_last_expr : (U.TokenTable, List<C.ConcreteNode>, ByteSpan) -> A.Expr
 project_last_expr (tokens, nodes, sp) = match reverse(nodes) {
     Cons(last, _) => project_expr((tokens, last))
     Nil => A.ExprUnit(sp)
 }
 
-project_block_items : (List<T.Token>, List<C.ConcreteNode>) -> List<A.BlockItem>
+project_block_items : (U.TokenTable, List<C.ConcreteNode>) -> List<A.BlockItem>
 project_block_items (tokens, nodes) = reverse(project_block_items_acc((tokens, nodes, Nil)))
 
-project_block_items_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.BlockItem>) -> List<A.BlockItem>
+project_block_items_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.BlockItem>) -> List<A.BlockItem>
 project_block_items_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => match project_block_item_opt((tokens, n)) {
@@ -468,7 +468,7 @@ project_block_items_acc (tokens, nodes, acc) = match nodes {
     }
 }
 
-project_block_item_opt : (List<T.Token>, C.ConcreteNode) -> Option<A.BlockItem>
+project_block_item_opt : (U.TokenTable, C.ConcreteNode) -> Option<A.BlockItem>
 project_block_item_opt (tokens, node) = {
     let C.ConcreteNode(kind, _) = node
     let k = C.node_kind_name(kind)
@@ -478,7 +478,7 @@ project_block_item_opt (tokens, node) = {
     }
 }
 
-project_block_item_opt_1 : (List<T.Token>, C.ConcreteNode, String) -> Option<A.BlockItem>
+project_block_item_opt_1 : (U.TokenTable, C.ConcreteNode, String) -> Option<A.BlockItem>
 project_block_item_opt_1 (tokens, node, k) = match S.equal((k, "RecursiveBindingGroup")) {
     true => Some(project_rec_group((tokens, node)))
     false => match S.equal((k, "NewtypeDeclaration")) {
@@ -487,7 +487,7 @@ project_block_item_opt_1 (tokens, node, k) = match S.equal((k, "RecursiveBinding
     }
 }
 
-project_block_item_opt_2 : (List<T.Token>, C.ConcreteNode, String) -> Option<A.BlockItem>
+project_block_item_opt_2 : (U.TokenTable, C.ConcreteNode, String) -> Option<A.BlockItem>
 project_block_item_opt_2 (tokens, node, k) = match S.equal((k, "LexicalEvidenceDeclaration")) {
     true => Some(project_lexical_evidence((tokens, node)))
     false => match S.equal((k, "BlockAssumption")) {
@@ -496,7 +496,7 @@ project_block_item_opt_2 (tokens, node, k) = match S.equal((k, "LexicalEvidenceD
     }
 }
 
-project_local_binding : (List<T.Token>, C.ConcreteNode) -> A.BlockItem
+project_local_binding : (U.TokenTable, C.ConcreteNode) -> A.BlockItem
 project_local_binding (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -513,7 +513,7 @@ project_local_binding (tokens, node) = {
     A.BlockLet(pat, ann, rhs, sp)
 }
 
-project_rec_group : (List<T.Token>, C.ConcreteNode) -> A.BlockItem
+project_rec_group : (U.TokenTable, C.ConcreteNode) -> A.BlockItem
 project_rec_group (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
@@ -521,10 +521,10 @@ project_rec_group (tokens, node) = {
     A.BlockLetRec(members, sp)
 }
 
-project_rec_members : (List<T.Token>, List<C.ConcreteNode>) -> List<A.RecBinding>
+project_rec_members : (U.TokenTable, List<C.ConcreteNode>) -> List<A.RecBinding>
 project_rec_members (tokens, nodes) = reverse(project_rec_members_acc((tokens, nodes, Nil)))
 
-project_rec_members_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.RecBinding>) -> List<A.RecBinding>
+project_rec_members_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.RecBinding>) -> List<A.RecBinding>
 project_rec_members_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => {
@@ -541,7 +541,7 @@ project_rec_members_acc (tokens, nodes, acc) = match nodes {
     }
 }
 
-project_local_newtype : (List<T.Token>, C.ConcreteNode) -> A.BlockItem
+project_local_newtype : (U.TokenTable, C.ConcreteNode) -> A.BlockItem
 project_local_newtype (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -556,7 +556,7 @@ project_local_newtype (tokens, node) = {
     A.BlockNewtype(name, params, ctor_name, repr, sp)
 }
 
-project_lexical_evidence : (List<T.Token>, C.ConcreteNode) -> A.BlockItem
+project_lexical_evidence : (U.TokenTable, C.ConcreteNode) -> A.BlockItem
 project_lexical_evidence (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -569,14 +569,14 @@ project_lexical_evidence (tokens, node) = {
     A.BlockLexicalEvidence(head, eqs, sp)
 }
 
-project_block_assumption : (List<T.Token>, C.ConcreteNode) -> A.BlockItem
+project_block_assumption : (U.TokenTable, C.ConcreteNode) -> A.BlockItem
 project_block_assumption (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
     A.BlockAssume(project_first_prop((tokens, U.child_nodes(elems), sp)), sp)
 }
 
-project_match_expr : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_match_expr : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_match_expr (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -586,10 +586,10 @@ project_match_expr (tokens, node) = {
     A.ExprMatch(scrutinee, arms, sp)
 }
 
-project_match_arms : (List<T.Token>, List<C.ConcreteNode>) -> List<A.MatchArm>
+project_match_arms : (U.TokenTable, List<C.ConcreteNode>) -> List<A.MatchArm>
 project_match_arms (tokens, nodes) = reverse(project_match_arms_acc((tokens, nodes, Nil)))
 
-project_match_arms_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.MatchArm>) -> List<A.MatchArm>
+project_match_arms_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.MatchArm>) -> List<A.MatchArm>
 project_match_arms_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => {
@@ -605,7 +605,7 @@ project_match_arms_acc (tokens, nodes, acc) = match nodes {
     }
 }
 
-project_scope_expr : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_scope_expr : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_scope_expr (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -615,7 +615,7 @@ project_scope_expr (tokens, node) = {
     A.ExprScope(scope_name, body, sp)
 }
 
-project_effect_request : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_effect_request : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_effect_request (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -633,7 +633,7 @@ project_effect_request (tokens, node) = {
     A.ExprEffectRequest(inst, op, arg, sp)
 }
 
-project_effect_handler : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_effect_handler : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_effect_handler (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -653,7 +653,7 @@ project_effect_handler (tokens, node) = {
     A.ExprEffectHandler(selectors, preds, is_cont, runner, body, sp)
 }
 
-has_word_in_tokens : (List<T.Token>, List<Int>, String) -> Bool
+has_word_in_tokens : (U.TokenTable, List<Int>, String) -> Bool
 has_word_in_tokens (tokens, idxs, word) = match idxs {
     Nil => false
     Cons(i, rest) => match U.token_is_word((tokens, i, word)) {
@@ -662,19 +662,19 @@ has_word_in_tokens (tokens, idxs, word) = match idxs {
     }
 }
 
-project_handler_effect_instances : (List<T.Token>, List<C.ConcreteNode>) -> List<A.EffectInstance>
+project_handler_effect_instances : (U.TokenTable, List<C.ConcreteNode>) -> List<A.EffectInstance>
 project_handler_effect_instances (tokens, nodes) = reverse(project_handler_effect_instances_acc((tokens, nodes, Nil)))
 
-project_handler_effect_instances_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.EffectInstance>) -> List<A.EffectInstance>
+project_handler_effect_instances_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.EffectInstance>) -> List<A.EffectInstance>
 project_handler_effect_instances_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => project_handler_effect_instances_acc((tokens, rest, Cons(PT.project_effect_instance((tokens, n)), acc)))
 }
 
-project_handler_matches : (List<T.Token>, List<C.ConcreteNode>) -> List<A.EffectMatchPred>
+project_handler_matches : (U.TokenTable, List<C.ConcreteNode>) -> List<A.EffectMatchPred>
 project_handler_matches (tokens, nodes) = reverse(project_handler_matches_acc((tokens, nodes, Nil)))
 
-project_handler_matches_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.EffectMatchPred>) -> List<A.EffectMatchPred>
+project_handler_matches_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.EffectMatchPred>) -> List<A.EffectMatchPred>
 project_handler_matches_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => {
@@ -692,7 +692,7 @@ project_handler_matches_acc (tokens, nodes, acc) = match nodes {
     }
 }
 
-project_syntax_infix : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_syntax_infix : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_syntax_infix (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -704,7 +704,7 @@ project_syntax_infix (tokens, node) = {
     }
 }
 
-project_expr_syntax_invocation : (List<T.Token>, C.ConcreteNode) -> A.Expr
+project_expr_syntax_invocation : (U.TokenTable, C.ConcreteNode) -> A.Expr
 project_expr_syntax_invocation (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
@@ -716,13 +716,13 @@ project_expr_syntax_invocation (tokens, node) = {
     A.ExprSyntaxInvocation(head, args, sp)
 }
 
-pub project_matched_arguments : (List<T.Token>, List<C.ConcreteNode>) -> List<A.SyntaxArg>
+pub project_matched_arguments : (U.TokenTable, List<C.ConcreteNode>) -> List<A.SyntaxArg>
 project_matched_arguments (tokens, nodes) = match nodes {
     Nil => Nil
     Cons(node, rest) => append((project_matched_argument((tokens, node)), project_matched_arguments((tokens, rest))))
 }
 
-project_matched_argument : (List<T.Token>, C.ConcreteNode) -> List<A.SyntaxArg>
+project_matched_argument : (U.TokenTable, C.ConcreteNode) -> List<A.SyntaxArg>
 project_matched_argument (tokens, node) = {
     let C.ConcreteNode(kind, elems) = node
     match kind {
@@ -734,13 +734,13 @@ project_matched_argument (tokens, node) = {
     }
 }
 
-project_last_operand : (List<T.Token>, List<C.ConcreteNode>) -> List<A.SyntaxArg>
+project_last_operand : (U.TokenTable, List<C.ConcreteNode>) -> List<A.SyntaxArg>
 project_last_operand (tokens, nodes) = match U.find_child_kind((nodes, "SyntaxLastOperand")) {
     Some(node) => Cons(project_protected_arg((tokens, node)), Nil)
     None => Nil
 }
 
-project_protected_arg : (List<T.Token>, C.ConcreteNode) -> A.SyntaxArg
+project_protected_arg : (U.TokenTable, C.ConcreteNode) -> A.SyntaxArg
 project_protected_arg (tokens, node) = {
     let raw = U.collect_all_surface_tokens((tokens, node))
     let sp = U.node_span((tokens, node))
@@ -753,7 +753,7 @@ project_protected_arg (tokens, node) = {
     A.SyntaxArgCaptured(typed, raw, sp)
 }
 
-project_repeated_args : (List<T.Token>, C.ConcreteNode, List<C.ConcreteNode>) -> List<A.SyntaxArg>
+project_repeated_args : (U.TokenTable, C.ConcreteNode, List<C.ConcreteNode>) -> List<A.SyntaxArg>
 project_repeated_args (tokens, node, children) = match children {
     Cons(C.ConcreteNode(C.SyntaxCaptureArity(arity), _), iterations) => {
         let rows = project_repeat_rows((tokens, iterations))
@@ -762,7 +762,7 @@ project_repeated_args (tokens, node, children) = match children {
     _ => Nil
 }
 
-project_repeat_rows : (List<T.Token>, List<C.ConcreteNode>) -> List<List<A.SyntaxArg>>
+project_repeat_rows : (U.TokenTable, List<C.ConcreteNode>) -> List<List<A.SyntaxArg>>
 project_repeat_rows (tokens, iterations) = match iterations {
     Nil => Nil
     Cons(C.ConcreteNode(C.SyntaxMatchedIteration, elems), rest) => Cons(project_matched_arguments((tokens, U.child_nodes(elems))), project_repeat_rows((tokens, rest)))
@@ -789,7 +789,7 @@ repeat_column rows = match rows {
     }
 }
 
-project_syntax_arg : (List<T.Token>, C.ConcreteNode) -> A.SyntaxArg
+project_syntax_arg : (U.TokenTable, C.ConcreteNode) -> A.SyntaxArg
 project_syntax_arg (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -800,7 +800,7 @@ project_syntax_arg (tokens, node) = {
     }
 }
 
-project_syntax_arg_rest : (List<T.Token>, C.ConcreteNode, List<C.ConcreteNode>, ByteSpan) -> A.SyntaxArg
+project_syntax_arg_rest : (U.TokenTable, C.ConcreteNode, List<C.ConcreteNode>, ByteSpan) -> A.SyntaxArg
 project_syntax_arg_rest (tokens, node, nodes, sp) = match U.find_child_kind((nodes, "Pattern")) {
     Some(pn) => A.SyntaxArgPattern(PT.project_pattern((tokens, pn)), sp)
     None => match find_first_expr_node(nodes) {
@@ -812,16 +812,16 @@ project_syntax_arg_rest (tokens, node, nodes, sp) = match U.find_child_kind((nod
     }
 }
 
-pub project_equations : (List<T.Token>, List<C.ConcreteNode>) -> List<A.Equation>
+pub project_equations : (U.TokenTable, List<C.ConcreteNode>) -> List<A.Equation>
 project_equations (tokens, nodes) = reverse(project_equations_acc((tokens, nodes, Nil)))
 
-project_equations_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.Equation>) -> List<A.Equation>
+project_equations_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.Equation>) -> List<A.Equation>
 project_equations_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => project_equations_acc((tokens, rest, Cons(project_equation((tokens, n)), acc)))
 }
 
-project_equation : (List<T.Token>, C.ConcreteNode) -> A.Equation
+project_equation : (U.TokenTable, C.ConcreteNode) -> A.Equation
 project_equation (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -832,7 +832,7 @@ project_equation (tokens, node) = {
     A.Equation(name, pats, body, sp)
 }
 
-pub project_contract : (List<T.Token>, List<C.ConcreteNode>) -> A.Contract
+pub project_contract : (U.TokenTable, List<C.ConcreteNode>) -> A.Contract
 project_contract (tokens, nodes) = {
     let req = match U.find_child_kind((nodes, "RequiresClause")) {
         Some(rn) => Some(project_clause_prop((tokens, rn)))
@@ -858,10 +858,10 @@ project_contract (tokens, nodes) = {
     A.Contract(req, ens, slots, ans_opt)
 }
 
-project_fixed_slots : (List<T.Token>, List<C.ConcreteNode>) -> List<A.FixedEffectSlot>
+project_fixed_slots : (U.TokenTable, List<C.ConcreteNode>) -> List<A.FixedEffectSlot>
 project_fixed_slots (tokens, nodes) = reverse(project_fixed_slots_acc((tokens, nodes, Nil)))
 
-project_fixed_slots_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.FixedEffectSlot>) -> List<A.FixedEffectSlot>
+project_fixed_slots_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.FixedEffectSlot>) -> List<A.FixedEffectSlot>
 project_fixed_slots_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => {
@@ -943,19 +943,19 @@ filter_prop_nodes_acc (nodes, acc) = match nodes {
     }
 }
 
-project_clause_prop : (List<T.Token>, C.ConcreteNode) -> A.Proposition
+project_clause_prop : (U.TokenTable, C.ConcreteNode) -> A.Proposition
 project_clause_prop (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     project_first_prop((tokens, U.child_nodes(elems), U.node_span((tokens, node))))
 }
 
-pub project_first_prop : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.Proposition
+pub project_first_prop : (U.TokenTable, List<C.ConcreteNode>, ByteSpan) -> A.Proposition
 project_first_prop (tokens, nodes, sp) = match find_first_prop_node(nodes) {
     Some(pn) => project_prop((tokens, pn))
     None => A.PropAtom(A.ExprBool(true, sp), sp)
 }
 
-project_prop : (List<T.Token>, C.ConcreteNode) -> A.Proposition
+project_prop : (U.TokenTable, C.ConcreteNode) -> A.Proposition
 project_prop (tokens, node) = {
     let C.ConcreteNode(kind, elems) = node
     let k = C.node_kind_name(kind)
@@ -967,7 +967,7 @@ project_prop (tokens, node) = {
     }
 }
 
-project_prop_1 : (List<T.Token>, String, List<C.ConcreteNode>, ByteSpan) -> A.Proposition
+project_prop_1 : (U.TokenTable, String, List<C.ConcreteNode>, ByteSpan) -> A.Proposition
 project_prop_1 (tokens, k, nodes, sp) = match S.equal((k, "PropositionLaw")) {
     true => match U.find_child_kind((nodes, "LawInstance")) {
         Some(li) => A.PropLaw(project_law_instance((tokens, li)), sp)
@@ -979,7 +979,7 @@ project_prop_1 (tokens, k, nodes, sp) = match S.equal((k, "PropositionLaw")) {
     }
 }
 
-project_prop_2 : (List<T.Token>, String, List<C.ConcreteNode>, ByteSpan) -> A.Proposition
+project_prop_2 : (U.TokenTable, String, List<C.ConcreteNode>, ByteSpan) -> A.Proposition
 project_prop_2 (tokens, k, nodes, sp) = match S.equal((k, "PropositionForall")) {
     true => A.PropForall(PT.project_typed_binders((tokens, U.filter_child_kind((nodes, "TypedBinder")))), project_first_prop((tokens, nodes, sp)), sp)
     false => match S.equal((k, "PropositionMatch")) {
@@ -988,7 +988,7 @@ project_prop_2 (tokens, k, nodes, sp) = match S.equal((k, "PropositionForall")) 
     }
 }
 
-project_binary_prop : (List<T.Token>, String, List<C.ConcreteNode>, ByteSpan) -> A.Proposition
+project_binary_prop : (U.TokenTable, String, List<C.ConcreteNode>, ByteSpan) -> A.Proposition
 project_binary_prop (tokens, k, props, sp) = match props {
     Nil => A.PropAtom(A.ExprBool(true, sp), sp)
     Cons(a, rest) => match rest {
@@ -1006,10 +1006,10 @@ build_binary_prop (k, pa, pb, sp) = match S.equal((k, "PropositionAnd")) {
     }
 }
 
-project_prop_arms : (List<T.Token>, List<C.ConcreteNode>) -> List<A.PropArm>
+project_prop_arms : (U.TokenTable, List<C.ConcreteNode>) -> List<A.PropArm>
 project_prop_arms (tokens, nodes) = reverse(project_prop_arms_acc((tokens, nodes, Nil)))
 
-project_prop_arms_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.PropArm>) -> List<A.PropArm>
+project_prop_arms_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.PropArm>) -> List<A.PropArm>
 project_prop_arms_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => {
@@ -1025,7 +1025,7 @@ project_prop_arms_acc (tokens, nodes, acc) = match nodes {
     }
 }
 
-pub project_law_instance : (List<T.Token>, C.ConcreteNode) -> A.LawInstance
+pub project_law_instance : (U.TokenTable, C.ConcreteNode) -> A.LawInstance
 project_law_instance (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)

@@ -5,7 +5,7 @@ import @builtin.machine as M
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
 import @std.core.ord (Ordering, Lt, EqOrd, Gt, compare_int, sub_int, negate_int)
-import @std.data.list (List, Nil, Cons)
+import @std.data.list (List, Nil, Cons, append)
 import @std.text.format (parse_int)
 import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
@@ -103,7 +103,29 @@ u32_env_entries () = {
     let m = (ge, V.VBuiltin(V.BMachineU32Ge))
     let comparisons = Cons(h, Cons(i, Cons(j, Cons(k, Cons(l, Cons(m, Nil))))))
     let operations = Cons(e, Cons(f, Cons(g, Cons(c, Cons(d, comparisons)))))
-    Cons(a, Cons(b, operations))
+    Cons(a, Cons(b, append((operations, append((extra_scalar_env_entries (), foreign_env_entries ()))))))
+}
+
+foreign_env_entries : Unit -> List<(ID.BinderId, V.RuntimeValue)>
+foreign_env_entries () = {
+    let fm = ID.ModuleId(103)
+    Cons((ID.BinderId(fm, 1), V.VBuiltin(V.BForeignNull)), Cons((ID.BinderId(fm, 2), V.VBuiltin(V.BForeignIsNull)), Cons((ID.BinderId(fm, 3), V.VBuiltin(V.BForeignEqual)), Nil)))
+}
+
+mk_scalar_env_pair : (Int, Int, Int, Int) -> List<(ID.BinderId, V.RuntimeValue)>
+mk_scalar_env_pair (scalar_ord, conv_ord, from_ord, to_ord) = {
+    let mm = ID.ModuleId(104)
+    Cons((ID.BinderId(mm, from_ord), V.VBuiltin(V.BMachineScalarFromInt(scalar_ord, conv_ord))), Cons((ID.BinderId(mm, to_ord), V.VBuiltin(V.BMachineScalarToInt(scalar_ord))), Nil))
+}
+
+extra_scalar_env_entries : Unit -> List<(ID.BinderId, V.RuntimeValue)>
+extra_scalar_env_entries () = {
+    let s1 = append((mk_scalar_env_pair((1, 20, 24, 25)), mk_scalar_env_pair((2, 21, 26, 27))))
+    let s2 = append((mk_scalar_env_pair((3, 22, 28, 29)), mk_scalar_env_pair((4, 23, 30, 31))))
+    let s3 = append((mk_scalar_env_pair((7, 24, 32, 33)), mk_scalar_env_pair((8, 25, 34, 35))))
+    let s4 = append((mk_scalar_env_pair((9, 26, 36, 37)), mk_scalar_env_pair((10, 27, 38, 39))))
+    let s5 = append((mk_scalar_env_pair((13, 28, 40, 41)), mk_scalar_env_pair((14, 29, 42, 43))))
+    append((append((append((s1, s2)), append((s3, s4)))), append((s5, mk_scalar_env_pair((15, 30, 44, 45))))))
 }
 
 /// Returns the initial binder environment mapping `@builtin.{integer,bytes,string,machine}` IDs to `VBuiltin`.
@@ -591,5 +613,85 @@ apply_builtin (op, arg, sp) = match op {
     V.BStringEqual => apply_string_builtin((op, arg, sp))
     V.BSyntax(_) => PrimErr(V.RuntimeFailure("runtime.unhandled-syntax-operation", sp, "Syntax services require a transformer invocation"))
     V.BQuote(_, _, _) => PrimErr(V.RuntimeFailure("runtime.foreign-binding", sp, "Quotation requires a syntax transformer invocation"))
+    V.BForeignNull => apply_foreign_builtin((op, arg, sp))
+    V.BForeignIsNull => apply_foreign_builtin((op, arg, sp))
+    V.BForeignEqual => apply_foreign_builtin((op, arg, sp))
+    V.BMachineScalarFromInt(tag, conv_ord) => apply_scalar_from_int((tag, conv_ord, arg, sp))
+    V.BMachineScalarToInt(tag) => apply_scalar_to_int((tag, arg, sp))
     _ => apply_machine_builtin((op, arg, sp))
+}
+
+apply_foreign_builtin : (V.BuiltinOp, V.RuntimeValue, ByteSpan) -> PrimOutcome
+apply_foreign_builtin (op, arg, sp) = match op {
+    V.BForeignNull => match arg {
+        V.VUnit => PrimOk(V.VAddress(0))
+        _ => PrimErr(V.RuntimeFailure("runtime.type-mismatch", sp, "foreign.null expects Unit"))
+    }
+    V.BForeignIsNull => match arg {
+        V.VAddress(n) => PrimOk(V.VBool(I.equal((n, 0))))
+        _ => PrimErr(V.RuntimeFailure("runtime.type-mismatch", sp, "foreign.is_null expects Address"))
+    }
+    V.BForeignEqual => match arg {
+        V.VTuple(Cons(V.VAddress(a), Cons(V.VAddress(b), Nil))) => PrimOk(V.VBool(I.equal((a, b))))
+        _ => PrimErr(V.RuntimeFailure("runtime.type-mismatch", sp, "foreign.equal expects (Address, Address)"))
+    }
+    _ => PrimErr(V.RuntimeFailure("runtime.type-mismatch", sp, "unexpected foreign builtin"))
+}
+
+scalar_bounds_low : Int -> (Int, Int)
+scalar_bounds_low tag = match I.equal((tag, 1)) {
+    true => (negate_int(128), 127)
+    false => match I.equal((tag, 2)) {
+        true => (0, 255)
+        false => match I.equal((tag, 3)) {
+            true => (negate_int(32768), 32767)
+            false => (0, 65535)
+        }
+    }
+}
+
+scalar_bounds_wide : Int -> (Int, Int)
+scalar_bounds_wide tag = match (I.equal((tag, 7)), I.equal((tag, 9)), I.equal((tag, 14))) {
+    (false, false, false) => (0, 18446744073709551615)
+    _ => (negate_int(9223372036854775808), 9223372036854775807)
+}
+
+scalar_bounds : Int -> (Int, Int)
+scalar_bounds tag = match I.equal((tag, 13)) {
+    true => scalar_bounds_low(1)
+    false => match compare_int((tag, 5)) {
+        Lt => scalar_bounds_low(tag)
+        _ => scalar_bounds_wide(tag)
+    }
+}
+
+in_scalar_bounds : (Int, Int, Int) -> Bool
+in_scalar_bounds (n, lo, hi) = match compare_int((n, lo)) {
+    Lt => false
+    _ => match compare_int((n, hi)) {
+        Gt => false
+        _ => true
+    }
+}
+
+apply_scalar_from_int : (Int, Int, V.RuntimeValue, ByteSpan) -> PrimOutcome
+apply_scalar_from_int (tag, conv_ord, arg, sp) = match arg {
+    V.VInt(n) => {
+        let conv_nid = ID.NominalId(ID.ModuleId(104), conv_ord, false)
+        let (lo, hi) = scalar_bounds(tag)
+        match in_scalar_bounds((n, lo, hi)) {
+            true => PrimOk(V.VConstructor(ID.ConstructorId(conv_nid, 0), Some(V.VMachineScalar(tag, n))))
+            false => PrimOk(V.VConstructor(ID.ConstructorId(conv_nid, 1), None))
+        }
+    }
+    _ => PrimErr(V.RuntimeFailure("runtime.type-mismatch", sp, "scalar_from_int expects Int"))
+}
+
+apply_scalar_to_int : (Int, V.RuntimeValue, ByteSpan) -> PrimOutcome
+apply_scalar_to_int (tag, arg, sp) = match arg {
+    V.VMachineScalar(actual, n) => match I.equal((actual, tag)) {
+        true => PrimOk(V.VInt(n))
+        false => PrimErr(V.RuntimeFailure("runtime.type-mismatch", sp, "scalar_to_int tag mismatch"))
+    }
+    _ => PrimErr(V.RuntimeFailure("runtime.type-mismatch", sp, "scalar_to_int expects machine scalar"))
 }

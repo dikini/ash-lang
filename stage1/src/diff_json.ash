@@ -342,3 +342,14 @@ encode_run_json_chunks (exit_code, stdout_text, diags) = {
     let c2 = push_run_diags_chunks((c1, diags, true))
     reverse(Cons(S.to_utf8("]}\n"), c2))
 }
+
+/// Encodes a `check` stage outcome as chunked UTF-8 JSON bytes.
+pub encode_check_json_chunks : (Int, List<LD.LoadDiagnostic>) -> List<Bytes>
+encode_check_json_chunks (exit_code, diags) = {
+    let bb0 = push_str((BB.empty(()), "{\"schema_version\":1,\"stage\":\"check\",\"exit_code\":"))
+    let bb1 = push_int((bb0, exit_code))
+    let hdr = BB.to_bytes(push_str((bb1, ",\"diagnostics\":[")))
+    let c1 = Cons(hdr, Nil)
+    let c2 = push_run_diags_chunks((c1, diags, true))
+    reverse(Cons(S.to_utf8("]}\n"), c2))
+}

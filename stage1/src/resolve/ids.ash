@@ -319,7 +319,42 @@ builtin_machine_summary () = {
     let g1 = Cons(mk_global((mid, 6, "i32_eq")), Cons(mk_global((mid, 7, "i32_checked_add")), Cons(mk_global((mid, 8, "i32_checked_sub")), Cons(mk_global((mid, 9, "i32_checked_mul")), Cons(mk_global((mid, 10, "i32_handle")), Nil)))))
     let globs = Cons(mk_global((mid, 1, "i32_from_int")), Cons(mk_global((mid, 2, "i32_to_int")), Cons(mk_global((mid, 3, "i32_add")), Cons(mk_global((mid, 4, "i32_sub")), Cons(mk_global((mid, 5, "i32_mul")), g1)))))
     let (u32_noms, u32_ctors, u32_globals) = u32_exports ()
-    ModuleSummary(mid, BuiltinModule(Cons("machine", Nil)), append((noms, u32_noms)), append((all_ctors, u32_ctors)), Nil, Nil, effs, append((globs, u32_globals)), Nil, Nil)
+    let (extra_noms, extra_ctors, extra_globals) = extra_scalar_exports ()
+    ModuleSummary(mid, BuiltinModule(Cons("machine", Nil)), append((append((noms, u32_noms)), extra_noms)), append((append((all_ctors, u32_ctors)), extra_ctors)), Nil, Nil, effs, append((append((globs, u32_globals)), extra_globals)), Nil, Nil)
+}
+
+mk_scalar_conv_export : (Int, String, String, String, Int, String, Int, String) -> (NominalExport, List<ConstructorExport>, List<GlobalExport>)
+mk_scalar_conv_export (conv_ord, conv_name, ok_name, err_name, from_ord, from_name, to_ord, to_name) = {
+    let mid = ModuleId(104)
+    let conv_id = NominalId(mid, conv_ord, false)
+    let sp = z ()
+    let c_ok = ConstructorExport(ok_name, ConstructorId(conv_id, 0), conv_id, true, sp)
+    let c_err = ConstructorExport(err_name, ConstructorId(conv_id, 1), conv_id, true, sp)
+    let ctors = Cons(c_ok, Cons(c_err, Nil))
+    let nom = NominalExport(conv_name, conv_id, false, Nil, ctors, false, sp)
+    let globs = Cons(GlobalExport(from_name, BinderId(mid, from_ord), sp), Cons(GlobalExport(to_name, BinderId(mid, to_ord), sp), Nil))
+    (nom, ctors, globs)
+}
+
+/// Conversion exports for `I8`, `U8`, `I16`, `U16`, `I64`, `U64`, `ISize`, `USize`, and the C integer types.
+pub extra_scalar_exports : Unit -> (List<NominalExport>, List<ConstructorExport>, List<GlobalExport>)
+extra_scalar_exports () = {
+    let (n1, c1, g1) = mk_scalar_conv_export((20, "I8Conversion", "I8Converted", "I8OutOfRange", 24, "i8_from_int", 25, "i8_to_int"))
+    let (n2, c2, g2) = mk_scalar_conv_export((21, "U8Conversion", "U8Converted", "U8OutOfRange", 26, "u8_from_int", 27, "u8_to_int"))
+    let (n3, c3, g3) = mk_scalar_conv_export((22, "I16Conversion", "I16Converted", "I16OutOfRange", 28, "i16_from_int", 29, "i16_to_int"))
+    let (n4, c4, g4) = mk_scalar_conv_export((23, "U16Conversion", "U16Converted", "U16OutOfRange", 30, "u16_from_int", 31, "u16_to_int"))
+    let (n5, c5, g5) = mk_scalar_conv_export((24, "I64Conversion", "I64Converted", "I64OutOfRange", 32, "i64_from_int", 33, "i64_to_int"))
+    let (n6, c6, g6) = mk_scalar_conv_export((25, "U64Conversion", "U64Converted", "U64OutOfRange", 34, "u64_from_int", 35, "u64_to_int"))
+    let (n7, c7, g7) = mk_scalar_conv_export((26, "ISizeConversion", "ISizeConverted", "ISizeOutOfRange", 36, "isize_from_int", 37, "isize_to_int"))
+    let (n8, c8, g8) = mk_scalar_conv_export((27, "USizeConversion", "USizeConverted", "USizeOutOfRange", 38, "usize_from_int", 39, "usize_to_int"))
+    let (n9, c9, g9) = mk_scalar_conv_export((28, "CCharConversion", "CCharConverted", "CCharOutOfRange", 40, "c_char_from_int", 41, "c_char_to_int"))
+    let (n10, c10, g10) = mk_scalar_conv_export((29, "CLongLongConversion", "CLongLongConverted", "CLongLongOutOfRange", 42, "c_long_long_from_int", 43, "c_long_long_to_int"))
+    let (n11, c11, g11) = mk_scalar_conv_export((30, "CULongLongConversion", "CULongLongConverted", "CULongLongOutOfRange", 44, "c_ulong_long_from_int", 45, "c_ulong_long_to_int"))
+    let c_noms = Cons(n9, Cons(n10, Cons(n11, Nil)))
+    let noms = Cons(n1, Cons(n2, Cons(n3, Cons(n4, Cons(n5, Cons(n6, Cons(n7, Cons(n8, c_noms))))))))
+    let ctors = append((append((append((c1, c2)), append((c3, c4)))), append((append((c5, c6)), append((c7, c8))))))
+    let globs = append((append((append((g1, g2)), append((g3, g4)))), append((append((g5, g6)), append((g7, g8))))))
+    (noms, append((ctors, append((c9, append((c10, c11)))))), append((globs, append((g9, append((g10, g11)))))))
 }
 
 // Canonical syntax ABI declarations. Resolution consumes the names and

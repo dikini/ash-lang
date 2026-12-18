@@ -1,8 +1,11 @@
 //! Fixed import-header discovery, canonical module paths, and acyclic dependency ordering.
 import @builtin.integer as I
+import @builtin.bytes as B
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
 import @std.data.list (List, Nil, Cons, append, reverse)
+import @std.text.ascii as ASCII
+import @std.text.string (split_byte)
 import @stage1.source (ByteSpan)
 import @stage1.lex.token as T
 import @stage1.surface.ast as A
@@ -34,16 +37,76 @@ pub type GraphOutcome =
     GraphOk(ModuleGraph)
     | GraphFailed(ModuleDiagnostic)
 
-/// Validates configured root names, rejecting reserved roots `ash`, `builtin`, and `foreign`.
+root_name_byte : Int -> Bool
+root_name_byte b = match (ASCII.is_alpha(b), ASCII.is_digit(b), I.equal((b, 95))) {
+    (false, false, false) => false
+    _ => true
+}
+
+root_name_tail : (Bytes, Int) -> Bool
+root_name_tail (raw, i) = match B.at((raw, i)) {
+    B.InvalidIndex => true
+    B.ByteAt(b) => match root_name_byte(b) {
+        true => root_name_tail((raw, I.add((i, 1))))
+        false => false
+    }
+}
+
+root_name_reserved : (String, List<String>) -> Bool
+root_name_reserved (name, words) = match words {
+    Nil => false
+    Cons(word, rest) => match S.equal((name, word)) {
+        true => true
+        false => root_name_reserved((name, rest))
+    }
+}
+
+root_name_start : Bytes -> Bool
+root_name_start raw = match B.at((raw, 0)) {
+    B.InvalidIndex => false
+    B.ByteAt(b) => match (ASCII.is_lower(b), I.equal((b, 95))) {
+        (false, false) => false
+        _ => root_name_tail((raw, 1))
+    }
+}
+
+valid_root_name : String -> Bool
+valid_root_name name = {
+    let reserved = split_byte(("true,false,fn,let,rec,and,type,match,import,syntax,as,pub,opaque,interface,impl,where,_", 44))
+    match root_name_reserved((name, reserved)) {
+        true => false
+        false => root_name_start(S.to_utf8(name))
+    }
+}
+
+root_name_present : (String, List<RootConfig>) -> Bool
+root_name_present (name, roots) = match roots {
+    Nil => false
+    Cons(RootConfig(other, _), rest) => match S.equal((name, other)) {
+        true => true
+        false => root_name_present((name, rest))
+    }
+}
+
+root_name_error : (String, List<RootConfig>) -> Option<ModuleDiagnostic>
+root_name_error (name, rest) = match valid_root_name(name) {
+    false => Some(ModuleDiagnostic("invocation.invalid-root-name", ByteSpan(0, 0), Nil))
+    true => match is_reserved_root(name) {
+        true => Some(ModuleDiagnostic("invocation.reserved-root", ByteSpan(0, 0), Nil))
+        false => match root_name_present((name, rest)) {
+            true => Some(ModuleDiagnostic("invocation.duplicate-root", ByteSpan(0, 0), Nil))
+            false => None
+        }
+    }
+}
+
+/// Validates all configured root names before filesystem admission.
 pub validate_root_configs : List<RootConfig> -> Option<ModuleDiagnostic>
 validate_root_configs roots = match roots {
     Nil => None
-    Cons(rc, rest) => {
-        let RootConfig(name, _) = rc
-        match is_reserved_root(name) {
-            true => Some(ModuleDiagnostic("invocation.reserved-root", ByteSpan(0, 0), Nil))
-            false => validate_root_configs(rest)
-        }
+    Cons(RootConfig(name, _), rest) => match root_name_error((name, rest)) {
+        Some(diag) => Some(diag)
+        None => validate_root_configs(rest)
     }
 }
 

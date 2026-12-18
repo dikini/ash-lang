@@ -9,20 +9,26 @@ import @std.sys.fs (Fs, impl IFs)
 import @std.sys.io (Io, impl IIo)
 import @cabi.posix_sys as Posix
 import @stage1.module.loader as LD
+import @stage1.module.manifest as MF
 import @stage1.cli (
     Command,
     CmdLex,
     CmdParse,
     CmdRun,
+    CmdCheck,
     CmdUsage,
+    CmdCheckUsage,
     resolve_argv,
     resolve_cwd,
     parse_argv,
     read_source_file,
     write_stdout_chunks,
     write_stderr_message,
+    write_stderr_chunks,
     lex_to_json_chunks,
     parse_to_json_chunks,
+    resolve_check_target,
+    encode_loaded_check,
     encode_loaded_run_human,
     encode_loaded_run_with_cwd
 )
@@ -49,6 +55,12 @@ main () = {
     let code = match parse_argv(argv) {
         CmdUsage(msg) => handle (Io) using (Posix.run_io) {
             write_stderr_message(msg)
+        }
+        CmdCheckUsage(msg) => {
+            let _ = handle (Io) using (Posix.run_io) {
+                write_stderr_message(msg)
+            }
+            2
         }
         CmdLex(path) => {
             let loaded = handle (Fs) using (Posix.run_fs) {
@@ -79,6 +91,44 @@ main () = {
                 }
                 Err(_) => handle (Io) using (Posix.run_io) {
                     write_stderr_message("ash1: failed to read input file\n")
+                }
+            }
+        }
+        CmdCheck(path_opt, manifest_opt, cli_roots, deny_assumed, json_fmt) => {
+            let cwd = handle (Env) using (Posix.run_env) {
+                resolve_cwd ()
+            }
+            let tc_env = handle (Env) using (Posix.run_env) {
+                MF.read_toolchain_env ()
+            }
+            let toolchain_std = handle (Fs) using (Posix.run_fs) {
+                MF.select_toolchain_std(tc_env)
+            }
+            let target = handle (Fs) using (Posix.run_fs) {
+                resolve_check_target((path_opt, manifest_opt, cli_roots, toolchain_std, cwd))
+            }
+            match target {
+                Err(msg) => {
+                    let _ = handle (Io) using (Posix.run_io) {
+                        write_stderr_message(msg)
+                    }
+                    2
+                }
+                Ok((entry_path, roots)) => {
+                    let loaded = handle (Fs) using (Posix.run_fs) {
+                        LD.check_and_compile((entry_path, roots, deny_assumed))
+                    }
+                    let (exit_code, chunks) = encode_loaded_check((loaded, cwd, json_fmt))
+                    let write_code = handle (Io) using (Posix.run_io) {
+                        match json_fmt {
+                            true => write_stdout_chunks(chunks)
+                            false => write_stderr_chunks(chunks)
+                        }
+                    }
+                    match I.equal((write_code, 0)) {
+                        true => exit_code
+                        false => write_code
+                    }
                 }
             }
         }

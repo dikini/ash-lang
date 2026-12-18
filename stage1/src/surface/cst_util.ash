@@ -2,7 +2,7 @@
 import @builtin.integer as I
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
-import @std.core.ord (sub_int)
+import @std.core.ord (sub_int, negate_int)
 import @std.data.list (List, Nil, Cons, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.lex.token as T
@@ -10,7 +10,7 @@ import @stage1.parse.cst as C
 import @stage1.surface.ast as A
 
 /// Returns the first recovery artifact found anywhere in `node`, if any.
-pub scan_recovery_node : (List<T.Token>, C.ConcreteNode) -> Option<(String, ByteSpan)>
+pub scan_recovery_node : (TokenTable, C.ConcreteNode) -> Option<(String, ByteSpan)>
 scan_recovery_node (tokens, node) = {
     let C.ConcreteNode(kind, elements) = node
     match S.equal((C.node_kind_name(kind), "Error")) {
@@ -19,7 +19,7 @@ scan_recovery_node (tokens, node) = {
     }
 }
 
-scan_recovery_elements : (List<T.Token>, List<C.ConcreteElement>) -> Option<(String, ByteSpan)>
+scan_recovery_elements : (TokenTable, List<C.ConcreteElement>) -> Option<(String, ByteSpan)>
 scan_recovery_elements (tokens, elements) = match elements {
     Nil => None
     Cons(elem, rest) => match scan_recovery_element((tokens, elem)) {
@@ -28,7 +28,7 @@ scan_recovery_elements (tokens, elements) = match elements {
     }
 }
 
-scan_recovery_element : (List<T.Token>, C.ConcreteElement) -> Option<(String, ByteSpan)>
+scan_recovery_element : (TokenTable, C.ConcreteElement) -> Option<(String, ByteSpan)>
 scan_recovery_element (tokens, elem) = match elem {
     C.Node(child) => scan_recovery_node((tokens, child))
     C.TokenIndex(_) => None
@@ -36,16 +36,70 @@ scan_recovery_element (tokens, elem) = match elem {
     C.ErrorElement(reason) => Some((reason, ByteSpan(0, 0)))
 }
 
-pub token_at : (List<T.Token>, Int) -> Option<T.Token>
-token_at (tokens, idx) = match tokens {
-    Nil => None
-    Cons(tok, rest) => match I.equal((idx, 0)) {
-        true => Some(tok)
-        false => token_at((rest, sub_int((idx, 1))))
+/// Balanced binary tree of tokens built in $O(N)$ without AVL comparisons.
+type TokenTree =
+    TokenEmpty
+    | TokenLeaf(Int, T.Token)
+    | TokenNode(Int, TokenTree, TokenTree)
+
+/// Indexed token lookup table with precomputed `-1` for fast $O(\log N)$ lookups.
+pub type TokenTable = TokenTable(TokenTree, Int)
+
+tokens_to_leaves : (List<T.Token>, Int, List<(Int, TokenTree)>) -> List<(Int, TokenTree)>
+tokens_to_leaves (tokens, idx, acc) = match tokens {
+    Nil => reverse(acc)
+    Cons(tok, rest) => tokens_to_leaves((rest, I.add((idx, 1)), Cons((idx, TokenLeaf(idx, tok)), acc)))
+}
+
+pair_tree_level : (List<(Int, TokenTree)>, List<(Int, TokenTree)>) -> List<(Int, TokenTree)>
+pair_tree_level (nodes, acc) = match nodes {
+    Nil => reverse(acc)
+    Cons(a, rest) => pair_tree_second((a, rest, acc))
+}
+
+pair_tree_second : ((Int, TokenTree), List<(Int, TokenTree)>, List<(Int, TokenTree)>) -> List<(Int, TokenTree)>
+pair_tree_second (a, rest, acc) = match rest {
+    Nil => reverse(Cons(a, acc))
+    Cons(b, tail) => {
+        let (i1, t1) = a
+        let (i2, t2) = b
+        pair_tree_level((tail, Cons((i1, TokenNode(i2, t1, t2)), acc)))
     }
 }
 
-pub token_kind_at : (List<T.Token>, Int) -> T.TokenKind
+build_token_tree : List<(Int, TokenTree)> -> TokenTree
+build_token_tree nodes = match nodes {
+    Nil => TokenEmpty
+    Cons(first, rest) => match rest {
+        Nil => {
+            let (_, root) = first
+            root
+        }
+        Cons(_, _) => build_token_tree(pair_tree_level((nodes, Nil)))
+    }
+}
+
+/// Indexes a token list by 0-based position in $O(N)$ time with zero comparisons.
+pub index_tokens : List<T.Token> -> TokenTable
+index_tokens tokens = TokenTable(build_token_tree(tokens_to_leaves((tokens, 0, Nil))), negate_int(1))
+
+tree_lookup : (TokenTree, Int, Int) -> Option<T.Token>
+tree_lookup (tree, idx, neg1) = match tree {
+    TokenEmpty => None
+    TokenLeaf(k, tok) => match I.equal((idx, k)) {
+        true => Some(tok)
+        false => None
+    }
+    TokenNode(split, left, right) => match I.split_base256(I.add((idx, I.mul((neg1, split))))) {
+        I.Negative => tree_lookup((left, idx, neg1))
+        I.Parts(_) => tree_lookup((right, idx, neg1))
+    }
+}
+
+pub token_at : (TokenTable, Int) -> Option<T.Token>
+token_at (TokenTable(tree, neg1), idx) = tree_lookup((tree, idx, neg1))
+
+pub token_kind_at : (TokenTable, Int) -> T.TokenKind
 token_kind_at (tokens, idx) = match token_at((tokens, idx)) {
     Some(tok) => {
         let (kind, _) = T.token_parts(tok)
@@ -54,7 +108,7 @@ token_kind_at (tokens, idx) = match token_at((tokens, idx)) {
     None => T.EndOfFile
 }
 
-pub token_span_at : (List<T.Token>, Int) -> ByteSpan
+pub token_span_at : (TokenTable, Int) -> ByteSpan
 token_span_at (tokens, idx) = match token_at((tokens, idx)) {
     Some(tok) => {
         let (_, sp) = T.token_parts(tok)
@@ -73,7 +127,7 @@ span_merge (a, b) = {
     }
 }
 
-pub node_span : (List<T.Token>, C.ConcreteNode) -> ByteSpan
+pub node_span : (TokenTable, C.ConcreteNode) -> ByteSpan
 node_span (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     match first_span((tokens, elems)) {
@@ -85,7 +139,7 @@ node_span (tokens, node) = {
     }
 }
 
-first_span : (List<T.Token>, List<C.ConcreteElement>) -> Option<ByteSpan>
+first_span : (TokenTable, List<C.ConcreteElement>) -> Option<ByteSpan>
 first_span (tokens, elems) = match elems {
     Nil => None
     Cons(elem, rest) => match elem_first_span((tokens, elem)) {
@@ -94,7 +148,7 @@ first_span (tokens, elems) = match elems {
     }
 }
 
-elem_first_span : (List<T.Token>, C.ConcreteElement) -> Option<ByteSpan>
+elem_first_span : (TokenTable, C.ConcreteElement) -> Option<ByteSpan>
 elem_first_span (tokens, elem) = match elem {
     C.TokenIndex(i) => Some(token_span_at((tokens, i)))
     C.Node(n) => {
@@ -105,22 +159,19 @@ elem_first_span (tokens, elem) = match elem {
     C.ErrorElement(_) => None
 }
 
-last_span : (List<T.Token>, List<C.ConcreteElement>) -> Option<ByteSpan>
-last_span (tokens, elems) = last_span_acc((tokens, elems, None))
+last_span : (TokenTable, List<C.ConcreteElement>) -> Option<ByteSpan>
+last_span (tokens, elems) = last_span_rev((tokens, reverse(elems)))
 
-last_span_acc : (List<T.Token>, List<C.ConcreteElement>, Option<ByteSpan>) -> Option<ByteSpan>
-last_span_acc (tokens, elems, acc) = match elems {
-    Nil => acc
-    Cons(elem, rest) => {
-        let next = match elem_last_span((tokens, elem)) {
-            Some(sp) => Some(sp)
-            None => acc
-        }
-        last_span_acc((tokens, rest, next))
+last_span_rev : (TokenTable, List<C.ConcreteElement>) -> Option<ByteSpan>
+last_span_rev (tokens, elems) = match elems {
+    Nil => None
+    Cons(elem, rest) => match elem_last_span((tokens, elem)) {
+        Some(sp) => Some(sp)
+        None => last_span_rev((tokens, rest))
     }
 }
 
-elem_last_span : (List<T.Token>, C.ConcreteElement) -> Option<ByteSpan>
+elem_last_span : (TokenTable, C.ConcreteElement) -> Option<ByteSpan>
 elem_last_span (tokens, elem) = match elem {
     C.TokenIndex(i) => Some(token_span_at((tokens, i)))
     C.Node(n) => {
@@ -137,13 +188,13 @@ node_kind_is (node, expected) = {
     S.equal((C.node_kind_name(kind), expected))
 }
 
-pub token_is_tag : (List<T.Token>, Int, String) -> Bool
+pub token_is_tag : (TokenTable, Int, String) -> Bool
 token_is_tag (tokens, idx, expected) = {
     let (tag, _) = T.kind_tag_and_payload(token_kind_at((tokens, idx)))
     S.equal((tag, expected))
 }
 
-pub token_is_word : (List<T.Token>, Int, String) -> Bool
+pub token_is_word : (TokenTable, Int, String) -> Bool
 token_is_word (tokens, idx, expected) = {
     let (tag, payload) = T.kind_tag_and_payload(token_kind_at((tokens, idx)))
     match S.equal((tag, "Identifier")) {
@@ -155,7 +206,7 @@ token_is_word (tokens, idx, expected) = {
     }
 }
 
-pub token_text : (List<T.Token>, Int) -> Option<String>
+pub token_text : (TokenTable, Int) -> Option<String>
 token_text (tokens, idx) = {
     let (tag, payload) = T.kind_tag_and_payload(token_kind_at((tokens, idx)))
     match S.equal((tag, "Identifier")) {
@@ -206,7 +257,7 @@ child_tokens_acc (elems, acc) = match elems {
     }
 }
 
-pub has_token_tag : (List<T.Token>, List<Int>, String) -> Bool
+pub has_token_tag : (TokenTable, List<Int>, String) -> Bool
 has_token_tag (tokens, idxs, expected) = match idxs {
     Nil => false
     Cons(i, rest) => match token_is_tag((tokens, i, expected)) {
@@ -236,10 +287,10 @@ filter_child_kind_acc (nodes, expected, acc) = match nodes {
     }
 }
 
-pub collect_name_tokens : (List<T.Token>, List<Int>) -> List<A.SpannedName>
+pub collect_name_tokens : (TokenTable, List<Int>) -> List<A.SpannedName>
 collect_name_tokens (tokens, idxs) = reverse(collect_name_tokens_acc((tokens, idxs, Nil)))
 
-collect_name_tokens_acc : (List<T.Token>, List<Int>, List<A.SpannedName>) -> List<A.SpannedName>
+collect_name_tokens_acc : (TokenTable, List<Int>, List<A.SpannedName>) -> List<A.SpannedName>
 collect_name_tokens_acc (tokens, idxs, acc) = match idxs {
     Nil => acc
     Cons(i, rest) => match token_text((tokens, i)) {
@@ -248,10 +299,10 @@ collect_name_tokens_acc (tokens, idxs, acc) = match idxs {
     }
 }
 
-pub collect_upper_tokens : (List<T.Token>, List<Int>) -> List<A.SpannedName>
+pub collect_upper_tokens : (TokenTable, List<Int>) -> List<A.SpannedName>
 collect_upper_tokens (tokens, idxs) = reverse(collect_upper_tokens_acc((tokens, idxs, Nil)))
 
-collect_upper_tokens_acc : (List<T.Token>, List<Int>, List<A.SpannedName>) -> List<A.SpannedName>
+collect_upper_tokens_acc : (TokenTable, List<Int>, List<A.SpannedName>) -> List<A.SpannedName>
 collect_upper_tokens_acc (tokens, idxs, acc) = match idxs {
     Nil => acc
     Cons(i, rest) => {
@@ -263,10 +314,10 @@ collect_upper_tokens_acc (tokens, idxs, acc) = match idxs {
     }
 }
 
-pub collect_lower_tokens : (List<T.Token>, List<Int>) -> List<A.SpannedName>
+pub collect_lower_tokens : (TokenTable, List<Int>) -> List<A.SpannedName>
 collect_lower_tokens (tokens, idxs) = reverse(collect_lower_tokens_acc((tokens, idxs, Nil)))
 
-collect_lower_tokens_acc : (List<T.Token>, List<Int>, List<A.SpannedName>) -> List<A.SpannedName>
+collect_lower_tokens_acc : (TokenTable, List<Int>, List<A.SpannedName>) -> List<A.SpannedName>
 collect_lower_tokens_acc (tokens, idxs, acc) = match idxs {
     Nil => acc
     Cons(i, rest) => {
@@ -278,7 +329,7 @@ collect_lower_tokens_acc (tokens, idxs, acc) = match idxs {
     }
 }
 
-cons_payload_name : (List<T.Token>, Int, Option<String>, List<A.SpannedName>) -> List<A.SpannedName>
+cons_payload_name : (TokenTable, Int, Option<String>, List<A.SpannedName>) -> List<A.SpannedName>
 cons_payload_name (tokens, i, payload, acc) = match payload {
     Some(w) => Cons(token_name((tokens, i, w)), acc)
     None => acc
@@ -311,7 +362,7 @@ tail_spanned names = match names {
     Nil => Nil
 }
 
-pub last_lower_spanned : (List<T.Token>, List<Int>, ByteSpan) -> A.SpannedName
+pub last_lower_spanned : (TokenTable, List<Int>, ByteSpan) -> A.SpannedName
 last_lower_spanned (tokens, idxs, fallback) = last_spanned_acc((collect_lower_tokens((tokens, idxs)), A.SpannedName("", fallback, A.SourceContext)))
 
 last_spanned_acc : (List<A.SpannedName>, A.SpannedName) -> A.SpannedName
@@ -320,7 +371,7 @@ last_spanned_acc (names, acc) = match names {
     Cons(n, rest) => last_spanned_acc((rest, n))
 }
 
-pub project_qualified_name : (List<T.Token>, C.ConcreteNode) -> A.NameRef
+pub project_qualified_name : (TokenTable, C.ConcreteNode) -> A.NameRef
 project_qualified_name (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = node_span((tokens, node))
@@ -328,26 +379,26 @@ project_qualified_name (tokens, node) = {
     A.Qualified(first_spanned((names, sp)), second_spanned((names, sp)), sp)
 }
 
-pub project_upper_ref : (List<T.Token>, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.NameRef
+pub project_upper_ref : (TokenTable, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.NameRef
 project_upper_ref (tokens, nodes, idxs, sp) = match find_child_kind((nodes, "QualifiedName")) {
     Some(qn) => project_qualified_name((tokens, qn))
     None => A.Unqualified(first_spanned((collect_upper_tokens((tokens, idxs)), sp)))
 }
 
-pub project_binder_child : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> A.SpannedName
+pub project_binder_child : (TokenTable, List<C.ConcreteNode>, ByteSpan) -> A.SpannedName
 project_binder_child (tokens, nodes, sp) = match find_child_kind((nodes, "Binder")) {
     Some(b) => project_binder_node((tokens, b))
     None => A.SpannedName("", sp, A.SourceContext)
 }
 
-pub project_binder_node : (List<T.Token>, C.ConcreteNode) -> A.SpannedName
+pub project_binder_node : (TokenTable, C.ConcreteNode) -> A.SpannedName
 project_binder_node (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = node_span((tokens, node))
     first_spanned((collect_name_tokens((tokens, child_tokens(elems))), sp))
 }
 
-pub find_infix_op : (List<T.Token>, List<Int>) -> A.InfixOp
+pub find_infix_op : (TokenTable, List<Int>) -> A.InfixOp
 find_infix_op (tokens, idxs) = match idxs {
     Nil => A.OpAdd
     Cons(i, rest) => match token_to_infix_op(token_kind_at((tokens, i))) {
@@ -356,7 +407,7 @@ find_infix_op (tokens, idxs) = match idxs {
     }
 }
 
-pub infix_context : (List<T.Token>, List<Int>) -> A.SyntaxContext
+pub infix_context : (TokenTable, List<Int>) -> A.SyntaxContext
 infix_context (tokens, idxs) = match idxs {
     Nil => A.SourceContext
     Cons(i, rest) => match token_to_infix_op(token_kind_at((tokens, i))) {
@@ -395,16 +446,16 @@ token_to_infix_op_2 tag = match S.equal((tag, "TripleBang")) {
     }
 }
 
-pub collect_all_surface_tokens : (List<T.Token>, C.ConcreteNode) -> List<A.SurfaceToken>
+pub collect_all_surface_tokens : (TokenTable, C.ConcreteNode) -> List<A.SurfaceToken>
 collect_all_surface_tokens (tokens, node) = reverse(collect_node_surface_tokens_acc((tokens, node, Nil)))
 
-collect_node_surface_tokens_acc : (List<T.Token>, C.ConcreteNode, List<A.SurfaceToken>) -> List<A.SurfaceToken>
+collect_node_surface_tokens_acc : (TokenTable, C.ConcreteNode, List<A.SurfaceToken>) -> List<A.SurfaceToken>
 collect_node_surface_tokens_acc (tokens, node, acc) = {
     let C.ConcreteNode(_, elems) = node
     collect_elems_surface_tokens_acc((tokens, elems, acc))
 }
 
-collect_elems_surface_tokens_acc : (List<T.Token>, List<C.ConcreteElement>, List<A.SurfaceToken>) -> List<A.SurfaceToken>
+collect_elems_surface_tokens_acc : (TokenTable, List<C.ConcreteElement>, List<A.SurfaceToken>) -> List<A.SurfaceToken>
 collect_elems_surface_tokens_acc (tokens, elems, acc) = match elems {
     Nil => acc
     Cons(elem, rest) => match elem {
@@ -418,7 +469,7 @@ collect_elems_surface_tokens_acc (tokens, elems, acc) = match elems {
     }
 }
 
-pub first_string_token : (List<T.Token>, List<Int>) -> String
+pub first_string_token : (TokenTable, List<Int>) -> String
 first_string_token (tokens, idxs) = match idxs {
     Nil => ""
     Cons(i, rest) => {
@@ -431,7 +482,7 @@ first_string_token (tokens, idxs) = match idxs {
 }
 
 
-pub usage_qualifier_span : (List<T.Token>, List<Int>) -> Option<ByteSpan>
+pub usage_qualifier_span : (TokenTable, List<Int>) -> Option<ByteSpan>
 usage_qualifier_span (tokens, indices) = match indices {
     Nil => None
     Cons(i, rest) => match token_is_word((tokens, i, "affine")) {
@@ -443,7 +494,7 @@ usage_qualifier_span (tokens, indices) = match indices {
     }
 }
 
-pub token_view_at : (List<T.Token>, Int) -> (T.TokenKind, ByteSpan, A.SyntaxContext)
+pub token_view_at : (TokenTable, Int) -> (T.TokenKind, ByteSpan, A.SyntaxContext)
 token_view_at pair = match token_at(pair) {
     Some(tok) => {
         let (kind, span) = T.token_parts(tok)
@@ -460,23 +511,26 @@ token_context tok = match T.token_context(tok) {
     T.FreshTokenContext(id, origin) => A.FreshContext(id, origin)
 }
 
-pub token_context_at : (List<T.Token>, Int) -> A.SyntaxContext
+pub token_context_at : (TokenTable, Int) -> A.SyntaxContext
 token_context_at pair = match token_at(pair) {
     Some(tok) => token_context(tok)
     None => A.SourceContext
 }
 
-pub token_name : (List<T.Token>, Int, String) -> A.SpannedName
+pub token_name : (TokenTable, Int, String) -> A.SpannedName
 token_name (tokens, i, text) = {
     let (_, span, context) = token_view_at((tokens, i))
     A.SpannedName(text, span, context)
 }
 
-pub fragment_root : C.Parsed -> Option<(List<T.Token>, C.ConcreteNode)>
+pub fragment_root : C.Parsed -> Option<(TokenTable, C.ConcreteNode)>
 fragment_root parsed = match parsed {
-    C.Parsed(tokens, Nil, Nil, None, Some(root)) => match scan_recovery_node((tokens, root)) {
-        None => Some((tokens, root))
-        Some(_) => None
+    C.Parsed(tokens, Nil, Nil, None, Some(root)) => {
+        let table = index_tokens(tokens)
+        match scan_recovery_node((table, root)) {
+            None => Some((table, root))
+            Some(_) => None
+        }
     }
     _ => None
 }

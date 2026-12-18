@@ -21,9 +21,10 @@ import @std.text.string (concat, join, split_byte, starts_with)
 import @std.bytes.slice as BS
 import @stage1.source (ByteSpan)
 import @stage1.lex.lexer (lex_bytes)
-import @stage1.diff_json (encode_lex_json_chunks, encode_parse_json_chunks, encode_run_json_chunks)
+import @stage1.diff_json (encode_lex_json_chunks, encode_parse_json_chunks, encode_run_json_chunks, encode_check_json_chunks)
 import @stage1.parse.parser (parse)
 import @stage1.module.header as H
+import @stage1.module.manifest as MF
 import @stage1.module.diag as LD
 import @stage1.module.diagnostic_render as DR
 import @stage1.resolve.ids as ID
@@ -38,6 +39,8 @@ pub type Command =
     CmdLex(String)
     | CmdParse(String, Bool)
     | CmdRun(String, List<H.RootConfig>, Bool)
+    | CmdCheck(Option<String>, Option<String>, List<H.RootConfig>, Bool, Bool)
+    | CmdCheckUsage(String)
     | CmdUsage(String)
 
 read_forwarded_args : (Int, List<String>) -> List<String> ! {Env}
@@ -76,13 +79,13 @@ resolve_argv () = match perform Env.get_var ("ASH1_ARGC") {
 /// Parses `argv` (including `argv[0]` program name) into a `Command`.
 pub parse_argv : List<String> -> Command
 parse_argv argv = match argv {
-    Nil => CmdUsage("usage: ash1 <lex|parse|run> <file> [--tree] [--root name=path]...\n")
+    Nil => CmdUsage("usage: ash1 <lex|parse|check|run> [options] [file]\n")
     Cons(_, rest) => parse_subcommand(rest)
 }
 
 parse_subcommand : List<String> -> Command
 parse_subcommand args = match args {
-    Nil => CmdUsage("usage: ash1 <lex|parse|run> <file> [--tree] [--root name=path]...\n")
+    Nil => CmdUsage("usage: ash1 <lex|parse|check|run> [options] [file]\n")
     Cons(sub, rest) => match S.equal((sub, "lex")) {
         true => match rest {
             Cons(path, Nil) => CmdLex(path)
@@ -97,7 +100,10 @@ parse_subcommand_2 (sub, rest) = match S.equal((sub, "parse")) {
     true => parse_parse_args(rest)
     false => match S.equal((sub, "run")) {
         true => parse_run_args((rest, None, Nil, false))
-        false => CmdUsage("ash1: unsupported subcommand (supported: lex, parse, run)\n")
+        false => match S.equal((sub, "check")) {
+            true => parse_check_args((rest, None, None, Nil, false, false))
+            false => CmdUsage("ash1: unsupported subcommand (supported: lex, parse, check, run)\n")
+        }
     }
 }
 
@@ -113,6 +119,17 @@ write_stdout_chunks chunks = match chunks {
     Nil => 0
     Cons(chunk, rest) => match perform Io.write_stdout (chunk) {
         Ok(_) => write_stdout_chunks(rest)
+        Err(_) => 1
+    }
+}
+
+/// Writes human-readable check diagnostics as stderr chunks.
+pub write_stderr_chunks : List<Bytes> -> Int ! {Io}
+using (Io : IoMod.IoHandler) answering IoMod.IoStep<Int>
+write_stderr_chunks chunks = match chunks {
+    Nil => 0
+    Cons(chunk, rest) => match perform Io.write_stderr (chunk) {
+        Ok(_) => write_stderr_chunks(rest)
         Err(_) => 1
     }
 }
@@ -219,6 +236,152 @@ parse_run_positional (arg, rest, path_opt, roots, human) = match B.at((S.to_utf8
         }
     }
     _ => run_usage ()
+}
+
+check_usage : Unit -> Command
+check_usage () = CmdCheckUsage("usage: ash1 check [--manifest path] [--root name=path]... [--deny-assumed] [--message-format human|json] [file]\n")
+
+parse_check_args : (List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Bool) -> Command
+parse_check_args (args, path_opt, manifest_opt, roots, deny_assumed, json_fmt) = match args {
+    Nil => CmdCheck(path_opt, manifest_opt, reverse(roots), deny_assumed, json_fmt)
+    Cons(arg, rest) => match path_opt {
+        Some(_) => check_usage ()
+        None => parse_check_flag((arg, rest, path_opt, manifest_opt, roots, deny_assumed, json_fmt))
+    }
+}
+
+parse_check_flag : (String, List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Bool) -> Command
+parse_check_flag (arg, rest, path_opt, manifest_opt, roots, deny_assumed, json_fmt) = match S.equal((arg, "--manifest")) {
+    true => parse_check_manifest_arg((rest, path_opt, manifest_opt, roots, deny_assumed, json_fmt))
+    false => match S.equal((arg, "--root")) {
+        true => parse_check_root_arg((rest, path_opt, manifest_opt, roots, deny_assumed, json_fmt))
+        false => parse_check_flag_2((arg, rest, path_opt, manifest_opt, roots, deny_assumed, json_fmt))
+    }
+}
+
+parse_check_flag_2 : (String, List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Bool) -> Command
+parse_check_flag_2 (arg, rest, path_opt, manifest_opt, roots, deny_assumed, json_fmt) = match S.equal((arg, "--deny-assumed")) {
+    true => match deny_assumed {
+        true => check_usage ()
+        false => parse_check_args((rest, path_opt, manifest_opt, roots, true, json_fmt))
+    }
+    false => match S.equal((arg, "--message-format")) {
+        true => parse_check_format_arg((rest, path_opt, manifest_opt, roots, deny_assumed, json_fmt))
+        false => parse_check_positional((arg, rest, path_opt, manifest_opt, roots, deny_assumed, json_fmt))
+    }
+}
+
+parse_check_manifest_arg : (List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Bool) -> Command
+parse_check_manifest_arg (args, path_opt, manifest_opt, roots, deny_assumed, json_fmt) = match (manifest_opt, args) {
+    (None, Cons(mpath, rest)) => parse_check_args((rest, path_opt, Some(mpath), roots, deny_assumed, json_fmt))
+    _ => check_usage ()
+}
+
+parse_check_root_arg : (List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Bool) -> Command
+parse_check_root_arg (args, path_opt, manifest_opt, roots, deny_assumed, json_fmt) = match args {
+    Nil => check_usage ()
+    Cons(spec, rest) => match parse_root_spec(spec) {
+        None => check_usage ()
+        Some(rc) => parse_check_args((rest, path_opt, manifest_opt, Cons(rc, roots), deny_assumed, json_fmt))
+    }
+}
+
+parse_check_format_arg : (List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Bool) -> Command
+parse_check_format_arg (args, path_opt, manifest_opt, roots, deny_assumed, json_fmt) = match args {
+    Cons(fmt, rest) => match S.equal((fmt, "json")) {
+        true => parse_check_args((rest, path_opt, manifest_opt, roots, deny_assumed, true))
+        false => match S.equal((fmt, "human")) {
+            true => parse_check_args((rest, path_opt, manifest_opt, roots, deny_assumed, false))
+            false => check_usage ()
+        }
+    }
+    Nil => check_usage ()
+}
+
+parse_check_positional : (String, List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Bool) -> Command
+parse_check_positional (arg, rest, path_opt, manifest_opt, roots, deny_assumed, json_fmt) = match B.at((S.to_utf8(arg), 0)) {
+    B.ByteAt(byte) => match I.equal((byte, 45)) {
+        true => check_usage ()
+        false => match path_opt {
+            None => parse_check_args((rest, Some(arg), manifest_opt, roots, deny_assumed, json_fmt))
+            Some(_) => check_usage ()
+        }
+    }
+    _ => check_usage ()
+}
+
+select_manifest_entry : (String, Option<String>, MF.Manifest, List<H.RootConfig>) -> Result<String, (String, List<H.RootConfig>)>
+select_manifest_entry (mpath, path_opt, m, cli_roots) = {
+    let roots = MF.merge_roots((MF.manifest_roots(m), cli_roots))
+    match path_opt {
+        Some(p) => Ok((p, roots))
+        None => match MF.manifest_entry(m) {
+            Some(entry) => Ok((entry, roots))
+            None => Err(concat((mpath, ": manifest does not specify `[package].entry` and no file argument was provided\n")))
+        }
+    }
+}
+
+parse_and_select_manifest : (String, Bytes, Option<String>, List<H.RootConfig>, Option<String>) -> Result<String, (String, List<H.RootConfig>)>
+parse_and_select_manifest (mpath, raw, path_opt, cli_roots, toolchain_std) = match S.from_utf8(raw) {
+    S.InvalidUtf8 => Err(concat((mpath, ": manifest is not valid UTF-8\n")))
+    S.Decoded(text) => match MF.parse_manifest((text, mpath, MF.manifest_parent_dir(mpath), toolchain_std)) {
+        Err(err) => Err(concat((MF.format_manifest_error(err), "\n")))
+        Ok(m) => select_manifest_entry((mpath, path_opt, m, cli_roots))
+    }
+}
+
+read_check_manifest : (String, Option<String>, List<H.RootConfig>, Option<String>) -> Result<String, (String, List<H.RootConfig>)> ! {Fs}
+using (Fs : FsMod.FsHandler) answering FsMod.FsStep<Result<String, (String, List<H.RootConfig>)>>
+read_check_manifest (mpath, path_opt, cli_roots, toolchain_std) = match perform Fs.read_file (mpath) {
+    Err(_) => Err(concat((mpath, ": failed to read manifest\n")))
+    Ok(raw) => parse_and_select_manifest((mpath, raw, path_opt, cli_roots, toolchain_std))
+}
+
+discover_check_target : (String, List<H.RootConfig>, Option<String>) -> Result<String, (String, List<H.RootConfig>)> ! {Fs}
+using (Fs : FsMod.FsHandler) answering FsMod.FsStep<Result<String, (String, List<H.RootConfig>)>>
+discover_check_target (cwd, cli_roots, toolchain_std) = {
+    let candidate = MF.resolve_manifest_path((cwd, "Ash.toml"))
+    match perform Fs.exists (candidate) {
+        true => read_check_manifest((candidate, None, cli_roots, toolchain_std))
+        false => {
+            let parent = MF.manifest_parent_dir(cwd)
+            match S.equal((parent, cwd)) {
+                true => Err("ash1 check: missing input file or `--manifest`\n")
+                false => discover_check_target((parent, cli_roots, toolchain_std))
+            }
+        }
+    }
+}
+
+/// Resolves the target file and root list for `CmdCheck`, including nearest-manifest discovery.
+pub resolve_check_target : (Option<String>, Option<String>, List<H.RootConfig>, Option<String>, String) -> Result<String, (String, List<H.RootConfig>)> ! {Fs}
+using (Fs : FsMod.FsHandler) answering FsMod.FsStep<Result<String, (String, List<H.RootConfig>)>>
+resolve_check_target (path_opt, manifest_opt, cli_roots, toolchain_std, cwd) = match manifest_opt {
+    None => match path_opt {
+        Some(p) => Ok((p, cli_roots))
+        None => discover_check_target((cwd, cli_roots, toolchain_std))
+    }
+    Some(mpath) => read_check_manifest((mpath, path_opt, cli_roots, toolchain_std))
+}
+
+/// Renders a `check` outcome in human or JSON format, returning `(exit_code, output_chunks)`.
+pub encode_loaded_check : (LD.LoadOutcome, String, Bool) -> (Int, List<Bytes>)
+encode_loaded_check (loaded, cwd, json_fmt) = {
+    let (code, diags) = match loaded {
+        LD.LoadFailed(c, ds) => (c, ds)
+        LD.LoadOk(vc, _, entry_mid, entry_path, _) => match Val.validate_module_entry((vc, entry_mid)) {
+            Ok(_) => (0, Nil)
+            Err(errs) => (1, entry_core_diagnostics((entry_path, errs)))
+        }
+    }
+    match json_fmt {
+        true => (code, encode_check_json_chunks((code, normalize_diag_paths((cwd, diags)))))
+        false => match diags {
+            Nil => (0, Nil)
+            _ => (code, human_diagnostics((cwd, diags)))
+        }
+    }
 }
 
 /// Resolves the current working directory via `Env.cwd ()`.

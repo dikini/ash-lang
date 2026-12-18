@@ -13,8 +13,6 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 Ordered bootstrap chain (self-checking and self-hosting `stage1/`):
 
-- [TASK-0114: Stage-1 manifests, `check` subcommand, and foreign/scalar foundations](TASK-0114-stage-1-manifests-check-and-foreign-foundations.md)
-  adds `Ash.toml` loading, `ash1 check`, `foreign library` checking, and `@cabi` machine scalars (`USize`, `Address`).
 - [TASK-0115: Stage-1 propositions, laws, contracts, and strict assumption audit](TASK-0115-stage-1-propositions-laws-contracts-and-trust-audit.md)
   adds `law`, `prove`, `requires`/`ensures`, and `--deny-assumed` auditing so Stage-1 self-checks `stage1/Ash.toml`.
 - [TASK-0116: Stage-1 standalone native codegen backend (`stage1/src/emit/`)](TASK-0116-stage-1-standalone-native-codegen-backend.md)
@@ -61,6 +59,14 @@ uses that boundary in the proposed workspace and installed standard-library
 workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
+
+[TASK-0114](TASK-0114-stage-1-manifests-check-and-foreign-foundations.md)
+delivered `Ash.toml` manifest parsing and ancestor discovery, `ash1 check`,
+passive `foreign library` checking and Core inventory, `@builtin.foreign.Address`,
+extra `@builtin.machine` scalar conversions, and Stage-1 projection/lexer/coverage
+allocation fixes so `ash1 check --manifest stage1/Ash.toml` passes alongside
+26/26 `test_check.py`, 62/62 pure fixtures, 81/81 run parity, 26/26 effects,
+767/767 lex/parse/tree, 23/23 curated run, and 157/157 syntax run parity.
 
 [TASK-0110](TASK-0110-stage-1-scoped-lexical-evidence.md),
 [TASK-0111](TASK-0111-stage-1-generated-type-parameter-contexts.md),

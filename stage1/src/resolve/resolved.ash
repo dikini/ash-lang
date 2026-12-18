@@ -135,6 +135,9 @@ pub type ResolvedLexicalMethod = ResolvedLexicalMethod(String, Option<ID.MethodI
 /// Resolved requirement attached to a global or implementation.
 pub type ResolvedRequirement = ResolvedRequirement(ID.RequirementId, ResolvedInterfaceApp, ByteSpan)
 
+/// One resolved symbol inside a `foreign library` declaration.
+pub type ResolvedForeignSymbol = ResolvedForeignSymbol(ID.EffectId, String, List<ID.TypeVarRecord>, ResolvedType, String, Option<(ID.BinderId, String)>, ByteSpan)
+
 /// Resolved top-level declaration in interleaved source order.
 pub type ResolvedDecl =
     RDeclType(A.Visibility, ID.NominalId, String, List<ID.TypeVarRecord>, List<ResolvedConstructor>, ByteSpan)
@@ -143,6 +146,7 @@ pub type ResolvedDecl =
     | RDeclEffect(A.Visibility, ID.EffectId, String, List<ID.TypeVarRecord>, Option<ResolvedEffectHandlerSpec>, ByteSpan)
     | RDeclImpl(A.Visibility, ID.ImplId, List<ID.TypeVarRecord>, ResolvedInterfaceApp, List<ResolvedRequirement>, List<ResolvedImplMethod>, ByteSpan)
     | RDeclGlobal(A.Visibility, A.GlobalPresentation, ID.BinderId, String, List<ID.TypeVarRecord>, ResolvedType, List<ResolvedRequirement>, Option<ResolvedFixedEffectContract>, List<ResolvedEquation>, ByteSpan)
+    | RDeclForeignLibrary(A.Visibility, String, List<(String, ByteSpan)>, List<ResolvedForeignSymbol>, ByteSpan)
     | RDeclForeignAbstract(A.Visibility, ID.NominalId, String, List<ID.TypeVarRecord>, ByteSpan)
     | RDeclIndex(A.Visibility, ID.NominalId, String, Bool, ByteSpan)
     | RDeclLaw(A.Visibility, ID.LawId, String, List<ID.TypeVarRecord>, ByteSpan)

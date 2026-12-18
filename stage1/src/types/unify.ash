@@ -573,6 +573,22 @@ unify_rows (sub, row_a, row_b) = {
     }
 }
 
+/// A call's closed requirements may occupy a subset of its ambient row.
+pub admit_call_row : (Subst, T.EffectRowTy, T.EffectRowTy) -> UnifyResult
+admit_call_row (sub, ambient, required) = {
+    let ra = apply_subst_row((sub, ambient))
+    let rr = apply_subst_row((sub, required))
+    let T.EffectRowTy(available, _) = ra
+    let T.EffectRowTy(needed, tail) = rr
+    match tail {
+        None => match match_eff_lists((sub, needed, available, Nil, rr, ra)) {
+            (UnifyOk(next), Nil, _) => UnifyOk(next)
+            _ => unify_rows((sub, ra, rr))
+        }
+        Some(_) => unify_rows((sub, ra, rr))
+    }
+}
+
 unify_row_residuals : (Subst, List<T.EffectInstanceTy>, Option<T.EffectTailTy>, List<T.EffectInstanceTy>, Option<T.EffectTailTy>, T.EffectRowTy, T.EffectRowTy) -> UnifyResult
 unify_row_residuals (sub, rem_a, ta, rem_b, tb, orig_a, orig_b) = match rem_a {
     Nil => match rem_b {

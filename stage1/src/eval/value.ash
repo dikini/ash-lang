@@ -50,6 +50,11 @@ pub type BuiltinOp =
     | BMachineU32Le
     | BMachineU32Gt
     | BMachineU32Ge
+    | BForeignNull
+    | BForeignIsNull
+    | BForeignEqual
+    | BMachineScalarFromInt(Int, Int)
+    | BMachineScalarToInt(Int)
     | BSyntax(Int)
     | BQuote(Int, ByteSpan, Int)
 
@@ -87,6 +92,8 @@ pub type RuntimeValue =
     VInt(Int)
     | VMachineI32(Int)
     | VMachineU32(M.U32)
+    | VMachineScalar(Int, Int)
+    | VAddress(Int)
     | VFloat(String)
     | VString(String)
     | VBytes(Bytes)
@@ -317,6 +324,17 @@ value_equal (a, b) = match a {
     }
     VMachineU32(x) => match b {
         VMachineU32(y) => I.equal((M.u32_to_int(x), M.u32_to_int(y)))
+        _ => false
+    }
+    VMachineScalar(tx, x) => match b {
+        VMachineScalar(ty, y) => match I.equal((tx, ty)) {
+            true => I.equal((x, y))
+            false => false
+        }
+        _ => false
+    }
+    VAddress(x) => match b {
+        VAddress(y) => I.equal((x, y))
         _ => false
     }
     VFloat(x) => match b {

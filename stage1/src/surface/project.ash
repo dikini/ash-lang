@@ -50,10 +50,10 @@ project_after_lex (tokens, parse_diags, root_opt) = match parse_diags {
 project_after_parse : (List<T.Token>, Option<C.ConcreteNode>) -> ProjectionOutcome
 project_after_parse (tokens, root_opt) = match root_opt {
     None => ProjectionFailed(ProjectionMissingRoot)
-    Some(root) => project_validated_root((tokens, root))
+    Some(root) => project_validated_root((U.index_tokens(tokens), root))
 }
 
-project_validated_root : (List<T.Token>, C.ConcreteNode) -> ProjectionOutcome
+project_validated_root : (U.TokenTable, C.ConcreteNode) -> ProjectionOutcome
 project_validated_root (tokens, root) = match U.scan_recovery_node((tokens, root)) {
     Some(pair) => {
         let (reason, sp) = pair
@@ -62,7 +62,7 @@ project_validated_root (tokens, root) = match U.scan_recovery_node((tokens, root
     None => project_module((tokens, root))
 }
 
-project_module : (List<T.Token>, C.ConcreteNode) -> ProjectionOutcome
+project_module : (U.TokenTable, C.ConcreteNode) -> ProjectionOutcome
 project_module (tokens, root) = match U.node_kind_is((root, "Module")) {
     false => ProjectionFailed(ProjectionMalformedTree("expected Module root", U.node_span((tokens, root))))
     true => {
@@ -76,7 +76,7 @@ project_module (tokens, root) = match U.node_kind_is((root, "Module")) {
     }
 }
 
-find_no_prelude : (List<T.Token>, List<Int>) -> Option<ByteSpan>
+find_no_prelude : (U.TokenTable, List<Int>) -> Option<ByteSpan>
 find_no_prelude (tokens, idxs) = match idxs {
     Nil => None
     Cons(a, rest) => match rest {
@@ -85,7 +85,7 @@ find_no_prelude (tokens, idxs) = match idxs {
     }
 }
 
-check_no_prelude_pair : (List<T.Token>, Int, Int) -> Option<ByteSpan>
+check_no_prelude_pair : (U.TokenTable, Int, Int) -> Option<ByteSpan>
 check_no_prelude_pair (tokens, a, b) = match U.token_is_word((tokens, a, "no")) {
     true => match U.token_is_word((tokens, b, "prelude")) {
         true => Some(U.span_merge((U.token_span_at((tokens, a)), U.token_span_at((tokens, b)))))
@@ -94,10 +94,10 @@ check_no_prelude_pair (tokens, a, b) = match U.token_is_word((tokens, a, "no")) 
     false => None
 }
 
-project_imports : (List<T.Token>, List<C.ConcreteNode>) -> List<A.ImportDecl>
+project_imports : (U.TokenTable, List<C.ConcreteNode>) -> List<A.ImportDecl>
 project_imports (tokens, nodes) = reverse(project_imports_acc((tokens, nodes, Nil)))
 
-project_imports_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.ImportDecl>) -> List<A.ImportDecl>
+project_imports_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.ImportDecl>) -> List<A.ImportDecl>
 project_imports_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => match U.node_kind_is((n, "ImportDeclaration")) {
@@ -106,7 +106,7 @@ project_imports_acc (tokens, nodes, acc) = match nodes {
     }
 }
 
-project_import : (List<T.Token>, C.ConcreteNode) -> A.ImportDecl
+project_import : (U.TokenTable, C.ConcreteNode) -> A.ImportDecl
 project_import (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -124,7 +124,7 @@ project_import (tokens, node) = {
     A.ImportDecl(is_pub, path, form, sp)
 }
 
-project_module_path : (List<T.Token>, C.ConcreteNode) -> A.ModulePath
+project_module_path : (U.TokenTable, C.ConcreteNode) -> A.ModulePath
 project_module_path (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -139,16 +139,16 @@ project_module_path (tokens, node) = {
     }
 }
 
-project_import_items : (List<T.Token>, List<C.ConcreteNode>) -> List<A.ImportItem>
+project_import_items : (U.TokenTable, List<C.ConcreteNode>) -> List<A.ImportItem>
 project_import_items (tokens, nodes) = reverse(project_import_items_acc((tokens, nodes, Nil)))
 
-project_import_items_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.ImportItem>) -> List<A.ImportItem>
+project_import_items_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.ImportItem>) -> List<A.ImportItem>
 project_import_items_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => project_import_items_acc((tokens, rest, Cons(project_import_item((tokens, n)), acc)))
 }
 
-project_import_item : (List<T.Token>, C.ConcreteNode) -> A.ImportItem
+project_import_item : (U.TokenTable, C.ConcreteNode) -> A.ImportItem
 project_import_item (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -159,7 +159,7 @@ project_import_item (tokens, node) = {
     }
 }
 
-project_named_import_item : (List<T.Token>, List<Int>, ByteSpan) -> A.ImportItem
+project_named_import_item : (U.TokenTable, List<Int>, ByteSpan) -> A.ImportItem
 project_named_import_item (tokens, idxs, sp) = match U.has_token_tag((tokens, idxs, "SyntaxKeyword")) {
     true => {
         let names = drop_leading_syntax_token((tokens, idxs))
@@ -171,7 +171,7 @@ project_named_import_item (tokens, idxs, sp) = match U.has_token_tag((tokens, id
     }
 }
 
-drop_leading_syntax_token : (List<T.Token>, List<Int>) -> List<A.SpannedName>
+drop_leading_syntax_token : (U.TokenTable, List<Int>) -> List<A.SpannedName>
 drop_leading_syntax_token (tokens, idxs) = match idxs {
     Cons(first, rest) => match U.token_is_tag((tokens, first, "SyntaxKeyword")) {
         true => U.collect_name_tokens((tokens, rest))
@@ -180,10 +180,10 @@ drop_leading_syntax_token (tokens, idxs) = match idxs {
     Nil => Nil
 }
 
-project_decls : (List<T.Token>, List<C.ConcreteNode>) -> List<A.Decl>
+project_decls : (U.TokenTable, List<C.ConcreteNode>) -> List<A.Decl>
 project_decls (tokens, nodes) = reverse(project_decls_acc((tokens, nodes, Nil)))
 
-project_decls_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.Decl>) -> List<A.Decl>
+project_decls_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.Decl>) -> List<A.Decl>
 project_decls_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => match project_decl_opt((tokens, n)) {
@@ -192,7 +192,7 @@ project_decls_acc (tokens, nodes, acc) = match nodes {
     }
 }
 
-project_decl_opt : (List<T.Token>, C.ConcreteNode) -> Option<A.Decl>
+project_decl_opt : (U.TokenTable, C.ConcreteNode) -> Option<A.Decl>
 project_decl_opt (tokens, node) = {
     let C.ConcreteNode(kind, _) = node
     let k = C.node_kind_name(kind)
@@ -202,7 +202,7 @@ project_decl_opt (tokens, node) = {
     }
 }
 
-project_decl_opt_1 : (List<T.Token>, C.ConcreteNode, String) -> Option<A.Decl>
+project_decl_opt_1 : (U.TokenTable, C.ConcreteNode, String) -> Option<A.Decl>
 project_decl_opt_1 (tokens, node, k) = match S.equal((k, "NewtypeDeclaration")) {
     true => Some(project_newtype_decl((tokens, node)))
     false => match S.equal((k, "InterfaceDeclaration")) {
@@ -211,7 +211,7 @@ project_decl_opt_1 (tokens, node, k) = match S.equal((k, "NewtypeDeclaration")) 
     }
 }
 
-project_decl_opt_2 : (List<T.Token>, C.ConcreteNode, String) -> Option<A.Decl>
+project_decl_opt_2 : (U.TokenTable, C.ConcreteNode, String) -> Option<A.Decl>
 project_decl_opt_2 (tokens, node, k) = match S.equal((k, "EffectDeclaration")) {
     true => Some(project_effect_decl((tokens, node)))
     false => match S.equal((k, "ImplementationDeclaration")) {
@@ -220,7 +220,7 @@ project_decl_opt_2 (tokens, node, k) = match S.equal((k, "EffectDeclaration")) {
     }
 }
 
-project_decl_opt_3 : (List<T.Token>, C.ConcreteNode, String) -> Option<A.Decl>
+project_decl_opt_3 : (U.TokenTable, C.ConcreteNode, String) -> Option<A.Decl>
 project_decl_opt_3 (tokens, node, k) = match S.equal((k, "EquationalGlobal")) {
     true => Some(project_equational_global((tokens, node)))
     false => match S.equal((k, "InlineOperationalGlobal")) {
@@ -229,7 +229,7 @@ project_decl_opt_3 (tokens, node, k) = match S.equal((k, "EquationalGlobal")) {
     }
 }
 
-project_decl_opt_4 : (List<T.Token>, C.ConcreteNode, String) -> Option<A.Decl>
+project_decl_opt_4 : (U.TokenTable, C.ConcreteNode, String) -> Option<A.Decl>
 project_decl_opt_4 (tokens, node, k) = match S.equal((k, "ForeignLibrary")) {
     true => Some(project_foreign_library((tokens, node)))
     false => match S.equal((k, "ForeignAbstractDeclaration")) {
@@ -238,7 +238,7 @@ project_decl_opt_4 (tokens, node, k) = match S.equal((k, "ForeignLibrary")) {
     }
 }
 
-project_decl_opt_5 : (List<T.Token>, C.ConcreteNode, String) -> Option<A.Decl>
+project_decl_opt_5 : (U.TokenTable, C.ConcreteNode, String) -> Option<A.Decl>
 project_decl_opt_5 (tokens, node, k) = match S.equal((k, "IndexDeclaration")) {
     true => Some(project_index_decl((tokens, node)))
     false => match S.equal((k, "LawDeclaration")) {
@@ -247,7 +247,7 @@ project_decl_opt_5 (tokens, node, k) = match S.equal((k, "IndexDeclaration")) {
     }
 }
 
-project_decl_opt_6 : (List<T.Token>, C.ConcreteNode, String) -> Option<A.Decl>
+project_decl_opt_6 : (U.TokenTable, C.ConcreteNode, String) -> Option<A.Decl>
 project_decl_opt_6 (tokens, node, k) = match S.equal((k, "LawProof")) {
     true => Some(project_law_proof((tokens, node)))
     false => match S.equal((k, "SyntaxDeclaration")) {
@@ -259,7 +259,7 @@ project_decl_opt_6 (tokens, node, k) = match S.equal((k, "LawProof")) {
     }
 }
 
-visibility_of : (List<T.Token>, List<Int>) -> A.Visibility
+visibility_of : (U.TokenTable, List<Int>) -> A.Visibility
 visibility_of (tokens, idxs) = match U.has_token_tag((tokens, idxs, "Pub")) {
     false => A.Private
     true => match U.has_token_tag((tokens, idxs, "Opaque")) {
@@ -268,7 +268,7 @@ visibility_of (tokens, idxs) = match U.has_token_tag((tokens, idxs, "Pub")) {
     }
 }
 
-project_deriving : (List<T.Token>, List<C.ConcreteNode>) -> List<A.SpannedName>
+project_deriving : (U.TokenTable, List<C.ConcreteNode>) -> List<A.SpannedName>
 project_deriving (tokens, nodes) = match U.find_child_kind((nodes, "DerivingClause")) {
     None => Nil
     Some(clause) => {
@@ -277,7 +277,7 @@ project_deriving (tokens, nodes) = match U.find_child_kind((nodes, "DerivingClau
     }
 }
 
-drop_leading_deriving_word : (List<T.Token>, List<Int>) -> List<A.SpannedName>
+drop_leading_deriving_word : (U.TokenTable, List<Int>) -> List<A.SpannedName>
 drop_leading_deriving_word (tokens, idxs) = match idxs {
     Cons(first, rest) => match U.token_is_word((tokens, first, "deriving")) {
         true => U.collect_name_tokens((tokens, rest))
@@ -286,7 +286,7 @@ drop_leading_deriving_word (tokens, idxs) = match idxs {
     Nil => Nil
 }
 
-project_type_decl : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_type_decl : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_type_decl (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -300,22 +300,22 @@ project_type_decl (tokens, node) = {
     retain_deriving((tokens, node, A.DeclType(vis, name, params, ctors, Nil, sp), derives, sp))
 }
 
-retain_deriving : (List<T.Token>, C.ConcreteNode, A.Decl, List<A.SpannedName>, ByteSpan) -> A.Decl
+retain_deriving : (U.TokenTable, C.ConcreteNode, A.Decl, List<A.SpannedName>, ByteSpan) -> A.Decl
 retain_deriving (tokens, node, declaration, derives, sp) = match derives {
     Nil => declaration
     Cons(_, _) => A.DeclDeriving(declaration, U.collect_all_surface_tokens((tokens, node)), derives, sp)
 }
 
-project_constructors : (List<T.Token>, List<C.ConcreteNode>) -> List<A.ConstructorDecl>
+project_constructors : (U.TokenTable, List<C.ConcreteNode>) -> List<A.ConstructorDecl>
 project_constructors (tokens, nodes) = reverse(project_constructors_acc((tokens, nodes, Nil)))
 
-project_constructors_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.ConstructorDecl>) -> List<A.ConstructorDecl>
+project_constructors_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.ConstructorDecl>) -> List<A.ConstructorDecl>
 project_constructors_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => project_constructors_acc((tokens, rest, Cons(project_constructor((tokens, n)), acc)))
 }
 
-project_constructor : (List<T.Token>, C.ConcreteNode) -> A.ConstructorDecl
+project_constructor : (U.TokenTable, C.ConcreteNode) -> A.ConstructorDecl
 project_constructor (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))
@@ -325,7 +325,7 @@ project_constructor (tokens, node) = {
     A.ConstructorDecl(name, payload, sp)
 }
 
-project_constructor_payload : (List<T.Token>, List<C.ConcreteNode>, ByteSpan) -> Option<A.TypeExpr>
+project_constructor_payload : (U.TokenTable, List<C.ConcreteNode>, ByteSpan) -> Option<A.TypeExpr>
 project_constructor_payload (tokens, type_nodes, sp) = match type_nodes {
     Nil => None
     Cons(single, rest) => match rest {
@@ -334,7 +334,7 @@ project_constructor_payload (tokens, type_nodes, sp) = match type_nodes {
     }
 }
 
-project_newtype_decl : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_newtype_decl : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_newtype_decl (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -351,7 +351,7 @@ project_newtype_decl (tokens, node) = {
     retain_deriving((tokens, node, A.DeclNewtype(vis, name, params, ctor_name, repr, Nil, sp), derives, sp))
 }
 
-project_interface_decl : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_interface_decl : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_interface_decl (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -368,7 +368,7 @@ project_interface_decl (tokens, node) = {
     A.DeclInterface(vis, name, params, dets, implies_apps, methods, laws, sp)
 }
 
-project_determination : (List<T.Token>, List<Int>) -> Option<(List<A.SpannedName>, List<A.SpannedName>)>
+project_determination : (U.TokenTable, List<Int>) -> Option<(List<A.SpannedName>, List<A.SpannedName>)>
 project_determination (tokens, idxs) = match idxs {
     Nil => None
     Cons(i, rest) => match U.token_is_tag((tokens, i, "Where")) {
@@ -377,7 +377,7 @@ project_determination (tokens, idxs) = match idxs {
     }
 }
 
-project_determinant_side : (List<T.Token>, List<Int>, List<Int>) -> (List<A.SpannedName>, List<A.SpannedName>)
+project_determinant_side : (U.TokenTable, List<Int>, List<Int>) -> (List<A.SpannedName>, List<A.SpannedName>)
 project_determinant_side (tokens, idxs, acc) = match idxs {
     Nil => (Nil, Nil)
     Cons(i, rest) => match U.token_is_tag((tokens, i, "Arrow")) {
@@ -386,7 +386,7 @@ project_determinant_side (tokens, idxs, acc) = match idxs {
     }
 }
 
-project_dependent_side : (List<T.Token>, List<Int>, List<Int>) -> List<A.SpannedName>
+project_dependent_side : (U.TokenTable, List<Int>, List<Int>) -> List<A.SpannedName>
 project_dependent_side (tokens, idxs, acc) = match idxs {
     Nil => U.collect_upper_tokens((tokens, reverse(acc)))
     Cons(i, rest) => match U.token_is_tag((tokens, i, "LeftBrace")) {
@@ -398,16 +398,16 @@ project_dependent_side (tokens, idxs, acc) = match idxs {
     }
 }
 
-project_interface_methods : (List<T.Token>, List<C.ConcreteNode>) -> List<A.InterfaceMethod>
+project_interface_methods : (U.TokenTable, List<C.ConcreteNode>) -> List<A.InterfaceMethod>
 project_interface_methods (tokens, nodes) = reverse(project_interface_methods_acc((tokens, nodes, Nil)))
 
-project_interface_methods_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.InterfaceMethod>) -> List<A.InterfaceMethod>
+project_interface_methods_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.InterfaceMethod>) -> List<A.InterfaceMethod>
 project_interface_methods_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => project_interface_methods_acc((tokens, rest, Cons(project_interface_method((tokens, n)), acc)))
 }
 
-project_interface_method : (List<T.Token>, C.ConcreteNode) -> A.InterfaceMethod
+project_interface_method : (U.TokenTable, C.ConcreteNode) -> A.InterfaceMethod
 project_interface_method (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let nodes = U.child_nodes(elems)
@@ -421,10 +421,10 @@ project_interface_method (tokens, node) = {
     A.InterfaceMethod(name, params, has_explicit, ty, sp)
 }
 
-project_interface_laws : (List<T.Token>, List<C.ConcreteNode>) -> List<A.LawInstance>
+project_interface_laws : (U.TokenTable, List<C.ConcreteNode>) -> List<A.LawInstance>
 project_interface_laws (tokens, nodes) = reverse(project_interface_laws_acc((tokens, nodes, Nil)))
 
-project_interface_laws_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.LawInstance>) -> List<A.LawInstance>
+project_interface_laws_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.LawInstance>) -> List<A.LawInstance>
 project_interface_laws_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => {
@@ -436,7 +436,7 @@ project_interface_laws_acc (tokens, nodes, acc) = match nodes {
     }
 }
 
-project_effect_decl : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_effect_decl : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_effect_decl (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -458,7 +458,7 @@ project_effect_decl (tokens, node) = {
     A.DeclEffect(vis, name, params, Nil, handler_spec, sp)
 }
 
-project_impl_decl : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_impl_decl : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_impl_decl (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -476,7 +476,7 @@ project_impl_decl (tokens, node) = {
     A.DeclImpl(vis, params, has_explicit, head, prereqs, eqs, assumes, sp)
 }
 
-project_equational_global : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_equational_global : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_equational_global (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -490,7 +490,7 @@ project_equational_global (tokens, node) = {
     }
 }
 
-project_equational_ext : (List<T.Token>, A.Visibility, C.ConcreteNode, List<A.Equation>, ByteSpan) -> A.Decl
+project_equational_ext : (U.TokenTable, A.Visibility, C.ConcreteNode, List<A.Equation>, ByteSpan) -> A.Decl
 project_equational_ext (tokens, vis, ext, eqs, sp) = {
     let C.ConcreteNode(_, ext_elems) = ext
     let ext_nodes = U.child_nodes(ext_elems)
@@ -505,7 +505,7 @@ project_equational_ext (tokens, vis, ext, eqs, sp) = {
     A.DeclGlobal(vis, A.EquationalPresentation, name, params, has_explicit, ty, reqs, contract, eqs, sp)
 }
 
-project_operational_global : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_operational_global : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_operational_global (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -522,7 +522,7 @@ project_operational_global (tokens, node) = {
     }
 }
 
-project_operational_hdr : (List<T.Token>, A.Visibility, C.ConcreteNode, A.Expr, ByteSpan) -> A.Decl
+project_operational_hdr : (U.TokenTable, A.Visibility, C.ConcreteNode, A.Expr, ByteSpan) -> A.Decl
 project_operational_hdr (tokens, vis, hdr, body, sp) = {
     let C.ConcreteNode(_, hdr_elems) = hdr
     let hdr_nodes = U.child_nodes(hdr_elems)
@@ -545,13 +545,13 @@ project_operational_hdr (tokens, vis, hdr, body, sp) = {
     A.DeclGlobal(vis, A.InlineOperationalPresentation, name, params, has_explicit, fn_ty, reqs, contract, Cons(eq, Nil), sp)
 }
 
-project_typed_patterns : (List<T.Token>, List<C.ConcreteNode>) -> (List<A.Pattern>, List<A.TypeExpr>)
+project_typed_patterns : (U.TokenTable, List<C.ConcreteNode>) -> (List<A.Pattern>, List<A.TypeExpr>)
 project_typed_patterns (tokens, nodes) = {
     let (pats, tys) = project_typed_patterns_acc((tokens, nodes, Nil, Nil))
     (reverse(pats), reverse(tys))
 }
 
-project_typed_patterns_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.Pattern>, List<A.TypeExpr>) -> (List<A.Pattern>, List<A.TypeExpr>)
+project_typed_patterns_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.Pattern>, List<A.TypeExpr>) -> (List<A.Pattern>, List<A.TypeExpr>)
 project_typed_patterns_acc (tokens, nodes, pats, tys) = match nodes {
     Nil => (pats, tys)
     Cons(n, rest) => {
@@ -579,7 +579,7 @@ build_operational_type (param_tys, ret_ty, eff_row, sp) = match param_tys {
     }
 }
 
-project_foreign_library : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_foreign_library : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_foreign_library (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -591,35 +591,65 @@ project_foreign_library (tokens, node) = {
     A.DeclForeignLibrary(vis, name, members, sp)
 }
 
-project_foreign_members : (List<T.Token>, List<C.ConcreteNode>) -> List<A.ForeignMember>
+project_foreign_members : (U.TokenTable, List<C.ConcreteNode>) -> List<A.ForeignMember>
 project_foreign_members (tokens, nodes) = reverse(project_foreign_members_acc((tokens, nodes, Nil)))
 
-project_foreign_members_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.ForeignMember>) -> List<A.ForeignMember>
+project_foreign_members_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.ForeignMember>) -> List<A.ForeignMember>
 project_foreign_members_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => project_foreign_members_acc((tokens, rest, Cons(project_foreign_member((tokens, n)), acc)))
 }
 
-project_foreign_member : (List<T.Token>, C.ConcreteNode) -> A.ForeignMember
+find_callable_after : (U.TokenTable, List<Int>) -> Option<A.SpannedName>
+find_callable_after (tokens, idxs) = match idxs {
+    Nil => None
+    Cons(i, rest) => match U.token_is_word((tokens, i, "callable")) {
+        true => first_lower_spanned((tokens, rest))
+        false => find_callable_after((tokens, rest))
+    }
+}
+
+first_lower_spanned : (U.TokenTable, List<Int>) -> Option<A.SpannedName>
+first_lower_spanned (tokens, idxs) = match idxs {
+    Nil => None
+    Cons(i, rest) => {
+        let (tag, payload) = T.kind_tag_and_payload(U.token_kind_at((tokens, i)))
+        match S.equal((tag, "Identifier")) {
+            true => Some(A.SpannedName(U.opt_str(payload), U.token_span_at((tokens, i)), U.token_context_at((tokens, i))))
+            false => first_lower_spanned((tokens, rest))
+        }
+    }
+}
+
+is_profile_member : (U.TokenTable, List<Int>) -> Bool
+is_profile_member (tokens, idxs) = match idxs {
+    Nil => false
+    Cons(i, _) => U.token_is_word((tokens, i, "profile"))
+}
+
+project_foreign_member : (U.TokenTable, C.ConcreteNode) -> A.ForeignMember
 project_foreign_member (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
     let nodes = U.child_nodes(elems)
     let sp = U.node_span((tokens, node))
-    let name = U.first_spanned((U.collect_upper_tokens((tokens, idxs)), sp))
-    let (params, _) = PT.project_type_params_opt((tokens, nodes))
-    let callable = match U.find_child_kind((nodes, "Binder")) {
-        Some(b) => Some(U.project_binder_node((tokens, b)))
-        None => None
+    match is_profile_member((tokens, idxs)) {
+        true => A.ForeignProfile(U.first_string_token((tokens, idxs)), sp)
+        false => {
+            let name = U.first_spanned((U.collect_upper_tokens((tokens, idxs)), sp))
+            let (params, _) = PT.project_type_params_opt((tokens, nodes))
+            let callable = find_callable_after((tokens, idxs))
+            let ty = match U.find_child_kind((nodes, "Type")) {
+                Some(tn) => PT.project_type((tokens, tn))
+                None => A.TypePrimitive(A.PrimUnit, sp)
+            }
+            let link_name = U.first_string_token((tokens, idxs))
+            A.ForeignSymbol(name, params, ty, link_name, callable, sp)
+        }
     }
-    let ty = match U.find_child_kind((nodes, "Type")) {
-        Some(tn) => PT.project_type((tokens, tn))
-        None => A.TypePrimitive(A.PrimUnit, sp)
-    }
-    A.ForeignMember(name, params, callable, ty, sp)
 }
 
-project_foreign_abstract : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_foreign_abstract : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_foreign_abstract (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -631,7 +661,7 @@ project_foreign_abstract (tokens, node) = {
     A.DeclForeignAbstract(vis, name, params, sp)
 }
 
-project_index_decl : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_index_decl : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_index_decl (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -641,7 +671,7 @@ project_index_decl (tokens, node) = {
     A.DeclIndex(vis, name, has_index_event((tokens, idxs)), sp)
 }
 
-has_index_event : (List<T.Token>, List<Int>) -> Bool
+has_index_event : (U.TokenTable, List<Int>) -> Bool
 has_index_event (tokens, idxs) = match idxs {
     Nil => false
     Cons(i, rest) => match U.token_is_word((tokens, i, "event")) {
@@ -650,7 +680,7 @@ has_index_event (tokens, idxs) = match idxs {
     }
 }
 
-project_law_decl : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_law_decl : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_law_decl (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -664,7 +694,7 @@ project_law_decl (tokens, node) = {
     A.DeclLaw(vis, name, params, binders, prop, sp)
 }
 
-project_law_proof : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_law_proof : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_law_proof (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -680,10 +710,10 @@ project_law_proof (tokens, node) = {
     A.DeclLawProof(vis, name, inst, premises, sp)
 }
 
-project_law_premises : (List<T.Token>, List<C.ConcreteNode>) -> List<A.SpannedName>
+project_law_premises : (U.TokenTable, List<C.ConcreteNode>) -> List<A.SpannedName>
 project_law_premises (tokens, nodes) = reverse(project_law_premises_acc((tokens, nodes, Nil)))
 
-project_law_premises_acc : (List<T.Token>, List<C.ConcreteNode>, List<A.SpannedName>) -> List<A.SpannedName>
+project_law_premises_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.SpannedName>) -> List<A.SpannedName>
 project_law_premises_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
     Cons(n, rest) => {
@@ -694,7 +724,7 @@ project_law_premises_acc (tokens, nodes, acc) = match nodes {
     }
 }
 
-project_syntax_decl : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_syntax_decl : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_syntax_decl (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let idxs = U.child_tokens(elems)
@@ -712,13 +742,13 @@ project_syntax_decl (tokens, node) = {
     A.DeclSyntax(vis, style, name, matcher, rhs, sp)
 }
 
-project_syntax_header : (List<T.Token>, List<Int>, ByteSpan) -> (A.SyntaxStyle, A.SpannedName)
+project_syntax_header : (U.TokenTable, List<Int>, ByteSpan) -> (A.SyntaxStyle, A.SpannedName)
 project_syntax_header (tokens, idxs, sp) = match drop_leading_syntax_keywords((tokens, idxs)) {
     Nil => (A.SyntaxPrefix, A.SpannedName("", sp, A.SourceContext))
     Cons(first, rest) => classify_syntax_header((tokens, idxs, first, rest, sp))
 }
 
-classify_syntax_header : (List<T.Token>, List<Int>, A.SpannedName, List<A.SpannedName>, ByteSpan) -> (A.SyntaxStyle, A.SpannedName)
+classify_syntax_header : (U.TokenTable, List<Int>, A.SpannedName, List<A.SpannedName>, ByteSpan) -> (A.SyntaxStyle, A.SpannedName)
 classify_syntax_header (tokens, idxs, first, rest, sp) = {
     let A.SpannedName(w, _, _) = first
     match S.equal((w, "infix")) {
@@ -745,7 +775,7 @@ project_syntax_header_tail (w, first, rest, sp) = match S.equal((w, "declaration
     }
 }
 
-drop_leading_syntax_keywords : (List<T.Token>, List<Int>) -> List<A.SpannedName>
+drop_leading_syntax_keywords : (U.TokenTable, List<Int>) -> List<A.SpannedName>
 drop_leading_syntax_keywords (tokens, idxs) = match idxs {
     Nil => Nil
     Cons(i, rest) => match U.token_is_tag((tokens, i, "Pub")) {
@@ -757,7 +787,7 @@ drop_leading_syntax_keywords (tokens, idxs) = match idxs {
     }
 }
 
-syntax_matcher_elements : (List<T.Token>, List<C.ConcreteElement>, ByteSpan, A.SyntaxStyle) -> List<C.ConcreteElement>
+syntax_matcher_elements : (U.TokenTable, List<C.ConcreteElement>, ByteSpan, A.SyntaxStyle) -> List<C.ConcreteElement>
 syntax_matcher_elements (tokens, elems, head_span, style) = match style {
     A.SyntaxPrefix => take_matcher_elements((tokens, after_syntax_head((tokens, elems, head_span)), Nil))
     _ => {
@@ -766,7 +796,7 @@ syntax_matcher_elements (tokens, elems, head_span, style) = match style {
     }
 }
 
-after_syntax_head : (List<T.Token>, List<C.ConcreteElement>, ByteSpan) -> List<C.ConcreteElement>
+after_syntax_head : (U.TokenTable, List<C.ConcreteElement>, ByteSpan) -> List<C.ConcreteElement>
 after_syntax_head (tokens, elems, head_span) = match elems {
     Nil => Nil
     Cons(C.TokenIndex(i), rest) => {
@@ -780,7 +810,7 @@ after_syntax_head (tokens, elems, head_span) = match elems {
     Cons(_, rest) => after_syntax_head((tokens, rest, head_span))
 }
 
-drop_direct_token : (List<T.Token>, List<C.ConcreteElement>, String) -> List<C.ConcreteElement>
+drop_direct_token : (U.TokenTable, List<C.ConcreteElement>, String) -> List<C.ConcreteElement>
 drop_direct_token (tokens, elems, tag) = match elems {
     Cons(C.TokenIndex(i), rest) => match U.token_is_tag((tokens, i, tag)) {
         true => rest
@@ -789,7 +819,7 @@ drop_direct_token (tokens, elems, tag) = match elems {
     _ => elems
 }
 
-take_matcher_elements : (List<T.Token>, List<C.ConcreteElement>, List<C.ConcreteElement>) -> List<C.ConcreteElement>
+take_matcher_elements : (U.TokenTable, List<C.ConcreteElement>, List<C.ConcreteElement>) -> List<C.ConcreteElement>
 take_matcher_elements (tokens, elems, acc) = match elems {
     Nil => reverse(acc)
     Cons(elem, rest) => match elem {
@@ -802,13 +832,13 @@ take_matcher_elements (tokens, elems, acc) = match elems {
     }
 }
 
-project_matcher_parts : (List<T.Token>, C.ConcreteNode) -> List<A.SyntaxMatcherPart>
+project_matcher_parts : (U.TokenTable, C.ConcreteNode) -> List<A.SyntaxMatcherPart>
 project_matcher_parts (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     reverse(project_matcher_elems_acc((tokens, elems, Nil)))
 }
 
-project_matcher_elems_acc : (List<T.Token>, List<C.ConcreteElement>, List<A.SyntaxMatcherPart>) -> List<A.SyntaxMatcherPart>
+project_matcher_elems_acc : (U.TokenTable, List<C.ConcreteElement>, List<A.SyntaxMatcherPart>) -> List<A.SyntaxMatcherPart>
 project_matcher_elems_acc (tokens, elems, acc) = match elems {
     Nil => acc
     Cons(elem, rest) => match elem {
@@ -818,7 +848,7 @@ project_matcher_elems_acc (tokens, elems, acc) = match elems {
     }
 }
 
-project_matcher_node : (List<T.Token>, C.ConcreteNode) -> A.SyntaxMatcherPart
+project_matcher_node : (U.TokenTable, C.ConcreteNode) -> A.SyntaxMatcherPart
 project_matcher_node (tokens, node) = {
     let C.ConcreteNode(kind, elems) = node
     let k = C.node_kind_name(kind)
@@ -835,7 +865,7 @@ project_matcher_node (tokens, node) = {
     }
 }
 
-project_syntax_capture : (List<T.Token>, List<Int>, ByteSpan) -> A.SyntaxMatcherPart
+project_syntax_capture : (U.TokenTable, List<Int>, ByteSpan) -> A.SyntaxMatcherPart
 project_syntax_capture (tokens, idxs, sp) = match idxs {
     Cons(_, Cons(name_idx, Cons(_, Cons(cat_idx, _)))) => {
         let cap_name = match T.metaname_spelling(U.token_kind_at((tokens, name_idx))) {
@@ -862,7 +892,7 @@ project_syntax_capture (tokens, idxs, sp) = match idxs {
     }
 }
 
-project_matcher_repeat : (List<T.Token>, List<C.ConcreteElement>, List<C.ConcreteElement>, ByteSpan) -> A.SyntaxMatcherPart
+project_matcher_repeat : (U.TokenTable, List<C.ConcreteElement>, List<C.ConcreteElement>, ByteSpan) -> A.SyntaxMatcherPart
 project_matcher_repeat (tokens, elems, acc, sp) = match elems {
     Nil => A.MatcherRepeat(Nil, None, false, sp)
     Cons(elem, rest) => match elem {
@@ -877,7 +907,7 @@ project_matcher_repeat (tokens, elems, acc, sp) = match elems {
     }
 }
 
-project_matcher_quantifier : (List<T.Token>, List<A.SyntaxMatcherPart>, List<Int>, ByteSpan) -> A.SyntaxMatcherPart
+project_matcher_quantifier : (U.TokenTable, List<A.SyntaxMatcherPart>, List<Int>, ByteSpan) -> A.SyntaxMatcherPart
 project_matcher_quantifier (tokens, body, idxs, sp) = match idxs {
     Cons(i, Cons(q, _)) => A.MatcherRepeat(body, Some(U.token_kind_at((tokens, i))), U.token_is_tag((tokens, q, "Plus")), sp)
     Cons(q, Nil) => match U.token_kind_at((tokens, q)) {
@@ -912,7 +942,7 @@ capture_category_tail w = match S.equal((w, "declaration")) {
     false => A.CaptureExpr
 }
 
-project_decl_syntax_invocation : (List<T.Token>, C.ConcreteNode) -> A.Decl
+project_decl_syntax_invocation : (U.TokenTable, C.ConcreteNode) -> A.Decl
 project_decl_syntax_invocation (tokens, node) = {
     let C.ConcreteNode(_, elems) = node
     let sp = U.node_span((tokens, node))

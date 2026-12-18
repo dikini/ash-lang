@@ -17,6 +17,16 @@ if [[ ! -x "${BIN}" ]]; then
     exit 1
 fi
 
+# Resolve the same installed @std directory as Stage-0 for @toolchain
+# manifests. ASH_STD_ROOT permits explicitly relocated native invocations.
+if [[ -z "${ASH_STD_ROOT:-}" ]] && command -v ash >/dev/null 2>&1; then
+    ash_exe="$(readlink -f "$(command -v ash)")"
+    std_dir="$(dirname "$(dirname "${ash_exe}")")/lib/ash/std"
+    if [[ -d "${std_dir}" ]]; then
+        export ASH_STD_ROOT="${std_dir}"
+    fi
+fi
+
 env_args=("ASH1_ARGC=$#")
 idx=1
 for arg in "$@"; do

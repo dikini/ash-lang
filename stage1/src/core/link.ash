@@ -26,22 +26,22 @@ or_bool : (Bool, Bool) -> Bool
 or_bool (false, false) = false
 or_bool _ = true
 
-link_loop : (List<C.CoreModuleFragment>, C.CoreDialect, List<C.CoreCtorSig>, List<C.CoreGlobal>, Bool) -> C.CoreProgram
-link_loop (frags, dialect, ctors, globals, uses_assume) = match frags {
-    Nil => C.CoreProgram(dialect, ctors, globals, uses_assume)
+link_loop : (List<C.CoreModuleFragment>, C.CoreDialect, List<C.CoreCtorSig>, List<C.CoreGlobal>, Bool, List<C.CoreForeignSymbol>) -> C.CoreProgram
+link_loop (frags, dialect, ctors, globals, uses_assume, foreign) = match frags {
+    Nil => C.CoreProgram(dialect, ctors, globals, uses_assume, foreign)
     Cons(frag, rest) => {
-        let C.CoreModuleFragment(_, fd, fcs, fgs, fua) = frag
+        let C.CoreModuleFragment(_, fd, fcs, fgs, fua, fsymbols) = frag
         let d2 = join_dialect((dialect, fd))
         let ctors2 = append((ctors, fcs))
         let globals2 = append((globals, fgs))
         let ua2 = or_bool((uses_assume, fua))
-        link_loop((rest, d2, ctors2, globals2, ua2))
+        link_loop((rest, d2, ctors2, globals2, ua2, append((foreign, fsymbols))))
     }
 }
 
 /// Links dependency-ordered lowered Core fragments into one Core program without re-checking source bodies.
 pub link_fragments : List<C.CoreModuleFragment> -> C.CoreProgram
-link_fragments frags = link_loop((frags, C.DialectPure, Nil, Nil, false))
+link_fragments frags = link_loop((frags, C.DialectPure, Nil, Nil, false, Nil))
 
 /// Links checked Core fragments and runs the independent Core validator once (AD-0007).
 pub link_and_validate : (List<C.CoreModuleFragment>, Bool) -> V.ValidationOutcome
