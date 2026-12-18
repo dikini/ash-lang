@@ -824,15 +824,7 @@ project_matcher_node (tokens, node) = {
     let k = C.node_kind_name(kind)
     let sp = U.node_span((tokens, node))
     match S.equal((k, "SyntaxCapture")) {
-        true => {
-            let names = U.collect_name_tokens((tokens, U.child_tokens(elems)))
-            let cap_name = U.first_spanned((names, sp))
-            let cat = match U.has_token_tag((tokens, U.child_tokens(elems), "Type")) {
-                true => A.CaptureType
-                false => capture_category_of(U.second_spanned((names, sp)))
-            }
-            A.MatcherCapture(cap_name, cat, sp)
-        }
+        true => project_syntax_capture((tokens, U.child_tokens(elems), sp))
         false => match S.equal((k, "SyntaxMatcherRepeat")) {
             true => {
                 let body = drop_direct_token((tokens, drop_direct_token((tokens, elems, "Dollar")), "LeftParen"))
@@ -840,6 +832,33 @@ project_matcher_node (tokens, node) = {
             }
             false => A.MatcherGroup(project_matcher_parts((tokens, node)), sp)
         }
+    }
+}
+
+project_syntax_capture : (List<T.Token>, List<Int>, ByteSpan) -> A.SyntaxMatcherPart
+project_syntax_capture (tokens, idxs, sp) = match idxs {
+    Cons(_, Cons(name_idx, Cons(_, Cons(cat_idx, _)))) => {
+        let cap_name = match T.metaname_spelling(U.token_kind_at((tokens, name_idx))) {
+            Some(w) => U.token_name((tokens, name_idx, w))
+            None => A.SpannedName("", sp, A.SourceContext)
+        }
+        let cat = match U.token_is_tag((tokens, cat_idx, "Type")) {
+            true => A.CaptureType
+            false => match U.token_text((tokens, cat_idx)) {
+                Some(w) => capture_category_of(U.token_name((tokens, cat_idx, w)))
+                None => A.CaptureExpr
+            }
+        }
+        A.MatcherCapture(cap_name, cat, sp)
+    }
+    _ => {
+        let names = U.collect_name_tokens((tokens, idxs))
+        let cap_name = U.first_spanned((names, sp))
+        let cat = match U.has_token_tag((tokens, idxs, "Type")) {
+            true => A.CaptureType
+            false => capture_category_of(U.second_spanned((names, sp)))
+        }
+        A.MatcherCapture(cap_name, cat, sp)
     }
 }
 

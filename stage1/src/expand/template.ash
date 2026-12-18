@@ -5,6 +5,7 @@ import @std.data.list (List, Nil, Cons, append, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.lex.token as T
 import @stage1.surface.ast as A
+import @stage1.expand.host_tokens (identifier_kind)
 
 type Binding = Binding(String, A.SyntaxArg)
 
@@ -21,9 +22,15 @@ render (style, parts, args, template, context, span) = {
 declaration_body : List<A.SurfaceToken> -> List<A.SurfaceToken>
 declaration_body tokens = match tokens {
     Cons(A.SurfaceToken(T.LeftBrace, _, _), body) => match reverse(body) {
-        Cons(A.SurfaceToken(T.RightBrace, _, _), reversed_body) => reverse(reversed_body)
-        _ => tokens
+        Cons(A.SurfaceToken(T.RightBrace, _, _), reversed_body) => trim_leading_line_ends(reverse(reversed_body))
+        _ => trim_leading_line_ends(tokens)
     }
+    _ => trim_leading_line_ends(tokens)
+}
+
+trim_leading_line_ends : List<A.SurfaceToken> -> List<A.SurfaceToken>
+trim_leading_line_ends tokens = match tokens {
+    Cons(A.SurfaceToken(T.LineEnd, _, _), rest) => trim_leading_line_ends(rest)
     _ => tokens
 }
 
@@ -66,11 +73,6 @@ substitute (tokens, bindings, context, span) = match tokens {
 
 substitute_dollar : (List<A.SurfaceToken>, List<Binding>, A.SyntaxContext, ByteSpan) -> Option<List<A.SurfaceToken>>
 substitute_dollar (tokens, bindings, context, span) = match tokens {
-    Cons(A.SurfaceToken(T.Identifier(name), _, _), rest) => match lookup((bindings, name)) {
-        Some(A.SyntaxArgRepeated(_, _)) => None
-        Some(arg) => add_tokens((capture_tokens((Some(arg), context)), substitute((rest, bindings, context, span))))
-        None => None
-    }
     Cons(A.SurfaceToken(T.LeftParen, _, _), rest) => {
         let (body, after) = take_group((rest, Nil))
         let (separator, tail) = repeat_suffix(after)
@@ -78,6 +80,14 @@ substitute_dollar (tokens, bindings, context, span) = match tokens {
             Some(part) => add_tokens((part, substitute((tail, bindings, context, span))))
             None => None
         }
+    }
+    Cons(A.SurfaceToken(kind, _, _), rest) => match T.metaname_spelling(kind) {
+        Some(name) => match lookup((bindings, name)) {
+            Some(A.SyntaxArgRepeated(_, _)) => None
+            Some(arg) => add_tokens((capture_tokens((Some(arg), context)), substitute((rest, bindings, context, span))))
+            None => None
+        }
+        None => None
     }
     _ => None
 }
@@ -97,7 +107,7 @@ capture_tokens (arg, context) = match arg {
         A.SyntaxArgDecl(decl_tokens, decl_span) => protected_tokens((T.ProtectedDeclarationStart, decl_tokens, decl_span, context))
         _ => tokens
     }
-    Some(A.SyntaxArgIdent(A.SpannedName(name, span, context))) => Cons(A.SurfaceToken(T.Identifier(name), span, context), Nil)
+    Some(A.SyntaxArgIdent(A.SpannedName(name, span, context))) => Cons(A.SurfaceToken(identifier_kind(name), span, context), Nil)
     Some(A.SyntaxArgTokens(tokens, _)) => tokens
     _ => Nil
 }
@@ -134,9 +144,12 @@ repeat_suffix tokens = match tokens {
 mentions_capture : (List<A.SurfaceToken>, String) -> Bool
 mentions_capture (tokens, name) = match tokens {
     Nil => false
-    Cons(A.SurfaceToken(T.Dollar, _, _), Cons(A.SurfaceToken(T.Identifier(word), _, _), rest)) => match S.equal((name, word)) {
-        true => true
-        false => mentions_capture((rest, name))
+    Cons(A.SurfaceToken(T.Dollar, _, _), Cons(A.SurfaceToken(kind, _, _), rest)) => match T.metaname_spelling(kind) {
+        Some(word) => match S.equal((name, word)) {
+            true => true
+            false => mentions_capture((rest, name))
+        }
+        None => mentions_capture((rest, name))
     }
     Cons(_, rest) => mentions_capture((rest, name))
 }

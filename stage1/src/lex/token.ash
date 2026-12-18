@@ -206,3 +206,35 @@ kind_payload kind = match kind {
     StringLiteral(value) => Some(value)
     _ => None
 }
+
+/// Returns the source spelling of a token allowed as a declaration matcher metaname.
+pub metaname_spelling : TokenKind -> Option<String>
+metaname_spelling kind = match kind {
+    Identifier(value) => Some(value)
+    UpperIdentifier(value) => Some(value)
+    True => Some("true")
+    False => Some("false")
+    Fn => Some("fn")
+    Let => Some("let")
+    Rec => Some("rec")
+    And => Some("and")
+    Type => Some("type")
+    Newtype => Some("newtype")
+    Match => Some("match")
+    With => Some("with")
+    Using => Some("using")
+    Import => Some("import")
+    SyntaxKeyword => Some("syntax")
+    As => Some("as")
+    Pub => Some("pub")
+    Opaque => Some("opaque")
+    Interface => Some("interface")
+    Impl => Some("impl")
+    Where => Some("where")
+    IntType => Some("Int")
+    BytesType => Some("Bytes")
+    StringType => Some("String")
+    BoolType => Some("Bool")
+    UnitType => Some("Unit")
+    _ => None
+}

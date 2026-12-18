@@ -185,11 +185,20 @@ admit_generated_decls (tokens, span, env, st) = {
     }
 }
 
+trim_leading_line_ends : List<A.SurfaceToken> -> List<A.SurfaceToken>
+trim_leading_line_ends tokens = match tokens {
+    Cons(A.SurfaceToken(T.LineEnd, _, _), rest) => trim_leading_line_ends(rest)
+    _ => tokens
+}
+
 terminate_declarations : (List<A.SurfaceToken>, ByteSpan) -> List<A.SurfaceToken>
-terminate_declarations (tokens, span) = match reverse(tokens) {
-    Nil => tokens
-    Cons(A.SurfaceToken(T.LineEnd, _, _), _) => tokens
-    Cons(_, _) => append((tokens, Cons(A.SurfaceToken(T.LineEnd, span, A.SourceContext), Nil)))
+terminate_declarations (tokens, span) = {
+    let trimmed = trim_leading_line_ends(tokens)
+    match reverse(trimmed) {
+        Nil => trimmed
+        Cons(A.SurfaceToken(T.LineEnd, _, _), _) => trimmed
+        Cons(_, _) => append((trimmed, Cons(A.SurfaceToken(T.LineEnd, span, A.SourceContext), Nil)))
+    }
 }
 
 has_syntax_declaration : List<A.Decl> -> Bool
