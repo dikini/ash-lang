@@ -7,6 +7,7 @@ import @stage1.lex.token (TokenKind)
 /// Compiler-issued hygiene and syntax-lookup context.
 pub type SyntaxContext =
     SourceContext
+    | CallerContext
     | DefinitionContext(Int, Int)
     | FreshContext(Int)
 

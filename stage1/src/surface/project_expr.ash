@@ -250,7 +250,8 @@ project_quote_elements (tokens, elems, literal, parts) = match elems {
     Nil => push_quote_literal((literal, parts))
     Cons(elem, rest) => match elem {
         C.TokenIndex(i) => {
-            let token = A.SurfaceToken(U.token_kind_at((tokens, i)), U.token_span_at((tokens, i)), U.token_context_at((tokens, i)))
+            let (kind, span, context) = U.token_view_at((tokens, i))
+            let token = A.SurfaceToken(kind, span, context)
             project_quote_elements((tokens, rest, Cons(token, literal), parts))
         }
         C.Node(node) => project_quote_node((tokens, node, rest, literal, parts))
@@ -805,7 +806,7 @@ project_syntax_arg_rest (tokens, node, nodes, sp) = match U.find_child_kind((nod
     None => match find_first_expr_node(nodes) {
         Some(en) => A.SyntaxArgExpr(project_expr((tokens, en)), sp)
         None => match U.find_child_kind((nodes, "DeclarationFragment")) {
-            Some(decl) => A.SyntaxArgDecl(U.collect_all_surface_tokens((tokens, decl)), sp)
+            Some(decl) => A.SyntaxArgDecl(U.collect_all_surface_tokens((tokens, decl)), U.node_span((tokens, decl)))
             None => A.SyntaxArgTokens(U.collect_all_surface_tokens((tokens, node)), sp)
         }
     }

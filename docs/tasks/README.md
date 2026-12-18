@@ -9,8 +9,6 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Pending deliveries
 
-- [TASK-0109](TASK-0109-stage-1-procedural-syntax.md) implements Stage-1
-  procedural syntax execution for the remaining curated run cases.
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
   plans a separate source proposal over the accepted ordinary foundation.
 - [TASK-0069: Effects and Resources Foundation Proofs](TASK-0069-effects-foundation-proof-correspondence.md)
@@ -38,9 +36,14 @@ workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
 
+[TASK-0109](TASK-0109-stage-1-procedural-syntax.md) delivered the Stage-1
+procedural syntax execution required by the five remaining curated run cases.
+All 23 cases now match Stage-0 `0.1.4`. The task records the broader syntax
+replay and remaining parity gaps.
+
 [TASK-0108](TASK-0108-stage-1-u32-for-sha256.md#progress) delivered the
 Stage-1 U32 operations used by SHA-256. The Tier-3 fixture matches Stage-0,
-bringing the curated run corpus to 18 of 23.
+bringing the curated run corpus at that checkpoint to 18 of 23.
 
 [TASK-0106](TASK-0106-stage-1-run-parity-repairs.md#progress) repaired Stage-1
 entry and pattern admission, polymorphic method evidence, determined handler

@@ -14,6 +14,7 @@ import @stage1.source (ByteSpan)
 import @stage1.lex.token (
     Token,
     TokenKind,
+    PlainContext,
     LexReason,
     LexDiagnostic,
     Lexed,
@@ -667,7 +668,7 @@ commit_token (
     let (next_contexts, next_depth) = update_contexts((contexts, depth, kind, template_repeat))
     let next_esc = clear_if_exited((esc_1, next_depth))
     let next_decl_tpl = clear_if_exited((decl_tpl_1, next_depth))
-    let next_tokens = Cons(Token(kind, ByteSpan(start, next_offset)), tokens)
+    let next_tokens = Cons(Token(kind, ByteSpan(start, next_offset), PlainContext), tokens)
     LexState(
         data,
         len,
@@ -737,7 +738,7 @@ handle_newline (
     next_offset
 ) = match (top_emits_line_end(contexts), line_has_tok) {
     (true, true) => {
-        let next_tokens = Cons(Token(LineEnd, ByteSpan(start, next_offset)), tokens)
+        let next_tokens = Cons(Token(LineEnd, ByteSpan(start, next_offset), PlainContext), tokens)
         let at_file = I.equal((depth, 1))
         let next_decl_hdr = match at_file {
             true => HdrNone
@@ -1151,7 +1152,7 @@ lex_bytes data = {
         false
     )
     let LexState(_, _, final_pos, rev_tokens, rev_diags, _, _, _, _, _, _, _, _, _) = lex_loop(init)
-    let with_eof = Cons(Token(EndOfFile, ByteSpan(final_pos, final_pos)), rev_tokens)
+    let with_eof = Cons(Token(EndOfFile, ByteSpan(final_pos, final_pos), PlainContext), rev_tokens)
     Lexed(reverse(with_eof), reverse(rev_diags))
 }
 

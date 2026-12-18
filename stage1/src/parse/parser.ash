@@ -22,7 +22,7 @@ parse (T.Lexed(tokens, diags)) = check_quotes(result((module_body(module_header(
 
 /// Parses a module body against syntax already selected from its imports.
 pub parse_with_matchers : (T.Lexed, SE.MatcherEnv) -> C.Parsed
-parse_with_matchers (T.Lexed(tokens, diags), env) = check_quotes(result((module_body(module_header(start((PS.initial_with_matchers((tokens, env)), C.Module)))), tokens, diags)))
+parse_with_matchers (T.Lexed(tokens, diags), env) = check_quotes(result((module_body(module_header(start((PS.initial_with_matchers((tokens, env, expression_selected)), C.Module)))), tokens, diags)))
 
 pub parse_expression_fragment : (T.Lexed, SE.MatcherEnv) -> C.Parsed
 parse_expression_fragment (lexed, env) = parse_fragment((lexed, env, expression))
@@ -38,7 +38,7 @@ parse_declaration_fragment (lexed, env) = parse_fragment((lexed, env, declaratio
 
 parse_fragment : (T.Lexed, SE.MatcherEnv, State -> State) -> C.Parsed
 parse_fragment (T.Lexed(tokens, diags), env, category) = {
-    let s = start((PS.initial_with_matchers((tokens, env)), C.Module))
+    let s = start((PS.initial_with_matchers((tokens, env, expression_selected)), C.Module))
     let s = category(s)
     let s = optional((s, "LineEnd"))
     let s = match remaining_tokens(s) {
@@ -833,10 +833,40 @@ capture_category (s, category, allow_suffix) = match category {
         true => report((s, C.ExpectPattern))
         false => pattern(s)
     }
-    A.CaptureDeclaration => finish(declaration(start((s, C.DeclarationFragment))))
+    A.CaptureDeclaration => capture_declaration(s)
     A.CaptureIdent => match at((s, "UpperIdentifier")) {
         true => upper(s)
         false => lower(s)
+    }
+}
+
+capture_declaration : State -> State
+capture_declaration s = match at((s, "LeftBrace")) {
+    false => report((s, C.ExpectLeftBrace))
+    true => {
+        let s = capture_line_ends(enter((bump(s), 1)))
+        let s = capture_ordinary_declaration(s)
+        let s = capture_line_ends(s)
+        leave((expect((s, "RightBrace", C.ExpectRightBrace)), 1))
+    }
+}
+
+capture_line_ends : State -> State
+capture_line_ends s = match both((not(failed(s)), at((s, "LineEnd")))) {
+    true => capture_line_ends(bump(s))
+    false => s
+}
+
+capture_ordinary_declaration : State -> State
+capture_ordinary_declaration s = match IM.declaration_matcher(s) {
+    Some(_) => report((s, C.ExpectIdentifier))
+    None => {
+        let look = consume_usage(optional_pub_opaque(s))
+        let admissible = both((starts_plain_declaration(s), not(either((at((look, "SyntaxKeyword")), starts_effect(look))))))
+        match admissible {
+            true => finish(plain_declaration(start((s, C.DeclarationFragment))))
+            false => report((s, C.ExpectIdentifier))
+        }
     }
 }
 
@@ -846,7 +876,7 @@ starts_capture (s, category) = match category {
     A.CaptureType => starts_type(s)
     A.CaptureBlock => at((s, "LeftBrace"))
     A.CapturePattern => starts_pattern(s)
-    A.CaptureDeclaration => starts_declaration(s)
+    A.CaptureDeclaration => at((s, "LeftBrace"))
     A.CaptureIdent => either((at((s, "Identifier")), at((s, "UpperIdentifier"))))
 }
 
@@ -922,13 +952,16 @@ logical_stop_proposition s = match PS.current_kind(s) {
 }
 
 expression : State -> State
-expression s = match PS.selected_matchers(s) {
-    None => match failed(s) {
-        true => s
-        false => expression_form(s)
+expression s = match failed(s) {
+    true => s
+    false => match PS.selected_expression(s) {
+        None => expression_form(s)
+        Some(parse_selected) => parse_selected(s)
     }
-    Some(_) => expression_with_suffix((s, true))
 }
+
+expression_selected : State -> State
+expression_selected s = expression_with_suffix((s, true))
 
 expression_with_suffix : (State, Bool) -> State
 expression_with_suffix (s, allow_suffix) = match failed(s) {

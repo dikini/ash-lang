@@ -14,7 +14,7 @@ pub use super::spec_property::{
 pub use super::spec_property_entry::run_property;
 
 const DEFAULT_WORK_LIMIT: usize = 1_000_000;
-pub(super) const MAX_WORK_LIMIT: usize = 10_000_000;
+pub(super) const MAX_WORK_LIMIT: usize = 40_000_000;
 
 pub(super) fn default_work_limit() -> usize {
     DEFAULT_WORK_LIMIT

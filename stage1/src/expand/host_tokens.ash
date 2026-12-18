@@ -1,13 +1,13 @@
 //! Lexical validation and public token-kind numbering for compiler syntax.
 import @builtin.integer as I
 import @builtin.string as S
+import @builtin.bytes as B
 import @std.core.option (Option, None, Some)
 import @std.data.list (List, Nil, Cons)
+import @std.bytes.builder as BB
 import @stage1.source (ByteSpan)
 import @stage1.lex.token as T
 import @stage1.lex.lexer (lex_string)
-import @stage1.eval.value as V
-import @stage1.eval.format as F
 
 // The order matches the canonical TokenKind constructor ordinals.
 token_table : Unit -> List<(String, String)>
@@ -131,7 +131,7 @@ find_ordinal (entries, tag, ordinal) = match entries {
 
 pub token_spelling : T.TokenKind -> String
 token_spelling kind = match kind {
-    T.StringLiteral(decoded) => F.format_value((F.empty_name_table (), V.VString(decoded)))
+    T.StringLiteral(decoded) => string_token_spelling(decoded)
     T.LeftParen => "("
     T.RightParen => ")"
     T.LeftBrace => "{"
@@ -143,6 +143,35 @@ token_spelling kind = match kind {
             None => fixed_spelling((token_table (), tag))
         }
     }
+}
+
+// Reconstruct source spelling using the lexer escape grammar and raw UTF-8.
+string_token_spelling : String -> String
+string_token_spelling decoded = {
+    let opening = BB.push_byte((BB.empty (), 34))
+    let body = string_spelling_bytes((S.to_utf8(decoded), 0, opening))
+    let raw = BB.to_bytes(BB.push_byte((body, 34)))
+    match S.from_utf8(raw) {
+        S.Decoded(text) => text
+        S.InvalidUtf8 => ""
+    }
+}
+
+string_spelling_bytes : (Bytes, Int, BB.BytesBuilder) -> BB.BytesBuilder
+string_spelling_bytes (raw, index, builder) = match B.at((raw, index)) {
+    B.InvalidIndex => builder
+    B.ByteAt(byte) => string_spelling_bytes((raw, I.add((index, 1)), escaped_source_byte((builder, byte))))
+}
+
+escaped_source_byte : (BB.BytesBuilder, Int) -> BB.BytesBuilder
+escaped_source_byte (builder, byte) = match (I.equal((byte, 34)), I.equal((byte, 92)), I.equal((byte, 0)), I.equal((byte, 9)), I.equal((byte, 10)), I.equal((byte, 13))) {
+    (true, _, _, _, _, _) => BB.push_bytes((builder, S.to_utf8("\\\"")))
+    (_, true, _, _, _, _) => BB.push_bytes((builder, S.to_utf8("\\\\")))
+    (_, _, true, _, _, _) => BB.push_bytes((builder, S.to_utf8("\\0")))
+    (_, _, _, true, _, _) => BB.push_bytes((builder, S.to_utf8("\\t")))
+    (_, _, _, _, true, _) => BB.push_bytes((builder, S.to_utf8("\\n")))
+    (_, _, _, _, _, true) => BB.push_bytes((builder, S.to_utf8("\\r")))
+    _ => BB.push_byte((builder, byte))
 }
 
 fixed_spelling : (List<(String, String)>, String) -> String

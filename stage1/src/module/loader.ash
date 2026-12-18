@@ -587,7 +587,7 @@ includes_owner (owners, owner) = match owners {
 resolve_expanded_source : (LoadedSource, ID.ModuleId, A.SurfaceModule, List<ID.ModuleSummary>, List<E.CheckedModuleExport>, FM.NameTable, SE.MatcherEnv, List<DefinitionView>, List<ID.ModuleId>) -> CompileOneOutcome
 resolve_expanded_source (source, mod_id, expanded, summaries, checked_deps, nt, matcher, views, owners) = {
     let LoadedSource(mp, file_path, mod_dir, raw, _, _) = source
-    let (resolved, view) = resolve_module_with_syntax((mod_id, expanded, mod_dir, summaries, views))
+    let (resolved, view) = resolve_module_with_syntax((mod_id, expanded, mod_dir, summaries, views, matcher))
     match resolved {
         R.ResolveFailed(rds) => CompileOneErr(resolve_diags_to_load((file_path, rds)))
         R.Resolved(rmod) => {

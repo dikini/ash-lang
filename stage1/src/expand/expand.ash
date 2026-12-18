@@ -405,15 +405,16 @@ transformer_diagnostic (reason, primary, file, definition, invocation) = match S
 
 output_tokens : (List<A.SurfaceToken>, ByteSpan) -> List<T.Token>
 output_tokens (tokens, fallback) = match tokens {
-    Nil => Cons(T.Token(T.EndOfFile, fallback), Nil)
+    Nil => Cons(T.Token(T.EndOfFile, fallback, T.PlainContext), Nil)
     Cons(A.SurfaceToken(kind, span, context), rest) => {
-        let token = T.ContextToken(kind, span, token_context(context))
+        let token = T.Token(kind, span, token_context(context))
         Cons(token, output_tokens((rest, fallback)))
     }
 }
 
 token_context : A.SyntaxContext -> T.TokenContext
 token_context A.SourceContext = T.PlainContext
+token_context A.CallerContext = T.CallerTokenContext
 token_context (A.DefinitionContext(owner, mark)) = T.DefinitionTokenContext(owner, mark)
 token_context (A.FreshContext(mark)) = T.FreshTokenContext(mark)
 
@@ -438,7 +439,7 @@ capture_leaf (arg, tokens, span) = match arg {
     A.SyntaxArgIdent(name) => Host.CapturedIdentifier(name)
     A.SyntaxArgType(_, _) => Host.CapturedType(tokens, span)
     A.SyntaxArgPattern(_, _) => Host.CapturedPattern(tokens, span)
-    A.SyntaxArgDecl(_, _) => Host.CapturedDeclaration(tokens, span)
+    A.SyntaxArgDecl(decl_tokens, decl_span) => Host.CapturedDeclaration(decl_tokens, decl_span)
     _ => Host.CapturedExpression(tokens, span)
 }
 

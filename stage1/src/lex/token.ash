@@ -73,20 +73,18 @@ pub type TokenKind =
 
 /// Context attached only when reparsing compiler-generated tokens.
 pub type TokenContext = PlainContext
+    | CallerTokenContext
     | DefinitionTokenContext(Int, Int)
     | FreshTokenContext(Int)
 
 /// One lexical token and its exact half-open byte span.
-pub type Token = Token(TokenKind, ByteSpan)
-    | ContextToken(TokenKind, ByteSpan, TokenContext)
+pub type Token = Token(TokenKind, ByteSpan, TokenContext)
 
 pub token_parts : Token -> (TokenKind, ByteSpan)
-token_parts (Token(kind, span)) = (kind, span)
-token_parts (ContextToken(kind, span, _)) = (kind, span)
+token_parts (Token(kind, span, _)) = (kind, span)
 
 pub token_context : Token -> TokenContext
-token_context (Token(_, _)) = PlainContext
-token_context (ContextToken(_, _, context)) = context
+token_context (Token(_, _, context)) = context
 
 /// Stable lexical diagnostic reason codes.
 pub type LexReason =

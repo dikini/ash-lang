@@ -17,15 +17,15 @@ type MatcherInfo = MatcherInfo(List<String>, Bool, Bool, Bool)
 pub type CaptureStop = CaptureStop(Int, List<T.TokenKind>)
 
 type ParseMode = ParseMode(Int, Int)
-    | ImportedParseMode(Int, Int, SE.MatcherEnv, List<CaptureStop>)
+    | ImportedParseMode(Int, Int, SE.MatcherEnv, List<CaptureStop>, State -> State)
 
 pub type State = State(List<T.Token>, Int, ByteSpan, List<C.Event>, Int, List<PendingDiagnostic>, Int, Option<C.ResourceFailure>, ParseMode, Bool, MatcherInfo, Int)
 
 pub initial : List<T.Token> -> State
 initial tokens = State(tokens, 0, ByteSpan(0, 0), Nil, 0, Nil, 0, None, ParseMode(0, 0), false, MatcherInfo(Nil, false, false, false), 1500000)
 
-pub initial_with_matchers : (List<T.Token>, SE.MatcherEnv) -> State
-initial_with_matchers (tokens, env) = initial_mode((tokens, ImportedParseMode(0, 0, env, Nil)))
+pub initial_with_matchers : (List<T.Token>, SE.MatcherEnv, State -> State) -> State
+initial_with_matchers (tokens, env, parse_expression) = initial_mode((tokens, ImportedParseMode(0, 0, env, Nil, parse_expression)))
 
 initial_mode : (List<T.Token>, ParseMode) -> State
 initial_mode (tokens, parser_mode) = State(tokens, 0, ByteSpan(0, 0), Nil, 0, Nil, 0, None, parser_mode, false, MatcherInfo(Nil, false, false, false), 1500000)
@@ -39,39 +39,45 @@ depth (State(_, _, _, _, _, _, d, _, _, _, _, work)) = d
 pub mode : State -> Int
 mode (State(_, _, _, _, _, _, _, _, parser_mode, _, _, _)) = match parser_mode {
     ParseMode(m, _) => m
-    ImportedParseMode(m, _, _, _) => m
+    ImportedParseMode(m, _, _, _, _) => m
 }
 pub set_mode : (State, Int) -> State
 set_mode (State(ts, p, last, es, n, ds, d, f, parser_mode, group, matcher, work), m) = {
     let next = match parser_mode {
         ParseMode(_, sd) => ParseMode(m, sd)
-        ImportedParseMode(_, sd, imported, stops) => ImportedParseMode(m, sd, imported, stops)
+        ImportedParseMode(_, sd, imported, stops, parse_expression) => ImportedParseMode(m, sd, imported, stops, parse_expression)
     }
     State(ts, p, last, es, n, ds, d, f, next, group, matcher, work)
 }
 pub stop_depth : State -> Int
 stop_depth (State(_, _, _, _, _, _, _, _, parser_mode, _, _, _)) = match parser_mode {
     ParseMode(_, sd) => sd
-    ImportedParseMode(_, sd, _, _) => sd
+    ImportedParseMode(_, sd, _, _, _) => sd
 }
 pub set_stop_depth : (State, Int) -> State
 set_stop_depth (State(ts, p, last, es, n, ds, d, f, parser_mode, group, matcher, work), sd) = {
     let next = match parser_mode {
         ParseMode(m, _) => ParseMode(m, sd)
-        ImportedParseMode(m, _, imported, stops) => ImportedParseMode(m, sd, imported, stops)
+        ImportedParseMode(m, _, imported, stops, parse_expression) => ImportedParseMode(m, sd, imported, stops, parse_expression)
     }
     State(ts, p, last, es, n, ds, d, f, next, group, matcher, work)
 }
 pub selected_matchers : State -> Option<SE.MatcherEnv>
 selected_matchers (State(_, _, _, _, _, _, _, _, parser_mode, _, _, _)) = match parser_mode {
     ParseMode(_, _) => None
-    ImportedParseMode(_, _, env, _) => Some(env)
+    ImportedParseMode(_, _, env, _, _) => Some(env)
+}
+
+pub selected_expression : State -> Option<State -> State>
+selected_expression (State(_, _, _, _, _, _, _, _, parser_mode, _, _, _)) = match parser_mode {
+    ParseMode(_, _) => None
+    ImportedParseMode(_, _, _, _, parse_expression) => Some(parse_expression)
 }
 
 pub capture_stops : State -> List<CaptureStop>
 capture_stops (State(_, _, _, _, _, _, _, _, parser_mode, _, _, _)) = match parser_mode {
     ParseMode(_, _) => Nil
-    ImportedParseMode(_, _, _, stops) => stops
+    ImportedParseMode(_, _, _, stops, _) => stops
 }
 
 pub set_capture_stops : (State, List<CaptureStop>) -> State
@@ -79,7 +85,7 @@ set_capture_stops (s, stops) = {
     let State(ts, p, last, es, n, ds, d, f, parser_mode, group, matcher, work) = s
     match parser_mode {
         ParseMode(_, _) => s
-        ImportedParseMode(m, sd, env, _) => State(ts, p, last, es, n, ds, d, f, ImportedParseMode(m, sd, env, stops), group, matcher, work)
+        ImportedParseMode(m, sd, env, _, parse_expression) => State(ts, p, last, es, n, ds, d, f, ImportedParseMode(m, sd, env, stops, parse_expression), group, matcher, work)
     }
 }
 
@@ -91,8 +97,7 @@ failed (State(_, _, _, _, _, _, _, f, _, group, matcher, work)) = match f {
 
 kind_of_token : T.Token -> T.TokenKind
 kind_of_token token = match token {
-    T.Token(kind, _) => kind
-    T.ContextToken(kind, _, _) => kind
+    T.Token(kind, _, _) => kind
 }
 
 pub current_kind : State -> T.TokenKind
@@ -125,8 +130,7 @@ pub span : State -> ByteSpan
 span (State(ts, _, last, _, _, _, _, _, _, _, _, _)) = match ts {
     Nil => last
     Cons(token, _) => match token {
-        T.Token(_, sp) => sp
-        T.ContextToken(_, sp, _) => sp
+        T.Token(_, sp, _) => sp
     }
 }
 pub at : (State, String) -> Bool
@@ -175,8 +179,7 @@ bump s = {
         Nil => s
         Cons(t, rest) => {
             let sp = match t {
-                T.Token(_, sp) => sp
-                T.ContextToken(_, sp, _) => sp
+                T.Token(_, sp, _) => sp
             }
             emit((State(rest, I.add((p, 1)), sp, es, n, ds, d, f, m, group, matcher, work), C.Retain(p)))
         }

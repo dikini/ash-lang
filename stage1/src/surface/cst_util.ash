@@ -2,7 +2,7 @@
 import @builtin.integer as I
 import @builtin.string as S
 import @std.core.option (Option, None, Some)
-import @std.core.ord (Ordering, Gt, compare_int, sub_int)
+import @std.core.ord (sub_int)
 import @std.data.list (List, Nil, Cons, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.lex.token as T
@@ -67,9 +67,9 @@ pub span_merge : (ByteSpan, ByteSpan) -> ByteSpan
 span_merge (a, b) = {
     let ByteSpan(start, _) = a
     let ByteSpan(_, end) = b
-    match compare_int((start, end)) {
-        Gt => a
-        _ => ByteSpan(start, end)
+    match I.split_base256(sub_int((end, start))) {
+        I.Negative => a
+        I.Parts(_) => ByteSpan(start, end)
     }
 }
 
@@ -409,7 +409,8 @@ collect_elems_surface_tokens_acc (tokens, elems, acc) = match elems {
     Nil => acc
     Cons(elem, rest) => match elem {
         C.TokenIndex(i) => {
-            let st = A.SurfaceToken(token_kind_at((tokens, i)), token_span_at((tokens, i)), token_context_at((tokens, i)))
+            let (kind, span, context) = token_view_at((tokens, i))
+            let st = A.SurfaceToken(kind, span, context)
             collect_elems_surface_tokens_acc((tokens, rest, Cons(st, acc)))
         }
         C.Node(n) => collect_elems_surface_tokens_acc((tokens, rest, collect_node_surface_tokens_acc((tokens, n, acc))))
@@ -442,18 +443,34 @@ usage_qualifier_span (tokens, indices) = match indices {
     }
 }
 
+pub token_view_at : (List<T.Token>, Int) -> (T.TokenKind, ByteSpan, A.SyntaxContext)
+token_view_at pair = match token_at(pair) {
+    Some(tok) => {
+        let (kind, span) = T.token_parts(tok)
+        (kind, span, token_context(tok))
+    }
+    None => (T.EndOfFile, ByteSpan(0, 0), A.SourceContext)
+}
+
+token_context : T.Token -> A.SyntaxContext
+token_context tok = match T.token_context(tok) {
+    T.PlainContext => A.SourceContext
+    T.CallerTokenContext => A.CallerContext
+    T.DefinitionTokenContext(m, expansion) => A.DefinitionContext(m, expansion)
+    T.FreshTokenContext(id) => A.FreshContext(id)
+}
+
 pub token_context_at : (List<T.Token>, Int) -> A.SyntaxContext
 token_context_at pair = match token_at(pair) {
-    Some(tok) => match T.token_context(tok) {
-        T.PlainContext => A.SourceContext
-        T.DefinitionTokenContext(m, expansion) => A.DefinitionContext(m, expansion)
-        T.FreshTokenContext(id) => A.FreshContext(id)
-    }
+    Some(tok) => token_context(tok)
     None => A.SourceContext
 }
 
 pub token_name : (List<T.Token>, Int, String) -> A.SpannedName
-token_name (tokens, i, text) = A.SpannedName(text, token_span_at((tokens, i)), token_context_at((tokens, i)))
+token_name (tokens, i, text) = {
+    let (_, span, context) = token_view_at((tokens, i))
+    A.SpannedName(text, span, context)
+}
 
 pub fragment_root : C.Parsed -> Option<(List<T.Token>, C.ConcreteNode)>
 fragment_root parsed = match parsed {

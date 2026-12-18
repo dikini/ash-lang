@@ -7,6 +7,7 @@ use std::{
 use ash::{
     driver::{PipelineFailure, RunConfiguration, run_path},
     elaborate::check_module,
+    interface::INTERFACE_CONSTRAINT_WORK_LIMIT,
     module::{LoadedModule, ModuleGraph, ModuleRoots, load_module_graph},
     resolve::{DependencyExports, ResolveModuleError, ResolveReason, resolve_module},
     resolved::{Binder, CheckedModule, ResolvedDefinition, ResolvedDefinitionKind, ResolvedModule},
@@ -536,7 +537,8 @@ fn repeated_summary_imports_share_one_graph_type_work_budget() {
 #[test]
 fn repeated_targeted_nominal_metadata_shares_one_graph_constraint_budget() {
     const CONSTRUCTOR_COUNT: usize = 1_024;
-    const ALIAS_COUNT: usize = TYPE_WORK_LIMIT / CONSTRUCTOR_COUNT + 1;
+    // Each imported route charges at least one work unit per constructor.
+    const ALIAS_COUNT: usize = INTERFACE_CONSTRAINT_WORK_LIMIT / CONSTRUCTOR_COUNT + 1;
 
     let tree = TempTree::create();
     let mut base = String::from("pub type Wide =\n");

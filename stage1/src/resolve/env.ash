@@ -6,6 +6,7 @@ import @std.core.ord (Ordering, Lt, Gt, compare_int)
 import @std.data.list (List, Nil, Cons, length, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
+import @stage1.expand.syntax_env as SE
 import @stage1.module.header (CanonicalModulePath, PathOutcome, PathOk, PathErr, AshPreludeModule, canonical_path_equal, canonicalize_module_path)
 import @stage1.resolve.ids as ID
 import @stage1.resolve.resolved as R
@@ -53,6 +54,9 @@ find_definition_view (views, owner) = match views {
 same_context : (A.SyntaxContext, A.SyntaxContext) -> Bool
 same_context (left, right) = match (left, right) {
     (A.SourceContext, A.SourceContext) => true
+    (A.SourceContext, A.CallerContext) => true
+    (A.CallerContext, A.SourceContext) => true
+    (A.CallerContext, A.CallerContext) => true
     (A.DefinitionContext(owner, mark), A.DefinitionContext(other_owner, other_mark)) => match I.equal((owner, other_owner)) {
         true => I.equal((mark, other_mark))
         false => false
@@ -118,7 +122,8 @@ push_named_type (env, sn, target) = {
 pub push_named_term : (ResolveEnv, A.SpannedName, TermTarget) -> ResolveEnv
 push_named_term (env, sn, target) = {
     let A.SpannedName(name, sp, context) = sn
-    push_term_entry((env, TermEntry(name, target, R.LocalOrigin, sp, false, context)))
+    let checked = check_written_term_name((env, sn))
+    push_term_entry((checked, TermEntry(name, target, R.LocalOrigin, sp, false, context)))
 }
 
 /// Restores type and term scope snapshots while keeping allocated IDs and diagnostics.
@@ -138,6 +143,7 @@ define_named_module_type (env, sn, target) = {
     let ordinary = define_module_type((env, name, target, sp, false))
     match context {
         A.SourceContext => ordinary
+        A.CallerContext => ordinary
         _ => push_named_type((ordinary, sn, target))
     }
 }
@@ -145,9 +151,11 @@ define_named_module_type (env, sn, target) = {
 pub define_named_module_term : (ResolveEnv, A.SpannedName, TermTarget) -> ResolveEnv
 define_named_module_term (env, sn, target) = {
     let A.SpannedName(name, sp, context) = sn
-    let ordinary = define_module_term((env, name, target, R.LocalOrigin, sp, false))
+    let checked = check_written_term_name((env, sn))
+    let ordinary = define_module_term((checked, name, target, R.LocalOrigin, sp, false))
     match context {
         A.SourceContext => ordinary
+        A.CallerContext => ordinary
         _ => push_named_term((ordinary, sn, target))
     }
 }
@@ -170,19 +178,19 @@ define_module_type (env, name, target, sp, is_imported) = match lookup_alias((en
 
 /// Installs a module-level term/method/constructor binding, enforcing duplicate, syntax-reservation, and import-conflict rules.
 pub define_module_term : (ResolveEnv, String, TermTarget, R.ImportProvenance, ByteSpan, Bool) -> ResolveEnv
-define_module_term (env, name, target, prov, sp, is_imported) = match lookup_alias((env, name)) {
-    Some(AliasEntry(_, _, prev_sp)) => add_diag((env, R.ResolveDiagnostic("resolve.import-conflict", sp, Cons(prev_sp, Nil), name)))
-    None => define_module_term_after_alias((env, name, target, prov, sp, is_imported))
+define_module_term (env, name, target, prov, sp, is_imported) = {
+    let checked = match is_imported {
+        true => check_written_term_name((env, A.SpannedName(name, sp, A.SourceContext)))
+        false => env
+    }
+    match lookup_alias((checked, name)) {
+        Some(AliasEntry(_, _, prev_sp)) => add_diag((checked, R.ResolveDiagnostic("resolve.import-conflict", sp, Cons(prev_sp, Nil), name)))
+        None => define_module_term_after_alias((checked, name, target, prov, sp, is_imported))
+    }
 }
 
 define_module_term_after_alias : (ResolveEnv, String, TermTarget, R.ImportProvenance, ByteSpan, Bool) -> ResolveEnv
-define_module_term_after_alias (env, name, target, prov, sp, is_imported) = match lookup_syntax((env, name)) {
-    Some(SyntaxEntry(_, prev_sp)) => add_diag((env, R.ResolveDiagnostic("resolve.import-conflict", sp, Cons(prev_sp, Nil), name)))
-    None => define_module_term_after_syntax((env, name, target, prov, sp, is_imported))
-}
-
-define_module_term_after_syntax : (ResolveEnv, String, TermTarget, R.ImportProvenance, ByteSpan, Bool) -> ResolveEnv
-define_module_term_after_syntax (env, name, target, prov, sp, is_imported) = match lookup_term((env, name)) {
+define_module_term_after_alias (env, name, target, prov, sp, is_imported) = match lookup_term((env, name)) {
     Some(TermEntry(_, _, _, prev_sp, prev_imp, _)) => {
         let reason = match either_bool((is_imported, prev_imp)) {
             true => "resolve.import-conflict"
@@ -205,6 +213,46 @@ push_alias_entry (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, view
 push_syntax_entry : (ResolveEnv, SyntaxEntry) -> ResolveEnv
 push_syntax_entry (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views), e) = ResolveEnv(m, al, ty, tm, Cons(e, sy), ei, pi, tvs, nt, nb, diags, views)
 
+/// Installs the reservation set from admitted matcher selections.
+pub with_matcher_reservations : (ResolveEnv, SE.MatcherEnv) -> ResolveEnv
+with_matcher_reservations (env, matcher) = {
+    let SE.MatcherEnv(entries, _) = matcher
+    install_matcher_reservations((env, entries))
+}
+
+install_matcher_reservations : (ResolveEnv, List<SE.SelectedSyntax>) -> ResolveEnv
+install_matcher_reservations (env, entries) = match entries {
+    Nil => env
+    Cons(selected, rest) => {
+        let SE.SelectedSyntax(export, name, span, _) = selected
+        let SE.SyntaxExport(_, _, style, _, _, _, _) = export
+        let next = match SE.is_infix_style(style) {
+            true => env
+            false => push_syntax_entry((env, SyntaxEntry(name, span)))
+        }
+        install_matcher_reservations((next, rest))
+    }
+}
+
+/// A constructed caller-context name shares caller scope but is not source-written.
+pub written_term_conflict : (ResolveEnv, A.SpannedName) -> Option<R.ResolveDiagnostic>
+written_term_conflict (env, sn) = {
+    let A.SpannedName(name, span, context) = sn
+    match context {
+        A.SourceContext => match lookup_syntax((env, name)) {
+            Some(SyntaxEntry(_, previous)) => Some(R.ResolveDiagnostic("resolve.import-conflict", span, Cons(previous, Nil), name))
+            None => None
+        }
+        _ => None
+    }
+}
+
+check_written_term_name : (ResolveEnv, A.SpannedName) -> ResolveEnv
+check_written_term_name (env, sn) = match written_term_conflict((env, sn)) {
+    Some(diag) => add_diag((env, diag))
+    None => env
+}
+
 // --- Lookups ---
 
 pub lookup_alias : (ResolveEnv, String) -> Option<AliasEntry>
@@ -216,6 +264,7 @@ lookup_named_alias (env, sn) = {
     let A.SpannedName(name, _, context) = sn
     match context {
         A.SourceContext => find_alias((aliases, name))
+        A.CallerContext => find_alias((aliases, name))
         A.DefinitionContext(owner, _) => match find_definition_view((views, owner)) {
             Some(DefinitionView(_, definition_aliases, _, _)) => find_alias((definition_aliases, name))
             None => None
@@ -506,22 +555,7 @@ install_one_item : (ResolveEnv, Bool, ID.ModuleSummary, A.ImportItem, ByteSpan, 
 install_one_item (env, is_pub, summary, item, imp_sp, imp_rank, sel_rank) = match item {
     A.ImportName(target, alias_opt, sp) => install_name_item((env, summary, target, alias_opt, sp))
     A.ImportImpl(iface_name, sp) => install_impl_item((env, is_pub, summary, iface_name, imp_sp, imp_rank, sel_rank, sp))
-    A.ImportSyntax(target, alias_opt, sp) => install_syntax_item((env, target, alias_opt, sp))
-}
-
-install_syntax_item : (ResolveEnv, A.SpannedName, Option<A.SpannedName>, ByteSpan) -> ResolveEnv
-install_syntax_item (env, target, alias_opt, sp) = {
-    let local_name = match alias_opt {
-        Some(al) => {
-            let A.SpannedName(w, _, _) = al
-            w
-        }
-        None => {
-            let A.SpannedName(w, _, _) = target
-            w
-        }
-    }
-    push_syntax_entry((env, SyntaxEntry(local_name, sp)))
+    A.ImportSyntax(_, _, _) => env
 }
 
 install_name_item : (ResolveEnv, ID.ModuleSummary, A.SpannedName, Option<A.SpannedName>, ByteSpan) -> ResolveEnv

@@ -380,14 +380,19 @@ name_context (mode, context, caller, step) = match I.equal((mode, 16)) {
     true => A.FreshContext(I.add((I.mul((context_mark(context), 1000000000)), step)))
     false => match I.equal((mode, 17)) {
         true => context
-        false => caller
+        false => generated_caller_context(caller)
     }
 }
+
+generated_caller_context : A.SyntaxContext -> A.SyntaxContext
+generated_caller_context A.SourceContext = A.CallerContext
+generated_caller_context context = context
 
 context_mark : A.SyntaxContext -> Int
 context_mark (A.DefinitionContext(_, mark)) = mark
 context_mark (A.FreshContext(mark)) = mark
 context_mark A.SourceContext = 0
+context_mark A.CallerContext = 0
 
 identifier_text : (A.SyntaxContext, V.RuntimeValue, V.RuntimeValue) -> ServiceOutcome
 identifier_text (context, text, origin) = match text {
@@ -649,16 +654,17 @@ lex_fragment (tokens, span) = T.Lexed(reverse(lex_fragment_acc((tokens, Nil, spa
 
 lex_fragment_acc : (List<A.SurfaceToken>, List<T.Token>, ByteSpan) -> List<T.Token>
 lex_fragment_acc (tokens, acc, span) = match tokens {
-    Nil => Cons(T.Token(T.EndOfFile, span), acc)
+    Nil => Cons(T.Token(T.EndOfFile, span, T.PlainContext), acc)
     Cons(tok, rest) => {
         let A.SurfaceToken(kind, location, context) = tok
-        let parsed = T.ContextToken(kind, location, token_context(context))
+        let parsed = T.Token(kind, location, token_context(context))
         lex_fragment_acc((rest, Cons(parsed, acc), span))
     }
 }
 
 token_context : A.SyntaxContext -> T.TokenContext
 token_context A.SourceContext = T.PlainContext
+token_context A.CallerContext = T.CallerTokenContext
 token_context (A.DefinitionContext(owner, mark)) = T.DefinitionTokenContext(owner, mark)
 token_context (A.FreshContext(mark)) = T.FreshTokenContext(mark)
 

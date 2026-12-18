@@ -94,7 +94,7 @@ capture_tokens (arg, context) = match arg {
         A.SyntaxArgExpr(_, _) => protected_tokens((T.ProtectedExpressionStart, tokens, span, context))
         A.SyntaxArgType(_, _) => protected_tokens((T.ProtectedTypeStart, tokens, span, context))
         A.SyntaxArgPattern(_, _) => protected_tokens((T.ProtectedPatternStart, tokens, span, context))
-        A.SyntaxArgDecl(_, _) => protected_tokens((T.ProtectedDeclarationStart, tokens, span, context))
+        A.SyntaxArgDecl(decl_tokens, decl_span) => protected_tokens((T.ProtectedDeclarationStart, decl_tokens, decl_span, context))
         _ => tokens
     }
     Some(A.SyntaxArgIdent(A.SpannedName(name, span, context))) => Cons(A.SurfaceToken(T.Identifier(name), span, context), Nil)

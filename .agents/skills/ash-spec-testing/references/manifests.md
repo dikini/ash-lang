@@ -122,7 +122,7 @@ Add to the same `property` request object:
 - `cases`: up to 256 generated attempts.
 - `boundary`: up to 256 explicit cases (evaluated before generated attempts).
 - `shrink_steps`: up to 2,048 shrink attempts.
-- `work_limit`: up to 10,000,000 work units per case.
+- `work_limit`: up to 40,000,000 work units per case.
 
 ## Native-Provider CLI Handoff
 

@@ -44,7 +44,12 @@ stage1/
 │   │   └── loader.ash       # Effect-polymorphic `@std.sys.fs` module loader and pipeline driver
 │   ├── expand/
 │   │   ├── syntax_env.ash   # Immutable `MatcherEnv` and header-time syntax selection checks
-│   │   └── expand.ash       # Pre-resolution template expansion and procedural-transformer gate
+│   │   ├── expand.ash       # Pre-resolution template and procedural syntax expansion
+│   │   ├── compiled.ash     # Checked syntax exports and transformer admission
+│   │   ├── transformer_core.ash # Validated transformer helper closure
+│   │   ├── template.ash     # Template substitution and protected captures
+│   │   ├── host.ash         # Invocation-owned compiler syntax services
+│   │   └── host_tokens.ash  # Syntax token operations and lexical validation
 │   ├── resolve/
 │   │   ├── ids.ash          # Stable front-end IDs, `ModuleSummary`, and `@builtin.*` views
 │   │   ├── resolved.ash     # Spanned `ResolvedModule` and structured `ResolveDiagnostic`
@@ -179,6 +184,18 @@ for conversion bounds, unsigned arithmetic, and value formatting. The
 [Tier-3 fixture](../tests/fixtures/std-tier3/entry.ash) also exercises these
 operations through `@std.crypto.sha256`. See
 [TASK-0108](../docs/tasks/TASK-0108-stage-1-u32-for-sha256.md).
+
+Stage-1 executes checked imported procedural transformers before ordinary name
+resolution. The selected matcher environment is shared by body parsing,
+expansion and source-name reservation. The generated result passes through
+ordinary resolution and checking. Run the focused syntax parity checks with:
+
+```bash
+python3 stage1/scripts/test_run_parity.py --oracle ash-diff --group syntax
+```
+
+See [TASK-0109](../docs/tasks/TASK-0109-stage-1-procedural-syntax.md) for the
+verified syntax coverage and remaining compiler gaps.
 
 Parsing preserves every lexer token, including end of input. Missing forms and
 errors remain in the concrete tree. `Parsed` retains lexical and structured

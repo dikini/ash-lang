@@ -214,6 +214,7 @@ runtime failure code. For example, `fixture.json` can contain:
 
 Use `{"kind": "failure", "reason": "runtime.work-budget-exhausted"}` as the
 expected observation to check bounded execution. `ash test` emits JSON.
+Fixture work limits range from 1 to 40,000,000 evaluator work units.
 Target execution starts on this explicit request. Compiler syntax
 transformers retain their compile-time boundary.
 
@@ -324,7 +325,7 @@ oracle, seed, generator, boundary cases and limits. A provider body edit
 changes the executable revision. Test outcomes carry no proof authority.
 
 Requests can specify up to 256 generated attempts, 256 boundary cases,
-2,048 shrink attempts and 10,000,000 work units per case. The runner
+2,048 shrink attempts and 40,000,000 work units per case. The runner
 keeps receipts and reusable results until the result directory is removed.
 
 ## Known checker issue with opaque logical sorts

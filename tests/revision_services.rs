@@ -298,6 +298,74 @@ fn explicit_test_replay_retains_the_derived_revision() {
 }
 
 #[test]
+fn specification_tests_admit_the_shared_work_limit_boundary() {
+    use ash::driver::services::SpecTestRequest;
+
+    let dir = workspace();
+    fs::write(
+        dir.join("provider.ash"),
+        "pub identity : Int -> Int ensures result = result\nidentity value = value\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.ash"),
+        "import provider as P\nmain : Unit -> Int\nmain () = P.identity 42\n",
+    )
+    .unwrap();
+    let mut service = CompilerServices::new(dir.clone(), Vec::new(), None)
+        .unwrap()
+        .with_result_dir(dir.join("results"));
+    let cancel = AtomicBool::new(false);
+    let skeleton = service.check_skeleton(SkeletonRequest::new("main.ash".into()), &cancel);
+    assert_eq!(skeleton.status, Status::Checked);
+    let revision = skeleton.revision.unwrap();
+
+    for (work_limit, fixture_status, property_status) in [
+        (0, Status::InvalidRequest, Status::Failed),
+        (40_000_000, Status::Checked, Status::Checked),
+        (40_000_001, Status::InvalidRequest, Status::Failed),
+    ] {
+        let fixture = serde_json::json!({
+            "kind": "fixture", "work_limit": work_limit,
+            "expected": {"kind": "result", "value": "42", "value_type": "Int"}
+        });
+        let property = serde_json::json!({
+            "kind": "property", "work_limit": work_limit,
+            "property": {"kind": "contract", "declaration": "provider.identity"},
+            "subject": "provider.identity",
+            "generator": {"kind": "samples", "values": [{"kind": "int", "value": "42"}]},
+            "shrinker": "none", "seed": "0000000000000001", "cases": 1
+        });
+        for (request, expected) in [(fixture, fixture_status), (property, property_status)] {
+            let report = service.run_spec_test(
+                SpecTestRequest {
+                    revision: revision.clone(),
+                    replay: None,
+                    spec: serde_json::from_value(request).unwrap(),
+                },
+                &cancel,
+            );
+            assert_eq!(report.status, expected, "{:?}", report.diagnostics);
+            match expected {
+                Status::Checked => assert_eq!(report.test.unwrap()["status"], "passed"),
+                Status::InvalidRequest => {
+                    assert_eq!(report.test.unwrap()["status"], "invalid_request");
+                }
+                Status::Failed => {
+                    assert_eq!(report.diagnostics[0]["reason"], "service.property");
+                    assert_eq!(
+                        report.diagnostics[0]["detail"],
+                        "property request exceeds execution limits"
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn property_observes_finite_data_and_refuses_a_cyclic_result_before_the_oracle() {
     use ash::driver::services::SpecTestRequest;
 

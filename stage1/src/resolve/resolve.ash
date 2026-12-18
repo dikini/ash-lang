@@ -7,6 +7,7 @@ import @std.text.format (int_to_string)
 import @stage1.lex.token as TK
 import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
+import @stage1.expand.syntax_env as SE
 import @stage1.resolve.ids as ID
 import @stage1.resolve.resolved as R
 import @stage1.resolve.env as E
@@ -34,19 +35,20 @@ type PreDecl =
 /// Resolves an expanded, recovery-free `SurfaceModule` against explicit dependency summaries plus compiler-owned `@builtin.*` summaries.
 pub resolve_module : (ID.ModuleId, A.SurfaceModule, List<String>, List<ID.ModuleSummary>) -> R.ResolveOutcome
 resolve_module (mod_id, surface, current_dir, dep_summaries) = {
-    let (outcome, _) = resolve_module_scoped((mod_id, surface, current_dir, dep_summaries, Nil, false))
+    let (outcome, _) = resolve_module_scoped((mod_id, surface, current_dir, dep_summaries, Nil, false, SE.empty_matcher_env ()))
     outcome
 }
 
 /// Resolves expanded names and returns the defining module's predeclared view.
-pub resolve_module_with_syntax : (ID.ModuleId, A.SurfaceModule, List<String>, List<ID.ModuleSummary>, List<E.DefinitionView>) -> (R.ResolveOutcome, E.DefinitionView)
-resolve_module_with_syntax (mod_id, surface, current_dir, dep_summaries, definitions) = resolve_module_scoped((mod_id, surface, current_dir, dep_summaries, definitions, true))
+pub resolve_module_with_syntax : (ID.ModuleId, A.SurfaceModule, List<String>, List<ID.ModuleSummary>, List<E.DefinitionView>, SE.MatcherEnv) -> (R.ResolveOutcome, E.DefinitionView)
+resolve_module_with_syntax (mod_id, surface, current_dir, dep_summaries, definitions, matcher) = resolve_module_scoped((mod_id, surface, current_dir, dep_summaries, definitions, true, matcher))
 
-resolve_module_scoped : (ID.ModuleId, A.SurfaceModule, List<String>, List<ID.ModuleSummary>, List<E.DefinitionView>, Bool) -> (R.ResolveOutcome, E.DefinitionView)
-resolve_module_scoped (mod_id, surface, current_dir, dep_summaries, definitions, use_views) = {
+resolve_module_scoped : (ID.ModuleId, A.SurfaceModule, List<String>, List<ID.ModuleSummary>, List<E.DefinitionView>, Bool, SE.MatcherEnv) -> (R.ResolveOutcome, E.DefinitionView)
+resolve_module_scoped (mod_id, surface, current_dir, dep_summaries, definitions, use_views, matcher) = {
     let A.SurfaceModule(header, decls, sp) = surface
     let all_summaries = append((dep_summaries, ID.builtin_summaries ()))
-    let env0 = E.install_header_imports((E.empty_env(mod_id), header, current_dir, all_summaries))
+    let reserved = E.with_matcher_reservations((E.empty_env(mod_id), matcher))
+    let env0 = E.install_header_imports((reserved, header, current_dir, all_summaries))
     let (pre_decls, env1, c1) = allocate_decls((decls, env0, init_counters (), Nil))
     let view = E.definition_view(env1)
     let env_with_views = match use_views {
@@ -804,7 +806,16 @@ resolve_var_expr (ref, env, c) = match ref {
 }
 
 resolve_unqualified_term : (A.SpannedName, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
-resolve_unqualified_term (lookup_name, env, c) = {
+resolve_unqualified_term (lookup_name, env, c) = match E.written_term_conflict((env, lookup_name)) {
+    Some(diag) => {
+        let A.SpannedName(_, span, _) = lookup_name
+        (R.RExprUnit(span), E.add_diag((env, diag)), c)
+    }
+    None => resolve_unreserved_term((lookup_name, env, c))
+}
+
+resolve_unreserved_term : (A.SpannedName, E.ResolveEnv, Counters) -> (R.ResolvedExpr, E.ResolveEnv, Counters)
+resolve_unreserved_term (lookup_name, env, c) = {
     let A.SpannedName(w, sp, _) = lookup_name
     match E.lookup_named_term((env, lookup_name)) {
         None => (R.RExprUnit(sp), E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-name", sp, Nil, w))), c)

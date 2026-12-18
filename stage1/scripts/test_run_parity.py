@@ -284,6 +284,91 @@ VISIBILITY_CASES = {
     ),
 }
 
+MATCHER_FORMS = """pub syntax wrap $value:expr => {
+    $value
+}
+pub syntax infix (pair) $left:expr !!! $right:expr => {
+    ($left, $right)
+}
+pub syntax declaration: (item) $name:ident => {
+    pub $name : Unit -> Int
+    $name () = 1
+}
+"""
+
+TOKEN_COPY_FORMS = """import @builtin.compiler.syntax as Syntax
+pub syntax copy $value:expr => using expand
+expand : Syntax.Input -> Syntax.MacroResult ! {Syntax.Ops}
+expand input = match Syntax.capture(input, 0) {
+    Syntax.Captured(Syntax.ExpressionCapture(value)) => expose(Syntax.expression_syntax(value), Syntax.invocation_origin(input))
+    _ => Syntax.Rejected(Syntax.MacroDiagnostic("capture", Syntax.invocation_origin(input), Syntax.NoOrigins))
+}
+expose : (Syntax.Syntax, Syntax.Origin) -> Syntax.MacroResult ! {Syntax.Ops}
+expose (tree, origin) = match tree {
+    Syntax.Syntax(Syntax.MoreNodes(Syntax.TokenNode(token, token_origin), Syntax.NoNodes)) => copy_token((token, token_origin))
+    _ => Syntax.Rejected(Syntax.MacroDiagnostic("shape", origin, Syntax.NoOrigins))
+}
+copy_token : (Syntax.Token, Syntax.Origin) -> Syntax.MacroResult ! {Syntax.Ops}
+copy_token (token, origin) = match Syntax.make_token(Syntax.token_kind(token), Syntax.token_spelling(token)) {
+    Syntax.MadeToken(copied) => Syntax.Expanded(Syntax.Syntax(Syntax.MoreNodes(Syntax.TokenNode(copied, origin), Syntax.NoNodes)))
+    Syntax.InvalidToken => Syntax.Rejected(Syntax.MacroDiagnostic("spelling", origin, Syntax.NoOrigins))
+}
+"""
+
+SYNTAX_CASES = {
+    "reserved-local-binder": (
+        "import matcher_forms (syntax wrap)\nmain : Unit -> Int\nmain () = {\n    let wrap = 7\n    42\n}\n",
+        "resolve.import-conflict",
+    ),
+    "reserved-parameter-binder": (
+        "import matcher_forms (syntax wrap)\nf : Int -> Int\nf wrap = 42\nmain : Unit -> Int\nmain () = f 7\n",
+        "resolve.import-conflict",
+    ),
+    "renamed-matcher": (
+        "import matcher_forms (syntax wrap as choose)\nmain : Unit -> Int\nmain () = {\n    let wrap = 42\n    choose wrap\n}\n",
+        "42 : Int",
+    ),
+    "infix-selector-term": (
+        "import matcher_forms (syntax pair)\npair : Unit -> Int\npair () = 42\nmain : Unit -> Int\nmain () = pair ()\n",
+        "42 : Int",
+    ),
+    "source-reserved-reference": (
+        "import matcher_forms (syntax item)\nmain : Unit -> Int\nmain () = item\n",
+        "resolve.import-conflict",
+    ),
+    "constructed-caller-reserved-name": (
+        "import matcher_forms (syntax item)\nimport syntax_constructed_ops (syntax bind_caller)\n"
+        "main : Unit -> Int\nmain () = bind_caller 0 in 42\n",
+        "42 : Int",
+    ),
+    "captured-written-reserved-name": (
+        "import matcher_forms (syntax item)\nimport syntax_constructed_ops (syntax bind_caller)\n"
+        "main : Unit -> Int\nmain () = bind_caller 0 in item\n",
+        "resolve.import-conflict",
+    ),
+    "captured-string-token-spelling": (
+        "import token_copy_forms (syntax copy)\nmain : Unit -> String\n"
+        + r'main () = copy "é\r\n\t\0\"\\世界"' + "\n",
+        r'"e\u{301}\r\n\t\0\"\\世界" : String',
+    ),
+}
+
+DECLARATION_CAPTURES = (
+    "declaration-capture/main.ash",
+    "declaration-service/parse/handled.ash",
+    "declaration-service/parse/no-expansion.ash",
+    "declaration-service/parse/node.ash",
+    "declaration-service/parse/plain.ash",
+    "declaration-service/parse/quoted-inspect.ash",
+    "declaration-service/parse/type-invalid.ash",
+    "declaration-service/parse/unresolved.ash",
+    "declaration-service/quote/emitted.ash",
+    "declaration-service/quote/source_control.ash",
+    "declaration-service/repeated/declaration.ash",
+    "declaration-service/repeated/nested.ash",
+    "derive-source-forward/main.ash",
+)
+
 ORDINARY_MISMATCH = """convert : Int -> Int
 convert value = value
 main : Unit -> Int
@@ -341,11 +426,41 @@ def observe(argv, path):
     return json.loads(subprocess.check_output([*argv, path], cwd=ROOT, text=True))
 
 
+def check_declaration_captures(oracle, candidate):
+    fixtures = Path("tests/fixtures/surface-macros")
+    for name in DECLARATION_CAPTURES:
+        path = fixtures / name
+        expected = observe([oracle, "oracle", "run"], path)
+        actual = observe([candidate, "run"], path)
+        assert expected["exit_code"] == 0 and expected["stdout"] == "42 : Int", expected
+        assert actual == expected, (path, expected, actual)
+        print(f"PASS {name}")
+
+    for name in ("empty", "two"):
+        path = fixtures / "declaration-service/parse" / (name + ".ash")
+        expected = observe([oracle, "oracle", "run"], path)
+        actual = observe([candidate, "run"], path)
+        assert expected["exit_code"] == actual["exit_code"] == 1, (expected, actual)
+        assert expected["stdout"] == actual["stdout"] == "", (expected, actual)
+        # Both stages reject at the same origin; the current parser reasons differ.
+        assert actual["diagnostics"] == [dict(expected["diagnostics"][0], reason="parse.expected-form")], (expected, actual)
+        assert expected["diagnostics"][0]["reason"] == "parse.unexpected-token", expected
+        print(f"PASS declaration-parse-{name}")
+
+    rejected = subprocess.run(
+        [candidate, "run", "--message-format", "human", fixtures / "entry_reject_ops.ash"],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    assert rejected.returncode == 1, rejected
+    assert "expected a positive value" in rejected.stdout and "reason: syntax.rejected" in rejected.stdout, rejected.stdout
+    print("PASS authored-syntax-rejection")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oracle", default="ash-diff")
     parser.add_argument("--candidate", default=str(ASH1))
-    parser.add_argument("--group", choices=("entry", "pattern", "evidence", "observation", "u32", "visibility", "human"))
+    parser.add_argument("--group", choices=("entry", "pattern", "evidence", "observation", "u32", "visibility", "syntax", "human"))
     args = parser.parse_args()
     groups = {
         "entry": ENTRY_CASES,
@@ -354,6 +469,7 @@ def main():
         "observation": OBSERVATION_CASES,
         "u32": U32_CASES,
         "visibility": VISIBILITY_CASES,
+        "syntax": SYNTAX_CASES,
         "human": {},
     }
     cases = groups[args.group] if args.group else {
@@ -363,6 +479,11 @@ def main():
     with TemporaryDirectory() as directory:
         root = Path(directory)
         (root / "dep.ash").write_text("pub main : Unit -> Int\nmain () = 99\n")
+        (root / "matcher_forms.ash").write_text(MATCHER_FORMS)
+        (root / "token_copy_forms.ash").write_text(TOKEN_COPY_FORMS)
+        (root / "syntax_constructed_ops.ash").write_text(
+            (ROOT / "tests/fixtures/surface-macros/syntax_constructed_ops.ash").read_text()
+        )
         (root / "events.ash").write_text("pub index event R\npub index event S\n")
         (root / "event_facade.ash").write_text("pub import events (R as Renamed)\n")
         (root / "trace_provider.ash").write_text(
@@ -404,6 +525,8 @@ def main():
                 print(f"PASS {name}")
         if args.group in (None, "human"):
             check_human(args.candidate, root)
+        if args.group in (None, "syntax"):
+            check_declaration_captures(args.oracle, args.candidate)
     if failures:
         raise SystemExit(1)
 

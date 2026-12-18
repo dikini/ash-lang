@@ -67,10 +67,13 @@ cases. The curated run corpus matched 17 of 23.
 The [TASK-0108 checkpoint](tasks/TASK-0108-stage-1-u32-for-sha256.md#progress)
 adds the Stage-1 `U32` conversions, division, and remainder that
 [`@std.crypto.sha256`](../libraries/std/crypto/sha256.ash) uses in
-`std-tier3/entry`. That case now matches exactly, bringing the curated
-run corpus to 18 of 23. [TASK-0109](tasks/TASK-0109-stage-1-procedural-syntax.md)
-tracks the five remaining divergences, which require checking and running
-procedural transformers during expansion. The
+`std-tier3/entry`. That case matched exactly, bringing the curated run corpus
+to 18 of 23. [TASK-0109](tasks/TASK-0109-stage-1-procedural-syntax.md)
+adds checking and execution of procedural transformers during expansion. The
+curated run corpus now matches all 23 cases against Stage-0 `0.1.4`, and the
+lexer, parser and concrete-tree corpora each retain all 767 matches. The
+[broader syntax replay](tasks/TASK-0109-stage-1-procedural-syntax.md#broader-stage-1-syntax-work)
+records remaining gaps outside the curated corpus. The
 [differential testing guide](tools/differential-testing.md#same-spelled-trace-events)
 records the intentional diagnostic differences.
 
