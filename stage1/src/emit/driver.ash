@@ -39,92 +39,103 @@ build_usage_err () = Err("usage: ash1 build [--manifest path] [--root name=path]
 
 /// Parses `ash1 build` subcommand arguments into a `BuildSpec`.
 pub parse_build_args : List<String> -> Result<String, BuildSpec>
-parse_build_args args = parse_build_loop((args, None, None, Nil, false, None, Nil))
+parse_build_args args = parse_build_loop((args, BuildSpec(None, None, Nil, false, None, Nil)))
 
-parse_build_loop : (List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Option<String>, List<String>) -> Result<String, BuildSpec>
-parse_build_loop (args, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs) = match args {
-    Nil => Ok(BuildSpec(path_opt, manifest_opt, reverse(roots), deny_assumed, out_opt, reverse(nlibs)))
-    Cons(arg, rest) => parse_build_flag((arg, rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs))
+parse_build_loop : (List<String>, BuildSpec) -> Result<String, BuildSpec>
+parse_build_loop (args, spec) = match args {
+    Nil => {
+        let BuildSpec(p, m, rs, da, o, nl) = spec
+        Ok(BuildSpec(p, m, reverse(rs), da, o, reverse(nl)))
+    }
+    Cons(arg, rest) => parse_build_flag((arg, rest, spec))
 }
 
-parse_build_manifest_arg : (List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Option<String>, List<String>) -> Result<String, BuildSpec>
-parse_build_manifest_arg (rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs) = match (manifest_opt, rest) {
-    (None, Cons(mpath, r2)) => parse_build_loop((r2, path_opt, Some(mpath), roots, deny_assumed, out_opt, nlibs))
-    _ => build_usage_err ()
-}
-
-parse_build_root_arg : (List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Option<String>, List<String>) -> Result<String, BuildSpec>
-parse_build_root_arg (rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs) = match rest {
-    Nil => build_usage_err ()
-    Cons(spec, r2) => match parse_root_spec_str(spec) {
-        Some(rc) => parse_build_loop((r2, path_opt, manifest_opt, Cons(rc, roots), deny_assumed, out_opt, nlibs))
+parse_build_root : (List<String>, BuildSpec) -> Result<String, BuildSpec>
+parse_build_root (rest, BuildSpec(p, m, rs, da, o, nl)) = match rest {
+    Cons(sp, r2) => match parse_root_spec_str(sp) {
+        Some(rc) => parse_build_loop((r2, BuildSpec(p, m, Cons(rc, rs), da, o, nl)))
         None => build_usage_err ()
     }
-}
-
-parse_build_backend_arg : (List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Option<String>, List<String>) -> Result<String, BuildSpec>
-parse_build_backend_arg (rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs) = match rest {
     Nil => build_usage_err ()
-    Cons(b, r2) => match S.equal((b, "standalone")) {
-        true => parse_build_loop((r2, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs))
-        false => build_usage_err ()
+}
+
+parse_build_flag : (String, List<String>, BuildSpec) -> Result<String, BuildSpec>
+parse_build_flag (arg, rest, spec) = {
+    let BuildSpec(p, m, rs, da, o, nl) = spec
+    match S.equal((arg, "--manifest")) {
+        true => match (m, rest) {
+            (None, Cons(mp, r2)) => parse_build_loop((r2, BuildSpec(p, Some(mp), rs, da, o, nl)))
+            _ => build_usage_err ()
+        }
+        false => match S.equal((arg, "--root")) {
+            true => parse_build_root((rest, spec))
+            false => parse_build_flag_2((arg, rest, spec))
+        }
     }
 }
 
-parse_build_flag : (String, List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Option<String>, List<String>) -> Result<String, BuildSpec>
-parse_build_flag (arg, rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs) = match S.equal((arg, "--manifest")) {
-    true => parse_build_manifest_arg((rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs))
-    false => match S.equal((arg, "--root")) {
-        true => parse_build_root_arg((rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs))
-        false => parse_build_flag_2((arg, rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs))
+parse_build_backend : (List<String>, BuildSpec) -> Result<String, BuildSpec>
+parse_build_backend (Cons(b, r2), spec) = match S.equal((b, "standalone")) {
+    true => parse_build_loop((r2, spec))
+    false => build_usage_err ()
+}
+parse_build_backend (Nil, _) = build_usage_err ()
+
+parse_build_flag_2 : (String, List<String>, BuildSpec) -> Result<String, BuildSpec>
+parse_build_flag_2 (arg, rest, spec) = {
+    let BuildSpec(p, m, rs, da, o, nl) = spec
+    match S.equal((arg, "--deny-assumed")) {
+        true => parse_build_loop((rest, BuildSpec(p, m, rs, true, o, nl)))
+        false => match S.equal((arg, "--backend")) {
+            true => parse_build_backend((rest, spec))
+            false => parse_build_flag_3((arg, rest, spec))
+        }
     }
 }
 
-parse_build_flag_2 : (String, List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Option<String>, List<String>) -> Result<String, BuildSpec>
-parse_build_flag_2 (arg, rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs) = match S.equal((arg, "--deny-assumed")) {
-    true => parse_build_loop((rest, path_opt, manifest_opt, roots, true, out_opt, nlibs))
-    false => match S.equal((arg, "--backend")) {
-        true => parse_build_backend_arg((rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs))
-        false => parse_build_flag_3((arg, rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs))
-    }
-}
-
-is_native_lib_flag : String -> Bool
-is_native_lib_flag arg = match S.equal((arg, "--native-lib")) {
-    true => true
-    false => match S.equal((arg, "--native-static")) {
-        true => true
-        false => S.equal((arg, "--native-shared"))
-    }
-}
-
-is_output_flag : String -> Bool
-is_output_flag arg = match S.equal((arg, "-o")) {
-    true => true
-    false => S.equal((arg, "--output"))
-}
-
-parse_build_flag_3 : (String, List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Option<String>, List<String>) -> Result<String, BuildSpec>
-parse_build_flag_3 (arg, rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs) = match is_output_flag(arg) {
-    true => match rest {
-        Cons(op, r2) => parse_build_loop((r2, path_opt, manifest_opt, roots, deny_assumed, Some(op), nlibs))
-        Nil => build_usage_err ()
-    }
-    false => match is_native_lib_flag(arg) {
+parse_build_flag_3 : (String, List<String>, BuildSpec) -> Result<String, BuildSpec>
+parse_build_flag_3 (arg, rest, spec) = {
+    let BuildSpec(p, m, rs, da, o, nl) = spec
+    match S.equal((arg, "-o")) {
         true => match rest {
-            Cons(lp, r2) => parse_build_loop((r2, path_opt, manifest_opt, roots, deny_assumed, out_opt, Cons(lp, nlibs)))
+            Cons(op, r2) => parse_build_loop((r2, BuildSpec(p, m, rs, da, Some(op), nl)))
             Nil => build_usage_err ()
         }
-        false => parse_build_positional((arg, rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs))
+        false => match S.equal((arg, "--output")) {
+            true => match rest {
+                Cons(op, r2) => parse_build_loop((r2, BuildSpec(p, m, rs, da, Some(op), nl)))
+                Nil => build_usage_err ()
+            }
+            false => parse_build_native((arg, rest, spec))
+        }
     }
 }
 
-parse_build_positional : (String, List<String>, Option<String>, Option<String>, List<H.RootConfig>, Bool, Option<String>, List<String>) -> Result<String, BuildSpec>
-parse_build_positional (arg, rest, path_opt, manifest_opt, roots, deny_assumed, out_opt, nlibs) = match B.at((S.to_utf8(arg), 0)) {
+parse_build_native : (String, List<String>, BuildSpec) -> Result<String, BuildSpec>
+parse_build_native (arg, rest, spec) = {
+    let BuildSpec(p, m, rs, da, o, nl) = spec
+    let is_lib = match S.equal((arg, "--native-lib")) {
+        true => true
+        false => match S.equal((arg, "--native-static")) {
+            true => true
+            false => S.equal((arg, "--native-shared"))
+        }
+    }
+    match is_lib {
+        true => match rest {
+            Cons(lp, r2) => parse_build_loop((r2, BuildSpec(p, m, rs, da, o, Cons(lp, nl))))
+            Nil => build_usage_err ()
+        }
+        false => parse_build_pos((arg, rest, spec))
+    }
+}
+
+parse_build_pos : (String, List<String>, BuildSpec) -> Result<String, BuildSpec>
+parse_build_pos (arg, rest, BuildSpec(p, m, rs, da, o, nl)) = match B.at((S.to_utf8(arg), 0)) {
     B.ByteAt(byte) => match I.equal((byte, 45)) {
         true => build_usage_err ()
-        false => match path_opt {
-            None => parse_build_loop((rest, Some(arg), manifest_opt, roots, deny_assumed, out_opt, nlibs))
+        false => match p {
+            None => parse_build_loop((rest, BuildSpec(Some(arg), m, rs, da, o, nl)))
             Some(_) => build_usage_err ()
         }
     }

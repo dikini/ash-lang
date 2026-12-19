@@ -4,7 +4,6 @@ import @builtin.integer as I
 import @builtin.string as S
 import @std.core.ord (Ordering, Lt, compare_int, sub_int)
 import @std.data.list (List, Nil, Cons)
-import @std.text.format (int_to_string)
 import @std.text.string (concat)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
@@ -161,11 +160,47 @@ pack_ctor_tag (ID.ConstructorId(ID.NominalId(ID.ModuleId(mid), nom_ord, is_lex),
     I.add((I.mul((mid, 1000000000)), I.add((I.mul((nom_ord, 10000)), I.add((lex_off, ctor_ord))))))
 }
 
+div10_up : (Int, Int, Int) -> (Int, Int)
+div10_up (rem, d, w) = match compare_int((rem, d)) {
+    Lt => (0, rem)
+    _ => {
+        let (q1, r1) = div10_up((rem, I.mul((d, 2)), I.mul((w, 2))))
+        match compare_int((r1, d)) {
+            Lt => (q1, r1)
+            _ => (I.add((q1, w)), sub_int((r1, d)))
+        }
+    }
+}
+
+digits_bytes_loop : (List<Int>, Bytes) -> Bytes
+digits_bytes_loop (Nil, acc) = acc
+digits_bytes_loop (Cons(b, rest), acc) = match B.append_byte((acc, b)) {
+    B.BytesAppended(next) => digits_bytes_loop((rest, next))
+    B.InvalidByte => acc
+}
+
+int_digits : (Int, List<Int>) -> Bytes
+int_digits (n, acc) = {
+    let (q, r) = div10_up((n, 10, 1))
+    let next = Cons(I.add((48, r)), acc)
+    match I.equal((q, 0)) {
+        true => digits_bytes_loop((next, B.empty ()))
+        false => int_digits((q, next))
+    }
+}
+
+/// Fast `O(log n)` decimal formatting for non-negative `Int` IDs and constructor tags.
+pub int_s : Int -> String
+int_s n = match S.from_utf8(int_digits((n, Nil))) {
+    S.Decoded(s) => s
+    S.InvalidUtf8 => "0"
+}
+
 pub mangle_global : ID.BinderId -> String
-mangle_global (ID.BinderId(ID.ModuleId(mid), ord)) = concat(("@ash_g_", concat((int_to_string(mid), concat(("_", int_to_string(ord)))))))
+mangle_global (ID.BinderId(ID.ModuleId(mid), ord)) = concat(("@ash_g_", concat((int_s(mid), concat(("_", int_s(ord)))))))
 
 pub mangle_builtin : ID.BinderId -> String
-mangle_builtin (ID.BinderId(ID.ModuleId(mid), ord)) = concat(("@ash_bi_", concat((int_to_string(mid), concat(("_", int_to_string(ord)))))))
+mangle_builtin (ID.BinderId(ID.ModuleId(mid), ord)) = concat(("@ash_bi_", concat((int_s(mid), concat(("_", int_s(ord)))))))
 
 pub is_runtime_builtin : ID.BinderId -> Bool
 is_runtime_builtin (ID.BinderId(ID.ModuleId(mid), _)) = match compare_int((mid, 100)) {
@@ -177,13 +212,13 @@ is_runtime_builtin (ID.BinderId(ID.ModuleId(mid), _)) = match compare_int((mid, 
 }
 
 pub mangle_lambda : Int -> String
-mangle_lambda id = concat(("@ash_lam_", int_to_string(id)))
+mangle_lambda id = concat(("@ash_lam_", int_s(id)))
 
 pub reg_name : Int -> String
-reg_name id = concat(("%v", int_to_string(id)))
+reg_name id = concat(("%v", int_s(id)))
 
 pub label_name : Int -> String
-label_name id = concat(("bb", int_to_string(id)))
+label_name id = concat(("bb", int_s(id)))
 
 hex_char : Int -> String
 hex_char n = match B.at((S.to_utf8("0123456789ABCDEF"), n)) {
@@ -203,21 +238,25 @@ div16 (n, q) = match compare_int((n, 16)) {
     _ => div16((sub_int((n, 16)), I.add((q, 1))))
 }
 
-/// Escapes every byte of `bs` as `\XX` for safe LLVM IR `c"..."` constant arrays.
-pub escape_bytes_llvm : Bytes -> String
-escape_bytes_llvm bs = escape_bytes_loop((bs, 0, B.length(bs), Nil))
+/// Appends every byte of `bs` escaped as `\XX` in reversed fragment order onto `acc`.
+pub push_esc_rev : (Bytes, List<String>) -> List<String>
+push_esc_rev (bs, acc) = push_esc_loop((bs, 0, B.length(bs), acc))
 
-escape_bytes_loop : (Bytes, Int, Int, List<String>) -> String
-escape_bytes_loop (bs, idx, len, acc) = match compare_int((idx, len)) {
+push_esc_loop : (Bytes, Int, Int, List<String>) -> List<String>
+push_esc_loop (bs, idx, len, acc) = match compare_int((idx, len)) {
     Lt => match B.at((bs, idx)) {
         B.ByteAt(b) => {
             let (hi, lo) = div16((b, 0))
-            escape_bytes_loop((bs, I.add((idx, 1)), len, Cons(concat(("\\", concat((hex_char(hi), hex_char(lo))))), acc)))
+            push_esc_loop((bs, I.add((idx, 1)), len, Cons(hex_char(lo), Cons(hex_char(hi), Cons("\\", acc)))))
         }
-        B.InvalidIndex => concat_rev((acc, ""))
+        B.InvalidIndex => acc
     }
-    _ => concat_rev((acc, ""))
+    _ => acc
 }
+
+/// Escapes every byte of `bs` as `\XX` for safe LLVM IR `c"..."` constant arrays.
+pub escape_bytes_llvm : Bytes -> String
+escape_bytes_llvm bs = concat_rev((push_esc_rev((bs, Nil)), ""))
 
 concat_rev : (List<String>, String) -> String
 concat_rev (xs, acc) = match xs {
@@ -237,4 +276,4 @@ lines_to_chunks_acc (rev_lines, acc) = match rev_lines {
 
 /// Emits the target triple header and runtime `declare` block for `ash1_rt.c`.
 pub runtime_header_lines : Unit -> List<String>
-runtime_header_lines () = Cons("target triple = \"x86_64-unknown-linux-gnu\"\n%AshCtorMeta = type { i64, ptr, i32 }\n\ndeclare ptr @ash_rt_unit()\ndeclare ptr @ash_rt_bool(i32)\ndeclare ptr @ash_rt_int(i64)\ndeclare ptr @ash_rt_float(double)\ndeclare ptr @ash_rt_string(ptr, i64)\ndeclare ptr @ash_rt_bytes_from_slice({ ptr, i64 })\ndeclare ptr @ash_rt_bytes_ptr(ptr)\ndeclare ptr @ash_rt_ctor0(i64)\ndeclare ptr @ash_rt_ctor1(i64, ptr)\ndeclare ptr @ash_rt_ctor_fn(i64)\ndeclare ptr @ash_rt_tuple_new(i64)\ndeclare void @ash_rt_tuple_set(ptr, i64, ptr)\ndeclare ptr @ash_rt_tuple_get(ptr, i64)\ndeclare ptr @ash_rt_closure(ptr, ptr)\ndeclare ptr @ash_rt_env_new(i64)\ndeclare void @ash_rt_env_set(ptr, i64, ptr)\ndeclare ptr @ash_rt_env_get(ptr, i64)\ndeclare ptr @ash_rt_cell_new()\ndeclare void @ash_rt_cell_set(ptr, ptr)\ndeclare ptr @ash_rt_cell_get(ptr)\ndeclare ptr @ash_rt_scalar_i64(i32, i64)\ndeclare ptr @ash_rt_scalar_u64(i32, i64)\ndeclare i64 @ash_rt_unbox_i64(ptr)\ndeclare i64 @ash_rt_unbox_u64(ptr)\ndeclare i32 @ash_rt_unbox_i32(ptr)\ndeclare i16 @ash_rt_unbox_i16(ptr)\ndeclare i8 @ash_rt_unbox_i8(ptr)\ndeclare double @ash_rt_unbox_f64(ptr)\ndeclare float @ash_rt_unbox_f32(ptr)\ndeclare ptr @ash_rt_addr(ptr)\ndeclare ptr @ash_rt_unbox_addr(ptr)\ndeclare i32 @ash_rt_is_bool(ptr, i32)\ndeclare i32 @ash_rt_is_ctor(ptr, i64)\ndeclare ptr @ash_rt_ctor_payload(ptr)\ndeclare i32 @ash_rt_is_tuple(ptr, i64)\ndeclare ptr @ash_rt_apply(ptr, ptr)\ndeclare void @ash_rt_panic_match()\ndeclare void @ash_rt_panic_hole()\ndeclare ptr @ash_rt_infix_eq(ptr, ptr)\ndeclare ptr @ash_rt_infix_add(ptr, ptr)\ndeclare ptr @ash_rt_infix_mul(ptr, ptr)\ndeclare ptr @ash_rt_infix_div(ptr, ptr)\ndeclare i32 @ash_rt_run_main(i32, ptr, ptr, ptr, i64, ptr)\ndeclare ptr @ash_bi_100_1(ptr, ptr)\ndeclare ptr @ash_bi_100_2(ptr, ptr)\ndeclare ptr @ash_bi_100_3(ptr, ptr)\ndeclare ptr @ash_bi_100_4(ptr, ptr)\ndeclare ptr @ash_bi_101_1(ptr, ptr)\ndeclare ptr @ash_bi_101_2(ptr, ptr)\ndeclare ptr @ash_bi_101_3(ptr, ptr)\ndeclare ptr @ash_bi_101_4(ptr, ptr)\ndeclare ptr @ash_bi_101_5(ptr, ptr)\ndeclare ptr @ash_bi_102_1(ptr, ptr)\ndeclare ptr @ash_bi_102_2(ptr, ptr)\ndeclare ptr @ash_bi_102_3(ptr, ptr)\ndeclare ptr @ash_bi_102_4(ptr, ptr)\ndeclare ptr @ash_bi_103_1(ptr, ptr)\ndeclare ptr @ash_bi_103_2(ptr, ptr)\ndeclare ptr @ash_bi_103_3(ptr, ptr)\ndeclare ptr @ash_bi_104_1(ptr, ptr)\ndeclare ptr @ash_bi_104_2(ptr, ptr)\ndeclare ptr @ash_bi_104_3(ptr, ptr)\ndeclare ptr @ash_bi_104_4(ptr, ptr)\ndeclare ptr @ash_bi_104_5(ptr, ptr)\ndeclare ptr @ash_bi_104_6(ptr, ptr)\ndeclare ptr @ash_bi_104_7(ptr, ptr)\ndeclare ptr @ash_bi_104_8(ptr, ptr)\ndeclare ptr @ash_bi_104_9(ptr, ptr)\ndeclare ptr @ash_bi_104_10(ptr, ptr)\ndeclare ptr @ash_bi_104_11(ptr, ptr)\ndeclare ptr @ash_bi_104_12(ptr, ptr)\ndeclare ptr @ash_bi_104_13(ptr, ptr)\ndeclare ptr @ash_bi_104_14(ptr, ptr)\ndeclare ptr @ash_bi_104_15(ptr, ptr)\ndeclare ptr @ash_bi_104_16(ptr, ptr)\ndeclare ptr @ash_bi_104_17(ptr, ptr)\ndeclare ptr @ash_bi_104_18(ptr, ptr)\ndeclare ptr @ash_bi_104_19(ptr, ptr)\ndeclare ptr @ash_bi_104_20(ptr, ptr)\ndeclare ptr @ash_bi_104_21(ptr, ptr)\ndeclare ptr @ash_bi_104_22(ptr, ptr)\ndeclare ptr @ash_bi_104_23(ptr, ptr)\ndeclare ptr @ash_bi_104_24(ptr, ptr)\ndeclare ptr @ash_bi_104_25(ptr, ptr)\ndeclare ptr @ash_bi_104_26(ptr, ptr)\ndeclare ptr @ash_bi_104_27(ptr, ptr)\ndeclare ptr @ash_bi_104_28(ptr, ptr)\ndeclare ptr @ash_bi_104_29(ptr, ptr)\ndeclare ptr @ash_bi_104_30(ptr, ptr)\ndeclare ptr @ash_bi_104_31(ptr, ptr)\ndeclare ptr @ash_bi_104_32(ptr, ptr)\ndeclare ptr @ash_bi_104_33(ptr, ptr)\ndeclare ptr @ash_bi_104_34(ptr, ptr)\ndeclare ptr @ash_bi_104_35(ptr, ptr)\ndeclare ptr @ash_bi_104_36(ptr, ptr)\ndeclare ptr @ash_bi_104_37(ptr, ptr)\ndeclare ptr @ash_bi_104_38(ptr, ptr)\ndeclare ptr @ash_bi_104_39(ptr, ptr)\ndeclare ptr @ash_bi_104_40(ptr, ptr)\ndeclare ptr @ash_bi_104_41(ptr, ptr)\ndeclare ptr @ash_bi_104_42(ptr, ptr)\ndeclare ptr @ash_bi_104_43(ptr, ptr)\ndeclare ptr @ash_bi_104_44(ptr, ptr)\ndeclare ptr @ash_bi_104_45(ptr, ptr)\n\n", Nil)
+runtime_header_lines () = Cons("source_filename = \"ash.ll\"\ntarget triple = \"x86_64-unknown-linux-gnu\"\n%AshCtorMeta = type { i64, ptr, i32 }\n\ndeclare ptr @ash_rt_unit()\ndeclare ptr @ash_rt_bool(i32)\ndeclare ptr @ash_rt_int(i64)\ndeclare ptr @ash_rt_float(double)\ndeclare ptr @ash_rt_string(ptr, i64)\ndeclare ptr @ash_rt_bytes_from_slice({ ptr, i64 })\ndeclare ptr @ash_rt_bytes_ptr(ptr)\ndeclare ptr @ash_rt_ctor0(i64)\ndeclare ptr @ash_rt_ctor1(i64, ptr)\ndeclare ptr @ash_rt_ctor_fn(i64)\ndeclare ptr @ash_rt_tuple_new(i64)\ndeclare void @ash_rt_tuple_set(ptr, i64, ptr)\ndeclare ptr @ash_rt_tuple_get(ptr, i64)\ndeclare ptr @ash_rt_closure(ptr, ptr)\ndeclare ptr @ash_rt_env_new(i64)\ndeclare void @ash_rt_env_set(ptr, i64, ptr)\ndeclare ptr @ash_rt_env_get(ptr, i64)\ndeclare ptr @ash_rt_cell_new()\ndeclare void @ash_rt_cell_set(ptr, ptr)\ndeclare ptr @ash_rt_cell_get(ptr)\ndeclare ptr @ash_rt_scalar_i64(i32, i64)\ndeclare ptr @ash_rt_scalar_u64(i32, i64)\ndeclare i64 @ash_rt_unbox_i64(ptr)\ndeclare i64 @ash_rt_unbox_u64(ptr)\ndeclare i32 @ash_rt_unbox_i32(ptr)\ndeclare i16 @ash_rt_unbox_i16(ptr)\ndeclare i8 @ash_rt_unbox_i8(ptr)\ndeclare double @ash_rt_unbox_f64(ptr)\ndeclare float @ash_rt_unbox_f32(ptr)\ndeclare ptr @ash_rt_addr(ptr)\ndeclare ptr @ash_rt_unbox_addr(ptr)\ndeclare i32 @ash_rt_is_bool(ptr, i32)\ndeclare i32 @ash_rt_is_ctor(ptr, i64)\ndeclare ptr @ash_rt_ctor_payload(ptr)\ndeclare i32 @ash_rt_is_tuple(ptr, i64)\ndeclare ptr @ash_rt_apply(ptr, ptr)\ndeclare void @ash_rt_panic_match()\ndeclare void @ash_rt_panic_hole()\ndeclare ptr @ash_rt_infix_eq(ptr, ptr)\ndeclare ptr @ash_rt_infix_add(ptr, ptr)\ndeclare ptr @ash_rt_infix_mul(ptr, ptr)\ndeclare ptr @ash_rt_infix_div(ptr, ptr)\ndeclare i32 @ash_rt_run_main(i32, ptr, ptr, ptr, i64, ptr)\ndeclare ptr @ash_bi_100_1(ptr, ptr)\ndeclare ptr @ash_bi_100_2(ptr, ptr)\ndeclare ptr @ash_bi_100_3(ptr, ptr)\ndeclare ptr @ash_bi_100_4(ptr, ptr)\ndeclare ptr @ash_bi_101_1(ptr, ptr)\ndeclare ptr @ash_bi_101_2(ptr, ptr)\ndeclare ptr @ash_bi_101_3(ptr, ptr)\ndeclare ptr @ash_bi_101_4(ptr, ptr)\ndeclare ptr @ash_bi_101_5(ptr, ptr)\ndeclare ptr @ash_bi_102_1(ptr, ptr)\ndeclare ptr @ash_bi_102_2(ptr, ptr)\ndeclare ptr @ash_bi_102_3(ptr, ptr)\ndeclare ptr @ash_bi_102_4(ptr, ptr)\ndeclare ptr @ash_bi_103_1(ptr, ptr)\ndeclare ptr @ash_bi_103_2(ptr, ptr)\ndeclare ptr @ash_bi_103_3(ptr, ptr)\ndeclare ptr @ash_bi_104_1(ptr, ptr)\ndeclare ptr @ash_bi_104_2(ptr, ptr)\ndeclare ptr @ash_bi_104_3(ptr, ptr)\ndeclare ptr @ash_bi_104_4(ptr, ptr)\ndeclare ptr @ash_bi_104_5(ptr, ptr)\ndeclare ptr @ash_bi_104_6(ptr, ptr)\ndeclare ptr @ash_bi_104_7(ptr, ptr)\ndeclare ptr @ash_bi_104_8(ptr, ptr)\ndeclare ptr @ash_bi_104_9(ptr, ptr)\ndeclare ptr @ash_bi_104_10(ptr, ptr)\ndeclare ptr @ash_bi_104_11(ptr, ptr)\ndeclare ptr @ash_bi_104_12(ptr, ptr)\ndeclare ptr @ash_bi_104_13(ptr, ptr)\ndeclare ptr @ash_bi_104_14(ptr, ptr)\ndeclare ptr @ash_bi_104_15(ptr, ptr)\ndeclare ptr @ash_bi_104_16(ptr, ptr)\ndeclare ptr @ash_bi_104_17(ptr, ptr)\ndeclare ptr @ash_bi_104_18(ptr, ptr)\ndeclare ptr @ash_bi_104_19(ptr, ptr)\ndeclare ptr @ash_bi_104_20(ptr, ptr)\ndeclare ptr @ash_bi_104_21(ptr, ptr)\ndeclare ptr @ash_bi_104_22(ptr, ptr)\ndeclare ptr @ash_bi_104_23(ptr, ptr)\ndeclare ptr @ash_bi_104_24(ptr, ptr)\ndeclare ptr @ash_bi_104_25(ptr, ptr)\ndeclare ptr @ash_bi_104_26(ptr, ptr)\ndeclare ptr @ash_bi_104_27(ptr, ptr)\ndeclare ptr @ash_bi_104_28(ptr, ptr)\ndeclare ptr @ash_bi_104_29(ptr, ptr)\ndeclare ptr @ash_bi_104_30(ptr, ptr)\ndeclare ptr @ash_bi_104_31(ptr, ptr)\ndeclare ptr @ash_bi_104_32(ptr, ptr)\ndeclare ptr @ash_bi_104_33(ptr, ptr)\ndeclare ptr @ash_bi_104_34(ptr, ptr)\ndeclare ptr @ash_bi_104_35(ptr, ptr)\ndeclare ptr @ash_bi_104_36(ptr, ptr)\ndeclare ptr @ash_bi_104_37(ptr, ptr)\ndeclare ptr @ash_bi_104_38(ptr, ptr)\ndeclare ptr @ash_bi_104_39(ptr, ptr)\ndeclare ptr @ash_bi_104_40(ptr, ptr)\ndeclare ptr @ash_bi_104_41(ptr, ptr)\ndeclare ptr @ash_bi_104_42(ptr, ptr)\ndeclare ptr @ash_bi_104_43(ptr, ptr)\ndeclare ptr @ash_bi_104_44(ptr, ptr)\ndeclare ptr @ash_bi_104_45(ptr, ptr)\n\n", Nil)

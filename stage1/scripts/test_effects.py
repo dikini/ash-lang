@@ -2,6 +2,7 @@
 """Verify handler selection and effect admission through the native Stage-1 CLI."""
 
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -9,7 +10,7 @@ from resource_accounting import ResourceLog, sha256, tool_identity
 
 
 ROOT = Path(__file__).resolve().parents[2]
-ASH1 = ROOT / "stage1/scripts/ash1"
+ASH1 = Path(os.environ.get("ASH1_BIN", str(ROOT / "stage1/scripts/ash1"))).resolve()
 
 FIXED = """interface IPass<H, E, A> {
     pass : (H, E) -> A

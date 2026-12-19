@@ -84,7 +84,7 @@ typedef struct {
     uint32_t is_newtype;
 } AshCtorMeta;
 
-/* --- Fast 4 MB bump arena allocator --- */
+/* --- Fast 4 MB bump arena allocator (for raw immutable bytes) --- */
 #define ASH_ARENA_CHUNK (4u * 1024u * 1024u)
 
 typedef struct AshArena {
@@ -97,6 +97,112 @@ typedef struct AshArena {
 static AshArena *g_arena = NULL;
 static int g_argc = 0;
 static char **g_argv = NULL;
+
+/* --- Temporary Stage-1 bootstrap mark-and-sweep GC (TASK-0117) ---
+ * NOTE: This is NOT Ash's memory model. Long-term Ash uses lexically scoped
+ * regions/arenas with GC and reference counting strictly opt-in. This minimal
+ * zero-dependency collector exists solely so Stage-1's bootstrap binaries
+ * (`ash2`/`ash3`) can self-host inside host RAM before region/arena lowering
+ * is implemented in a later stage.
+ */
+extern char __bss_start[];
+extern char _end[];
+
+#define ASH_VAL_SLAB_CAP 65536u /* 64K * 32B = 2 MB per slab */
+#define ASH_TUP4_SLAB_CAP 65536u /* 64K * 32B = 2 MB per slab */
+#define ASH_GC_MIN_THRESHOLD (128u * 1024u * 1024u)
+
+typedef struct AshValSlab {
+    struct AshValSlab *next;
+    AshVal vals[ASH_VAL_SLAB_CAP];
+    uint8_t mark[ASH_VAL_SLAB_CAP];
+} AshValSlab;
+
+typedef struct AshTup4Slab {
+    struct AshTup4Slab *next;
+    AshVal *elems[ASH_TUP4_SLAB_CAP][4];
+    uint8_t mark[ASH_TUP4_SLAB_CAP];
+} AshTup4Slab;
+
+typedef struct {
+    uintptr_t base;
+    uintptr_t end;
+    void *slab;
+} AshSlabEntry;
+
+typedef struct AshLargeTup {
+    struct AshLargeTup *next;
+    size_t len;
+    uint8_t mark;
+    AshVal *elems[];
+} AshLargeTup;
+
+typedef struct AshFreeNode {
+    struct AshFreeNode *next;
+} AshFreeNode;
+
+static void *g_stack_base = NULL;
+static AshValSlab *g_val_slabs = NULL;
+static AshSlabEntry *g_val_idx = NULL;
+static size_t g_val_idx_len = 0;
+static size_t g_val_idx_cap = 0;
+static uintptr_t g_val_min = UINTPTR_MAX;
+static uintptr_t g_val_max = 0;
+
+static AshTup4Slab *g_tup4_slabs = NULL;
+static AshSlabEntry *g_tup4_idx = NULL;
+static size_t g_tup4_idx_len = 0;
+static size_t g_tup4_idx_cap = 0;
+
+static AshLargeTup *g_large_tups = NULL;
+static AshFreeNode *g_val_free = NULL;
+static AshFreeNode *g_tup4_free = NULL;
+static size_t g_gc_bytes_since = 0;
+static size_t g_gc_threshold = ASH_GC_MIN_THRESHOLD;
+static size_t g_gc_collections = 0;
+static size_t g_gc_live_bytes = 0;
+static size_t g_gc_in_progress = 0;
+static AshVal **g_mark_stack = NULL;
+static size_t g_mark_sp = 0;
+static size_t g_mark_cap = 0;
+
+static void ash_slab_idx_insert(AshSlabEntry **arr, size_t *len, size_t *cap, uintptr_t base, uintptr_t end, void *slab) {
+    if (*len >= *cap) {
+        size_t ncap = *cap == 0 ? 64u : *cap * 2u;
+        AshSlabEntry *na = (AshSlabEntry *)realloc(*arr, ncap * sizeof(AshSlabEntry));
+        if (na == NULL) {
+            fprintf(stderr, "ash1_rt: out of memory in GC slab index\n");
+            exit(1);
+        }
+        *arr = na;
+        *cap = ncap;
+    }
+    size_t pos = *len;
+    while (pos > 0 && (*arr)[pos - 1].base > base) {
+        (*arr)[pos] = (*arr)[pos - 1];
+        pos--;
+    }
+    (*arr)[pos].base = base;
+    (*arr)[pos].end = end;
+    (*arr)[pos].slab = slab;
+    *len += 1;
+}
+
+static void *ash_slab_idx_find(const AshSlabEntry *arr, size_t len, uintptr_t p) {
+    size_t lo = 0;
+    size_t hi = len;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        if (p < arr[mid].base) {
+            hi = mid;
+        } else if (p >= arr[mid].end) {
+            lo = mid + 1u;
+        } else {
+            return arr[mid].slab;
+        }
+    }
+    return NULL;
+}
 
 /* Singleton immediates */
 static AshVal g_unit = { ASH_UNIT, 0, { .i64 = 0 } };
@@ -127,15 +233,272 @@ static void *ash_arena_alloc(size_t size) {
     return ptr;
 }
 
+static void ash_mark_push(AshVal *v) {
+    if (v == NULL) return;
+    if (g_mark_sp >= g_mark_cap) {
+        size_t ncap = g_mark_cap == 0 ? 16384u : g_mark_cap * 2u;
+        AshVal **ns = (AshVal **)realloc(g_mark_stack, ncap * sizeof(AshVal *));
+        if (ns == NULL) {
+            fprintf(stderr, "ash1_rt: out of memory in GC mark stack\n");
+            exit(1);
+        }
+        g_mark_stack = ns;
+        g_mark_cap = ncap;
+    }
+    g_mark_stack[g_mark_sp++] = v;
+}
+
+static void ash_gc_mark_ptr(uintptr_t p) {
+    if (p < g_val_min || p >= g_val_max || (p & 7u) != 0) return;
+    AshValSlab *s = (AshValSlab *)ash_slab_idx_find(g_val_idx, g_val_idx_len, p);
+    if (s == NULL) return;
+    uintptr_t base = (uintptr_t)&s->vals[0];
+    size_t off = p - base;
+    if ((off % sizeof(AshVal)) == 0) {
+        size_t idx = off / sizeof(AshVal);
+        if (!s->mark[idx]) {
+            s->mark[idx] = 1;
+            ash_mark_push(&s->vals[idx]);
+        }
+    }
+}
+
+static void ash_gc_mark_tup_elems(AshVal **elems, size_t len) {
+    if (elems == NULL || len == 0) return;
+    uintptr_t p = (uintptr_t)elems;
+    if (len <= 4u) {
+        AshTup4Slab *s = (AshTup4Slab *)ash_slab_idx_find(g_tup4_idx, g_tup4_idx_len, p);
+        if (s != NULL) {
+            size_t off = p - (uintptr_t)&s->elems[0];
+            s->mark[off / sizeof(s->elems[0])] = 1;
+        }
+    } else {
+        AshLargeTup *lt = (AshLargeTup *)((uint8_t *)elems - offsetof(AshLargeTup, elems));
+        lt->mark = 1;
+    }
+}
+
+static void ash_gc_drain(void) {
+    while (g_mark_sp > 0) {
+        AshVal *v = g_mark_stack[--g_mark_sp];
+        switch ((AshTag)v->tag) {
+            case ASH_CTOR:
+                if (v->sub != 0) ash_gc_mark_ptr((uintptr_t)v->u.ctor.payload);
+                break;
+            case ASH_TUPLE: {
+                size_t len = v->u.tuple.len;
+                AshVal **elems = v->u.tuple.elems;
+                if (elems != NULL && len > 0) {
+                    ash_gc_mark_tup_elems(elems, len);
+                    for (size_t i = 0; i < len; i++) {
+                        ash_gc_mark_ptr((uintptr_t)elems[i]);
+                    }
+                }
+                break;
+            }
+            case ASH_CLOSURE:
+                ash_gc_mark_ptr((uintptr_t)v->u.closure.env);
+                break;
+            case ASH_CELL:
+                ash_gc_mark_ptr((uintptr_t)v->u.cell.val);
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+static void ash_gc_scan_range(const void *lo, const void *hi) {
+    uintptr_t cur = ((uintptr_t)lo + 7u) & ~(uintptr_t)7u;
+    uintptr_t end = (uintptr_t)hi & ~(uintptr_t)7u;
+    while (cur < end) {
+        uintptr_t word;
+        memcpy(&word, (const void *)cur, sizeof(word));
+        ash_gc_mark_ptr(word);
+        cur += sizeof(uintptr_t);
+    }
+}
+
+__attribute__((noinline))
+static void ash_gc_collect(void) {
+    if (g_gc_in_progress || g_stack_base == NULL) return;
+    g_gc_in_progress = 1;
+
+    jmp_buf regs;
+    memset(&regs, 0, sizeof(regs));
+    (void)setjmp(regs);
+    volatile uintptr_t sp = (uintptr_t)&regs;
+    uintptr_t base = (uintptr_t)g_stack_base;
+    if (sp < base) {
+        ash_gc_scan_range((const void *)sp, (const void *)base);
+    } else {
+        ash_gc_scan_range((const void *)base, (const void *)sp);
+    }
+    ash_gc_scan_range((const void *)__bss_start, (const void *)_end);
+    ash_gc_drain();
+
+    size_t live = 0;
+    g_val_free = NULL;
+    for (AshValSlab *s = g_val_slabs; s != NULL; s = s->next) {
+        for (size_t i = 0; i < ASH_VAL_SLAB_CAP; i++) {
+            if (s->mark[i]) {
+                s->mark[i] = 0;
+                live += sizeof(AshVal);
+            } else {
+                AshFreeNode *fn = (AshFreeNode *)&s->vals[i];
+                fn->next = g_val_free;
+                g_val_free = fn;
+            }
+        }
+    }
+
+    g_tup4_free = NULL;
+    for (AshTup4Slab *s = g_tup4_slabs; s != NULL; s = s->next) {
+        for (size_t i = 0; i < ASH_TUP4_SLAB_CAP; i++) {
+            if (s->mark[i]) {
+                s->mark[i] = 0;
+                live += sizeof(s->elems[0]);
+            } else {
+                AshFreeNode *fn = (AshFreeNode *)&s->elems[i];
+                fn->next = g_tup4_free;
+                g_tup4_free = fn;
+            }
+        }
+    }
+
+    AshLargeTup **pp = &g_large_tups;
+    while (*pp != NULL) {
+        AshLargeTup *lt = *pp;
+        if (lt->mark) {
+            lt->mark = 0;
+            live += sizeof(AshLargeTup) + lt->len * sizeof(AshVal *);
+            pp = &lt->next;
+        } else {
+            *pp = lt->next;
+            free(lt);
+        }
+    }
+
+    g_gc_live_bytes = live;
+    g_gc_bytes_since = 0;
+    size_t next_th = live * 2u;
+    if (next_th < ASH_GC_MIN_THRESHOLD) next_th = ASH_GC_MIN_THRESHOLD;
+    g_gc_threshold = next_th;
+    g_gc_collections++;
+    g_gc_in_progress = 0;
+}
+
 static AshVal *ash_alloc_val(AshTag tag) {
-    AshVal *v = (AshVal *)ash_arena_alloc(sizeof(AshVal));
-    memset(v, 0, sizeof(AshVal));
+    if (g_val_free == NULL) {
+        if (g_gc_bytes_since >= g_gc_threshold) {
+            ash_gc_collect();
+        }
+        if (g_val_free == NULL) {
+            AshValSlab *s = (AshValSlab *)calloc(1, sizeof(AshValSlab));
+            if (s == NULL) {
+                fprintf(stderr, "ash1_rt: out of memory allocating AshValSlab\n");
+                exit(1);
+            }
+            s->next = g_val_slabs;
+            g_val_slabs = s;
+            uintptr_t base = (uintptr_t)&s->vals[0];
+            uintptr_t end = base + sizeof(s->vals);
+            if (base < g_val_min) g_val_min = base;
+            if (end > g_val_max) g_val_max = end;
+            ash_slab_idx_insert(&g_val_idx, &g_val_idx_len, &g_val_idx_cap, base, end, s);
+            for (size_t i = 0; i < ASH_VAL_SLAB_CAP; i++) {
+                AshFreeNode *fn = (AshFreeNode *)&s->vals[i];
+                fn->next = g_val_free;
+                g_val_free = fn;
+            }
+        }
+    }
+    AshVal *v = (AshVal *)g_val_free;
+    g_val_free = g_val_free->next;
+    g_gc_bytes_since += sizeof(AshVal);
     v->tag = (uint32_t)tag;
+    v->sub = 0;
     return v;
 }
 
+static AshVal **ash_alloc_tup_elems(size_t len) {
+    if (len == 0) return NULL;
+    if (len <= 4u) {
+        if (g_tup4_free == NULL) {
+            if (g_gc_bytes_since >= g_gc_threshold) {
+                ash_gc_collect();
+            }
+            if (g_tup4_free == NULL) {
+                AshTup4Slab *s = (AshTup4Slab *)calloc(1, sizeof(AshTup4Slab));
+                if (s == NULL) {
+                    fprintf(stderr, "ash1_rt: out of memory allocating AshTup4Slab\n");
+                    exit(1);
+                }
+                s->next = g_tup4_slabs;
+                g_tup4_slabs = s;
+                uintptr_t base = (uintptr_t)&s->elems[0];
+                uintptr_t end = base + sizeof(s->elems);
+                ash_slab_idx_insert(&g_tup4_idx, &g_tup4_idx_len, &g_tup4_idx_cap, base, end, s);
+                for (size_t i = 0; i < ASH_TUP4_SLAB_CAP; i++) {
+                    AshFreeNode *fn = (AshFreeNode *)&s->elems[i];
+                    fn->next = g_tup4_free;
+                    g_tup4_free = fn;
+                }
+            }
+        }
+        AshVal **e = (AshVal **)g_tup4_free;
+        g_tup4_free = g_tup4_free->next;
+        memset(e, 0, len * sizeof(AshVal *));
+        g_gc_bytes_since += sizeof(AshVal *) * 4u;
+        return e;
+    }
+    size_t bytes = sizeof(AshLargeTup) + len * sizeof(AshVal *);
+    AshLargeTup *lt = (AshLargeTup *)calloc(1, bytes);
+    if (lt == NULL) {
+        fprintf(stderr, "ash1_rt: out of memory allocating large tuple\n");
+        exit(1);
+    }
+    lt->len = len;
+    lt->mark = 0;
+    lt->next = g_large_tups;
+    g_large_tups = lt;
+    g_gc_bytes_since += bytes;
+    return lt->elems;
+}
+
+/* --- Small-value and immutable-singleton caches --- */
+#define ASH_SMALL_INT_MIN (-1)
+#define ASH_SMALL_INT_MAX 4096
+static AshVal g_small_ints[ASH_SMALL_INT_MAX - ASH_SMALL_INT_MIN + 1];
+static bool g_small_ints_init = false;
+
+static void ash_init_small_ints(void) {
+    if (g_small_ints_init) return;
+    for (int64_t i = ASH_SMALL_INT_MIN; i <= ASH_SMALL_INT_MAX; i++) {
+        AshVal *v = &g_small_ints[i - ASH_SMALL_INT_MIN];
+        v->tag = ASH_INT;
+        v->sub = 0;
+        v->u.i64 = i;
+    }
+    g_small_ints_init = true;
+}
+
+#define ASH_CTOR0_CACHE_SIZE 1024u
+static AshVal g_ctor0_cache[ASH_CTOR0_CACHE_SIZE];
+static bool g_ctor0_used[ASH_CTOR0_CACHE_SIZE];
+
+#define ASH_CLOSURE_CACHE_SIZE 1024u
+static AshVal g_closure_cache[ASH_CLOSURE_CACHE_SIZE];
+static bool g_closure_used[ASH_CLOSURE_CACHE_SIZE];
+
 /* --- Native exit, chunked file append, and argv access --- */
 void ash_stage1_exit(int32_t code) {
+    if (getenv("ASH1_RT_STATS") != NULL) {
+        fprintf(stderr, "rt_stats: gc_collections=%zu gc_live_MB=%.1f gc_threshold_MB=%.1f\n",
+                g_gc_collections,
+                (double)g_gc_live_bytes / 1048576.0,
+                (double)g_gc_threshold / 1048576.0);
+    }
     exit((int)code);
 }
 
@@ -182,6 +545,10 @@ AshVal *ash_rt_bool(int32_t b) {
 }
 
 AshVal *ash_rt_int(int64_t n) {
+    if (n >= ASH_SMALL_INT_MIN && n <= ASH_SMALL_INT_MAX) {
+        if (!g_small_ints_init) ash_init_small_ints();
+        return &g_small_ints[n - ASH_SMALL_INT_MIN];
+    }
     AshVal *v = ash_alloc_val(ASH_INT);
     v->u.i64 = n;
     return v;
@@ -225,6 +592,19 @@ const uint8_t *ash_rt_bytes_ptr(AshVal *v) {
 }
 
 AshVal *ash_rt_ctor0(int64_t cid) {
+    size_t slot = ((uint64_t)cid * UINT64_C(2654435761)) & (ASH_CTOR0_CACHE_SIZE - 1u);
+    if (g_ctor0_used[slot] && g_ctor0_cache[slot].u.ctor.cid == cid) {
+        return &g_ctor0_cache[slot];
+    }
+    if (!g_ctor0_used[slot]) {
+        AshVal *v = &g_ctor0_cache[slot];
+        v->tag = ASH_CTOR;
+        v->sub = 0;
+        v->u.ctor.cid = cid;
+        v->u.ctor.payload = NULL;
+        g_ctor0_used[slot] = true;
+        return v;
+    }
     AshVal *v = ash_alloc_val(ASH_CTOR);
     v->sub = 0;
     v->u.ctor.cid = cid;
@@ -256,7 +636,8 @@ AshVal *ash_rt_ctor_fn(int64_t cid) {
 AshVal *ash_rt_tuple_new(int64_t len) {
     AshVal *v = ash_alloc_val(ASH_TUPLE);
     v->u.tuple.len = (size_t)len;
-    v->u.tuple.elems = (AshVal **)ash_arena_alloc((size_t)len * sizeof(AshVal *));
+    v->u.tuple.elems = NULL;
+    v->u.tuple.elems = ash_alloc_tup_elems((size_t)len);
     return v;
 }
 
@@ -269,6 +650,22 @@ AshVal *ash_rt_tuple_get(AshVal *t, int64_t idx) {
 }
 
 AshVal *ash_rt_closure(AshFn fn, AshVal *env) {
+    if (env == NULL) {
+        size_t slot = ((uintptr_t)fn >> 4) & (ASH_CLOSURE_CACHE_SIZE - 1u);
+        if (g_closure_used[slot] && g_closure_cache[slot].u.closure.fn == fn) {
+            return &g_closure_cache[slot];
+        }
+        if (!g_closure_used[slot]) {
+            AshVal *v = &g_closure_cache[slot];
+            v->tag = ASH_CLOSURE;
+            v->sub = 0;
+            v->u.closure.fn = fn;
+            v->u.closure.env = NULL;
+            v->u.closure.ctor_tag = 0;
+            g_closure_used[slot] = true;
+            return v;
+        }
+    }
     AshVal *v = ash_alloc_val(ASH_CLOSURE);
     v->u.closure.fn = fn;
     v->u.closure.env = env;
@@ -985,6 +1382,7 @@ int ash_rt_run_main(
 ) {
     g_argc = argc;
     g_argv = argv;
+    g_stack_base = __builtin_frame_address(0);
     AshVal *res = entry();
     print_val(res, ctors, ctor_count);
     printf(" : %s\n", result_ty);

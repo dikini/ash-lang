@@ -276,3 +276,58 @@ When adding `parse`, `resolve`, `types`, `core`, `eval`, or `emit`:
    logic.
 5. Verify with `ash check`, `ash test`, `./stage1/scripts/build.sh`, and
    `ash-diff compare <stage>` across the full corpus before opening a PR.
+
+## 6. Self-hosting bootstrap (`ash1` → `ash2` → `ash3`)
+
+Stage-1 compiles itself with its standalone LLVM IR backend (`ash1 build`) and
+achieves bit-for-bit convergence between `ash2` and `ash3`:
+
+1. Build Stage-0-hosted `ash1` and `libstage1_posix.a`:
+   ```bash
+   ./stage1/scripts/build.sh
+   ```
+2. Run the repeatable bootstrap and convergence check:
+   ```bash
+   python3 stage1/scripts/bootstrap.py
+   ```
+   This builds `stage1/build/ash2` with `stage1/scripts/ash1`, builds
+   `stage1/build/ash3` directly with `stage1/build/ash2` (no `ASH1_ARGC`
+   wrapper), verifies `sha256(ash2) == sha256(ash3)`, and runs
+   `./stage1/build/ash2 check --manifest stage1/Ash.toml --deny-assumed`.
+   All timings and peak RSS are recorded via `resource_accounting.py` under
+   `stage1/build/verification-resources/`.
+3. Invoke `stage1/build/ash2` (or `ash3`) directly without the `ASH1_ARGC`
+   launcher:
+   ```bash
+   ./stage1/build/ash2 check --manifest stage1/Ash.toml --deny-assumed
+   ./stage1/build/ash2 build --manifest stage1/Ash.toml --deny-assumed -o stage1/build/ash3
+   ```
+   `@toolchain` std discovery probes `ASH_STD_ROOT` first and falls back to
+   `$HOME/.local/share/ash/stage0/lib/ash/std`.
+4. Differential parity suites accept `ASH1_BIN` to target `stage1/build/ash2`
+   directly:
+   ```bash
+   ASH1_BIN=stage1/build/ash2 python3 stage1/scripts/test_check.py
+   ASH1_BIN=stage1/build/ash2 python3 stage1/scripts/test_build.py
+   ASH1_BIN=stage1/build/ash2 python3 stage1/scripts/test_run_parity.py
+   ASH1_BIN=stage1/build/ash2 python3 stage1/scripts/test_effects.py
+   ```
+
+Measured bootstrap receipts (Linux x86-64, 23 GiB RAM):
+- `ash1 -> ash2`: `66.69s` wall, `18.4 GiB` peak RSS (`2,868,856` bytes ELF, vs `13.5 MB` for Stage-0-built `ash1`).
+- `ash2 -> ash3`: `118.76s` wall, `1.5 GiB` peak RSS (`410.7 MB` live data).
+- Convergence: `sha256(ash2) == sha256(ash3) == 6ab47c06372181fa84d4848fe982b44f9d46a4ce0094e162c83396517670ced4`.
+
+> **Temporary bootstrap GC note:** `stage1/native/ash1_rt.c` currently
+> includes a small zero-dependency conservative mark-and-sweep collector with
+> binary-searched slab indices solely so Stage-1's bootstrap binaries can
+> self-host within host RAM (without it, `ash2` allocated 16.96 GB on
+> `lexer_smoke.ash` alone due to unboxed-tuple call arguments). This is **not**
+> Ash's memory model: long-term Ash uses lexically scoped regions/arenas, with
+> GC and reference counting strictly opt-in.
+
+> **Known `int64_t` runtime limitation:** `ash1_rt.c` currently stores `Int` as
+> 64-bit signed `int64_t` rather than arbitrary-precision integers. On
+> `tests/stage1-diff/syntax.json`, 156/157 cases match; the single divergence
+> (`entry_acceptance_host_ops`) passes `18446744073709551616000000000000000000`
+> (`2^64 * 10^18`), which wraps to `0` modulo `2^64` in `ash2`.

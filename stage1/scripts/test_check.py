@@ -2,6 +2,7 @@
 """Compare Stage-1 check admission with Stage-0 for manifests and passive foreign declarations."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
@@ -10,7 +11,7 @@ from resource_accounting import ResourceLog, sha256, tool_identity
 
 
 ROOT = Path(__file__).resolve().parents[2]
-ASH1 = ROOT / "stage1/scripts/ash1"
+ASH1 = Path(os.environ.get("ASH1_BIN", str(ROOT / "stage1/scripts/ash1"))).resolve()
 ASH = Path(shutil.which("ash")).resolve()
 STD = ASH.parent.parent / "lib/ash/std"
 CABI = ROOT / "libraries/cabi/linux-x64"

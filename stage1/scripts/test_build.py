@@ -10,7 +10,7 @@ from resource_accounting import ResourceLog, sha256, tool_identity
 
 ROOT = Path(__file__).resolve().parents[2]
 ASH = Path(shutil.which(os.environ.get("ASH_BIN", "ash"))).resolve()
-ASH1 = ROOT / "stage1/scripts/ash1"
+ASH1 = Path(os.environ.get("ASH1_BIN", str(ROOT / "stage1/scripts/ash1"))).resolve()
 STD = ROOT / "libraries/std"
 CABI = ROOT / "libraries/cabi/linux-x64"
 POSIX_O = ROOT / "stage1/build/posix_sys.o"
