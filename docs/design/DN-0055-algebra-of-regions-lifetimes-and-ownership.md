@@ -101,6 +101,56 @@ cells permit mediated reads and writes through reusable aliases; their scope
 owns release. The polarity comparison below proposes additional access facts,
 not a reinterpretation of those handles as exclusive references.
 
+### Rattle as an ownership and access protocol comparison
+
+[DN-0089](DN-0089-rattle-resource-semantics-and-verification.md) consolidates
+this comparison with the related Ash resource and verification questions.
+
+Anthropic's [Rattle research preview](https://github.com/anthropics/rattle)
+provides a concrete systems-language comparison for the candidate algebra.
+Its linear, `Drop`, and `Copy` classifications correspond to Ash's linear,
+affine, and unrestricted usage permissions. `Drop` additionally invokes a
+destruction protocol. The correspondence concerns value use, while the two
+languages have different control and storage semantics.
+
+Rattle's [MIR](https://github.com/anthropics/rattle/blob/main/rattle/logic/semantics/language/src/Syntax.antt)
+distinguishes value locals from memory places and includes address and
+provenance operations, stack storage, page mappings and atomics.
+The [ownership logic](https://github.com/anthropics/rattle/blob/main/rattle/logic/ownership/src/Formula.antt)
+and [raw memory specifications](https://github.com/anthropics/rattle/blob/main/rattle/library/core/specs/Unsafe/Memory.antt)
+distinguish uninitialized typed storage, byte ownership, typed contents,
+and the resources associated with a value. The
+[manual proof guide](https://github.com/anthropics/rattle/blob/main/rattle/docs/BY_HAND.md)
+shows how access assertions compose, how a fractional share admits reading,
+and how writing needs the complete share. Borrow proofs temporarily recover
+access using live-lifetime evidence and restore that evidence when closed.
+A mutable borrow relates its initial value to its eventual final value.
+
+This supplies comparison cases at several boundaries of the candidate algebra:
+
+- **Lifetime and access:** test whether the lifetime order and authority
+  context can express temporary loans, disjoint access, and restoration of
+  permission. Shared placement or equal lifetimes may leave access conflicts
+  unresolved. Rattle's exclusive write rule is a particular access protocol.
+- **Validity and representation:** distinguish a pointer's identity, its
+  footprint and addressability, initialized contents, and authority to use or
+  reclaim backing. Test address reuse and partially initialized storage.
+- **Deferred observations:** distinguish the state upon return of a function
+  from the state when a returned loan is surrendered. Test a mutable view
+  passed onward before its owner recovers the updated contents.
+- **Completion:** distinguish affine omission with destruction, linear
+  consumption, and eventual reclamation. Rattle permits ownership to be
+  retained indefinitely in some structures and aborts on panic without
+  unwinding. It also restricts linear values across suspension points where
+  futures can be discarded. These are comparison cases for alternative Ash
+  control and completion protocols. [Rattle reference](https://github.com/anthropics/rattle/blob/main/rattle/docs/REFERENCE.md)
+
+The comparison is informative. It supplies a concrete ownership protocol and
+proof vocabulary to test against Ash's shared constraints while ownership,
+placement and reclamation schemes remain open. It provides no preservation
+theorem for the Ash algebra. [DN-0035](DN-0035-region-memory-management-and-verified-providers.md)
+relates the same research to provider correctness.
+
 ## Constraints
 
 - Begin with a sequential execution model and lexical ownership. Include
@@ -684,7 +734,19 @@ candidate rule does not change current cells. Likewise, `R union R = R` says
 nothing about whether two live readers exist, whether an access value may be
 duplicated, or whether all read loans have ended. A separate loan or permission
 ledger must preserve those facts; no fractional or linear representation is
-selected here.
+selected here. [DN-0090](DN-0090-borrowing-through-resource-algebra.md#independently-ending-shared-scopes)
+compares representing a finite family of independently settling read
+provisions directly in the ordered resource context, with an explicit join
+contract for recovery of the original authority. Its
+[dynamic extension](DN-0090-borrowing-through-resource-algebra.md#derive-dynamic-accounting-from-the-resource-context)
+derives an additive measure of outstanding obligations from context
+composition and uses sealed emptiness as the recovery condition.
+[DN-0091](DN-0091-concurrent-borrowing-and-synchronization.md) compares
+concurrent provider interpretations of those obligations, including
+shared synchronization state and the visibility needed across handoffs.
+[DN-0093](DN-0093-concurrent-mutation-and-memory-coherence.md) develops
+footprint compatibility and synchronized mutation into a conditional race
+freedom result, with separate coherence obligations for atomic access.
 
 Where the protocol admits it, a polarity owner may delegate access without
 transferring that polarity or region ownership. A writer can therefore be a
@@ -943,6 +1005,11 @@ record instead of silently deleting a message from this accounting. Rendezvous
 has no persistent queue; it requires a matching participant, rather than being
 an ordinary buffered send into a permanently full zero-capacity queue.
 
+[DN-0095](DN-0095-distributed-transactions-under-partial-failure.md) extends
+network composition to a candidate distributed transaction protocol in which
+participant responsibilities survive crashes and messages carry evidence of
+durable transitions.
+
 #### Payload contracts
 
 Dedicated endpoints do not by themselves establish a message's storage or
@@ -1149,6 +1216,11 @@ cancellation, and closure. Unique ownership and lifetime coverage are safety
 obligations. They do not prove deadlock freedom, fairness, eventual receipt,
 eventual reclamation, or a bound on retained memory. Those need separate
 protocol, scheduling, and capacity premises.
+
+[DN-0090](DN-0090-borrowing-through-resource-algebra.md) develops a bounded shared and exclusive borrowing
+protocol using these distinctions and derives its access exclusion and
+restoration invariants. Its additional grant tree and return rules are
+exploratory.
 
 ### Law status and limits
 

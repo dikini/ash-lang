@@ -349,6 +349,39 @@ and exclusions remain at their linked owners.
 
 ### Downstream type-system and resource exploration
 
+- [DN-0099: Mobile adversaries and proactive trust renewal](DN-0099-mobile-adversaries-and-proactive-trust-renewal.md)
+  derives conditional agreement across certified renewal windows and examines
+  recovery, credential refresh and historical trust.
+- [DN-0098: Byzantine reconfiguration and trust](DN-0098-byzantine-reconfiguration-and-trust.md)
+  derives conditional configuration handoff, cross-epoch quorum obligations
+  and the historical trust requirements of changing membership.
+- [DN-0097: Byzantine agreement and replication](DN-0097-byzantine-agreement-and-replication.md)
+  derives conditional agreement from correct quorum intersection and durable
+  locking, and examines trust-aware replication.
+- [DN-0096: Consensus and replicated state machines](DN-0096-consensus-and-replicated-state-machines.md)
+  derives conditional quorum agreement and replica state consistency, with
+  a reproducible bounded protocol model.
+- [DN-0095: Distributed transactions under partial failure](DN-0095-distributed-transactions-under-partial-failure.md)
+  derives conditional atomic commit and isolation over durable participant
+  responsibilities and examines recovery, agreement and progress.
+- [DN-0094: Multi-resource transactions under weak memory](DN-0094-multi-resource-transactions-under-weak-memory.md)
+  derives conditional transactional atomicity and serializability from
+  retained participant guards and compares immutable version publication.
+- [DN-0093: Concurrent mutation and memory coherence](DN-0093-concurrent-mutation-and-memory-coherence.md)
+  derives ordinary race freedom from footprint compatibility and handoff,
+  and explores coherent atomic access and composition.
+- [DN-0092: Weak memory and resource composition](DN-0092-weak-memory-and-resource-composition.md)
+  derives ordering and visibility obligations for synchronized publication,
+  settlement and recovery.
+- [DN-0091: Concurrent borrowing and synchronization](DN-0091-concurrent-borrowing-and-synchronization.md)
+  compares synchronized provider commits, distributed completion accounting,
+  and separate memory-visibility proof obligations.
+- [DN-0090: Borrowing through the resource algebra](DN-0090-borrowing-through-resource-algebra.md)
+  derives a bounded shared and exclusive loan protocol, including restoration
+  of access and the remaining lifetime, provider and proof obligations.
+- [DN-0089: Rattle resource semantics and verification](DN-0089-rattle-resource-semantics-and-verification.md)
+  compares Rattle's ownership, resource logic, provider proofs, and verified
+  compilation with Ash's developing theory of low-level and high-level programming.
 - [DN-0075: Resource Guarantees from Use Cases][resource-guarantees]
   — memory, file, network, and UI cases that test compiler guarantees
   and the boundary with libraries and hosts.

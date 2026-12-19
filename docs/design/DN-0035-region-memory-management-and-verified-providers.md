@@ -385,6 +385,42 @@ correspondence must remain distinguishable. Source proof syntax, evidence
 admission, and the trusted primitive boundary remain open; current interface
 evidence is not proof of arbitrary provider laws.
 
+#### Rattle provider and representation verification
+
+[DN-0089](DN-0089-rattle-resource-semantics-and-verification.md) consolidates
+this comparison with the related Ash resource and verification questions.
+
+[Rattle](https://github.com/anthropics/rattle) demonstrates a provider-style
+verification boundary through custom `Owns` definitions and resource assertions.
+A type's abstract mathematical model can describe a value whose concrete
+representation is a pointer plus ownership of backing. The implementation
+proves how it establishes, accesses, shares and relinquishes that representation.
+A client uses the public contract and model. The
+[manual proof guide](https://github.com/anthropics/rattle/blob/main/rattle/docs/BY_HAND.md)
+contains a raw-memory-owning type, and the
+[bump allocator proofs](https://github.com/anthropics/rattle/blob/main/rattle/library/bump/proofs/Methods.antt)
+provide a concrete provider comparison. Rattle identifies StarMalloc as a
+source for its allocator contracts in its
+[related work](https://github.com/anthropics/rattle/blob/main/rattle/RELATED_WORK.md).
+
+For the proposed Ash provider boundary, compare a managed collection and a
+manually allocated implementation of the same abstract data contract. Specify
+what authority is returned on successful allocation, what remains with the
+provider on failure, and how access and release account for initialized
+contents and live dependencies. Test a bulk-reclamation provider and an
+individually released allocation against those obligations. The provider
+must also establish the representation relation on each operation. Client
+proofs can then reason about abstract contents across the opaque interface.
+
+Rattle's [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
+separates avoidance of undefined behavior from resource exhaustion and
+termination. Its foreign contracts are assumed and cross-language executable
+correctness is outside its theorem. Use these distinctions when stating an
+Ash provider's memory-safety, allocation-failure, completion and native-boundary
+claims. The reference does not establish a proof for any Ash provider.
+See [DN-0055](DN-0055-algebra-of-regions-lifetimes-and-ownership.md#rattle-as-an-ownership-and-access-protocol-comparison)
+for the lifetime and access comparison.
+
 ### Alternatives for comparison
 
 Compare the working direction with two simpler baselines:

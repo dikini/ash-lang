@@ -38,6 +38,20 @@ reversible group indices and ordered consumption bounds is relevant.
 A resource protocol needs a model of actual use and completion before
 an index operation or law can describe it.
 
+[Rattle's manual proof guide](https://github.com/anthropics/rattle/blob/main/rattle/docs/BY_HAND.md)
+provides a useful comparison for the memory case. Its verified slice read
+requires a numeric bound, a sharing assertion, and live-loan evidence.
+The validity of a view and correctness of the returned element are separate
+proof obligations. Rattle's
+[contract reference](https://github.com/anthropics/rattle/blob/main/rattle/compiler/proving/statements/README.md)
+also distinguishes owned resources, functional postconditions, I/O observations,
+and restrictions on operations. Its lock contracts account for obligations
+when a thread acquires and releases a lock, and require a proof of the
+corresponding settlement. Compare these with Ash's exact rows, retained
+support, and normal-return phase contracts when testing the file, network,
+and UI cases. See
+[DN-0055](DN-0055-algebra-of-regions-lifetimes-and-ownership.md#rattle-as-an-ownership-and-access-protocol-comparison).
+
 ## Constraints
 
 - Track the subject of a guarantee, including its resource identity,

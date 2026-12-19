@@ -40,6 +40,10 @@ Txn<Open> --query--> Txn<Open>
 Txn<Open> --commit | rollback--> Txn<Closed>
 ```
 
+[DN-0094](DN-0094-multi-resource-transactions-under-weak-memory.md) extends
+this transaction protocol with dynamically retained participant guards,
+atomic publication and conditional weak-memory serialization proofs.
+
 A relation such as `Step<Protocol, State, Operation> -> NextState` can make a transition legal only when corresponding evidence exists. An algebraic result can expose branch-specific successor states. Nominal state nodes plus transition evidence may encode cycles such as `query*` without structural recursive types or type-level fixed points.
 
 This approach succeeds if legal transitions, choice, and cyclic state graphs can be checked without protocol-specific rules. It fails if ordinary relations cannot retain the branch or recursion information needed by realistic protocols.

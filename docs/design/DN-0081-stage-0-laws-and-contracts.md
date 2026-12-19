@@ -152,6 +152,18 @@ solvers at kinded conversion boundaries. The checker already enforces
 use arithmetic contracts to express its own analogue.
 [Type work budget](../../src/types.rs) · [Equality saturation precedent](https://arxiv.org/abs/2004.03082)
 
+For later proof-system comparison, [AnTT](https://github.com/anthropics/rattle/blob/main/antt/README.md)
+uses a dependent proof language with deterministic checking limits,
+declaration-level caching, and a kernel that checks elaborated proof terms.
+[Rattle's contract translation](https://github.com/anthropics/rattle/blob/main/rattle/compiler/proving/statements/README.md)
+includes resource assertions and ordinary mathematical specifications in the
+same logic. Its proof generator can leave goals for explicit proofs, including
+those for representation and ownership. This provides a reference for a
+possible future extension beyond Ash's bounded first-order discharge while
+preserving explicit obligations, exact evidence provenance, and predictable
+checking. It supplies no justification for admitting such proofs to the
+current fragment or changing authority, effects, or Scope judgments.
+
 ### Assumptions and publication
 
 Consider `unsafe assume` on an exact, resolved law or proposition at its

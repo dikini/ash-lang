@@ -94,6 +94,19 @@ needs an explicit justification for its connection to the Rust implementation.
 Exported inputs and matching traces are useful evidence but do not prove that
 connection for every program or execution.
 
+[Rattle](https://github.com/anthropics/rattle) is a concrete comparison for
+this verification chain. Its proof generator and borrow checker produce
+evidence checked by AnTT, and its verified backends carry MIR contracts to
+modeled executable behavior. Its
+[threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
+identifies trusted source lowering, backend bootstrap, logical definitions,
+and environmental assumptions. It also bounds the guarantees around resource
+exhaustion and foreign calls. The comparison motivates explicit theorem
+boundaries from Ash's normative source semantics through Core and execution,
+including independent checking of generated evidence. Rattle's MIR theorem
+is evidence for the feasibility of verified compilation within its own
+semantics and assumptions. It establishes no Ash correspondence result.
+
 ### Practical value and maintenance risk
 
 The formalization addresses actual Ash interactions: requests capture mixed
