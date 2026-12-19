@@ -661,8 +661,11 @@ def main():
     tools = {"oracle": tool_identity(args.oracle, version=True, cwd=ROOT),
              "candidate": tool_identity(args.candidate, cwd=ROOT), "suite_sha256": sha256(__file__)}
     tools["stage0"] = tool_identity(Path(tools["oracle"]["path"]).with_name("ash"), version=True, cwd=ROOT)
-    if tools["candidate"]["path"] == str(ASH1):
+    default_launcher = (ROOT / "stage1/scripts/ash1").resolve()
+    if tools["candidate"]["path"] == str(default_launcher):
         tools["candidate_binary"] = tool_identity(ROOT / "stage1/build/ash1")
+    else:
+        tools["candidate_binary"] = tool_identity(tools["candidate"]["path"])
     resources = ResourceLog("run-parity", tools)
     groups = {
         "entry": ENTRY_CASES,

@@ -313,10 +313,11 @@ achieves bit-for-bit convergence between `ash2` and `ash3`:
    ASH1_BIN=stage1/build/ash2 python3 stage1/scripts/test_effects.py
    ```
 
-Measured bootstrap receipts (Linux x86-64, 23 GiB RAM):
-- `ash1 -> ash2`: `66.69s` wall, `18.4 GiB` peak RSS (`2,868,856` bytes ELF, vs `13.5 MB` for Stage-0-built `ash1`).
-- `ash2 -> ash3`: `118.76s` wall, `1.5 GiB` peak RSS (`410.7 MB` live data).
-- Convergence: `sha256(ash2) == sha256(ash3) == 6ab47c06372181fa84d4848fe982b44f9d46a4ce0094e162c83396517670ced4`.
+Measured bootstrap receipts (Linux x86-64, 23 GiB RAM, `bootstrap-rynnltlj.jsonl`):
+- `ash1 -> ash2`: `72.58s` wall, `16,879,552 KiB` peak RSS (vs `13.5 MB` binary for Stage-0-built `ash1`).
+- `ash2 -> ash3`: `132.20s` wall, `1,701,004 KiB` peak RSS.
+- `ash2-self-check`: `66.83s` wall, `936,768 KiB` peak RSS.
+- Convergence: `sha256(ash2) == sha256(ash3) == 8639154afe827673bb2cdecbd7302aaef1f82512c31acaafd66ee0bd36522e89`.
 
 > **Temporary bootstrap GC note:** `stage1/native/ash1_rt.c` currently
 > includes a small zero-dependency conservative mark-and-sweep collector with

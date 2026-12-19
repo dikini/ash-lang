@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "stage1/Ash.toml"
 ASH0 = Path(shutil.which(os.environ.get("ASH_BIN", "ash"))).resolve()
 ASH1 = ROOT / "stage1/scripts/ash1"
+ASH1_BIN = ROOT / "stage1/build/ash1"
+LIBPOSIX = ROOT / "stage1/build/libstage1_posix.a"
 ASH2 = ROOT / "stage1/build/ash2"
 ASH3 = ROOT / "stage1/build/ash3"
 
@@ -22,13 +24,18 @@ def main() -> int:
         "bootstrap",
         {
             "oracle": tool_identity(ASH0, version=True),
-            "stage1": tool_identity(ASH1),
+            "stage1": tool_identity(ASH1_BIN),
+            "stage1_launcher": tool_identity(ASH1),
+            "libstage1_posix": tool_identity(LIBPOSIX),
             "suite_sha256": sha256(__file__),
         },
     )
 
-    if not ASH1.is_file():
-        print(f"FAIL: missing {ASH1}; run ./stage1/scripts/build.sh first", flush=True)
+    if not ASH1_BIN.is_file():
+        print(f"FAIL: missing {ASH1_BIN}; run ./stage1/scripts/build.sh first", flush=True)
+        return 1
+    if not LIBPOSIX.is_file():
+        print(f"FAIL: missing {LIBPOSIX}; run ./stage1/scripts/build.sh first", flush=True)
         return 1
 
     r2 = resources.run(

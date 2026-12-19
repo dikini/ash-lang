@@ -74,21 +74,10 @@ lookup_local (bid, env) = match env {
 }
 
 binder_in : (ID.BinderId, List<ID.BinderId>) -> Bool
-binder_in (bid, xs) = match xs {
-    Nil => false
-    Cons(x, rest) => match ID.binder_id_equal((bid, x)) {
-        true => true
-        false => binder_in((bid, rest))
-    }
-}
-
-cap_in : (ID.BinderId, List<(ID.BinderId, LocalSlot)>) -> Bool
-cap_in (bid, xs) = match xs {
-    Nil => false
-    Cons((k, _), rest) => match ID.binder_id_equal((bid, k)) {
-        true => true
-        false => cap_in((bid, rest))
-    }
+binder_in (_, Nil) = false
+binder_in (bid, Cons(x, rest)) = match ID.binder_id_equal((bid, x)) {
+    true => true
+    false => binder_in((bid, rest))
 }
 
 pat_binders : (C.CorePattern, List<ID.BinderId>) -> List<ID.BinderId>
@@ -108,9 +97,9 @@ pat_list_binders (ps, acc) = match ps {
 fv_binder : (ID.BinderId, List<(ID.BinderId, LocalSlot)>, List<ID.BinderId>, List<(ID.BinderId, LocalSlot)>) -> List<(ID.BinderId, LocalSlot)>
 fv_binder (bid, outer, bound, acc) = match binder_in((bid, bound)) {
     true => acc
-    false => match cap_in((bid, acc)) {
-        true => acc
-        false => match lookup_local((bid, outer)) {
+    false => match lookup_local((bid, acc)) {
+        Some(_) => acc
+        None => match lookup_local((bid, outer)) {
             Some(slot) => Cons((bid, slot), acc)
             None => acc
         }

@@ -163,11 +163,14 @@ pack_ctor_tag (ID.ConstructorId(ID.NominalId(ID.ModuleId(mid), nom_ord, is_lex),
 div10_up : (Int, Int, Int) -> (Int, Int)
 div10_up (rem, d, w) = match compare_int((rem, d)) {
     Lt => (0, rem)
-    _ => {
-        let (q1, r1) = div10_up((rem, I.mul((d, 2)), I.mul((w, 2))))
-        match compare_int((r1, d)) {
-            Lt => (q1, r1)
-            _ => (I.add((q1, w)), sub_int((r1, d)))
+    _ => match compare_int((sub_int((rem, d)), d)) {
+        Lt => (w, sub_int((rem, d)))
+        _ => {
+            let (q, r) = div10_up((rem, I.mul((d, 2)), I.mul((w, 2))))
+            match compare_int((r, d)) {
+                Lt => (q, r)
+                _ => (I.add((q, w)), sub_int((r, d)))
+            }
         }
     }
 }
@@ -269,9 +272,10 @@ pub lines_to_chunks : List<String> -> List<Bytes>
 lines_to_chunks rev_lines = lines_to_chunks_acc((rev_lines, Nil))
 
 lines_to_chunks_acc : (List<String>, List<Bytes>) -> List<Bytes>
-lines_to_chunks_acc (rev_lines, acc) = match rev_lines {
-    Nil => acc
-    Cons(line, rest) => lines_to_chunks_acc((rest, Cons(S.to_utf8(line), acc)))
+lines_to_chunks_acc (Nil, acc) = acc
+lines_to_chunks_acc (Cons(line, rest), acc) = match I.equal((S.byte_length(line), 0)) {
+    true => lines_to_chunks_acc((rest, acc))
+    false => lines_to_chunks_acc((rest, Cons(S.to_utf8(line), acc)))
 }
 
 /// Emits the target triple header and runtime `declare` block for `ash1_rt.c`.

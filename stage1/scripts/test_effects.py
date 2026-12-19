@@ -189,8 +189,10 @@ def verify(path, resources, *, value=None, reason=None, forbidden=None):
 
 
 def main():
+    default_launcher = (ROOT / "stage1/scripts/ash1").resolve()
+    candidate_bin = ROOT / "stage1/build/ash1" if ASH1 == default_launcher else ASH1
     resources = ResourceLog("effects", {"candidate": tool_identity(ASH1),
-                                        "candidate_binary": tool_identity(ROOT / "stage1/build/ash1"),
+                                        "candidate_binary": tool_identity(candidate_bin),
                                         "suite_sha256": sha256(__file__)})
     restricted = ROOT / "tests/fixtures/interface-effects/coalesced_restricted.ash"
     verify(restricted, resources, reason="type.value-usage")

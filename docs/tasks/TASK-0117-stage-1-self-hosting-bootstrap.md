@@ -1,7 +1,7 @@
 # TASK-0117: Stage-1 self-hosting bootstrap
 
 - ID: `TASK-0117`
-- Status: active
+- Status: done
 - Related: [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md),
   [AD-0023](../decisions/AD-0023-stage-0-baseline-and-cli-services.md),
   [AD-0024](../decisions/AD-0024-stage-1-workspace-layout-and-scaffolding.md),
@@ -111,12 +111,15 @@ Run the entire Stage-1 test and differential corpus directly against `stage1/bui
   `stage1/native/ash1_rt.c`. Added `source_filename = "ash.ll"` to
   `runtime_header_lines` in `stage1/src/emit/ir.ash` so `clang-21`'s `STT_FILE`
   symbol is output-path-independent. Built `stage1/build/ash3` directly with
-  `ash2` (`118.76s`, `1,534,904 KB` peak RSS, `410.7 MB` live data) and verified
-  bit-for-bit equality:
-  `sha256(ash2) == sha256(ash3) == 6ab47c06372181fa84d4848fe982b44f9d46a4ce0094e162c83396517670ced4`.
+  `ash2` and verified bit-for-bit binary equality (`bootstrap-rynnltlj.jsonl`):
+  - `ash1 -> ash2`: `72.58s`, `16,879,552 KiB` peak RSS
+  - `ash2 -> ash3`: `132.20s`, `1,701,004 KiB` peak RSS
+  - `ash2-self-check`: `66.83s`, `936,768 KiB` peak RSS
+  - `sha256(ash2) == sha256(ash3) == 8639154afe827673bb2cdecbd7302aaef1f82512c31acaafd66ee0bd36522e89`.
 - **Phase 3 (full parity on direct `ash2`) complete**: Parametrized `ASH1_BIN`
   (with `.resolve()`) in `test_check.py`, `test_build.py`, `test_run_parity.py`,
-  and `test_effects.py`. Results against direct `stage1/build/ash2`:
+  and `test_effects.py` (with `candidate_binary` tracking the overridden binary).
+  Results against direct `stage1/build/ash2`:
   - `ash-diff compare lex`: `767/767`
   - `ash-diff compare parse`: `767/767`
   - `ash-diff compare parse --tree`: `767/767`
@@ -124,27 +127,38 @@ Run the entire Stage-1 test and differential corpus directly against `stage1/bui
   - `ash-diff compare run syntax.json`: `156/157` (see Deviations)
   - `test_check.py`: `42/42`
   - `test_build.py`: `25/25`
-  - `test_run_parity.py`: `81/81`
-  - `test_effects.py`: `26/26`
-- **Phase 4 (bootstrap script, docs, gates) in progress**: Added
-  `stage1/scripts/bootstrap.py` and documented the self-hosting bootstrap workflow
-  in [stage-1-guide.md](../project/stage-1-guide.md).
+  - `test_run_parity.py`: `81/81` (`run-parity-5pz0qg08.jsonl`)
+  - `test_effects.py`: `26/26` (`effects-6kpnyb37.jsonl`)
+- **Phase 4 (bootstrap script, docs, review fixes, gates) complete**: Added
+  `stage1/scripts/bootstrap.py` (checking `stage1/build/ash1` and
+  `stage1/build/libstage1_posix.a`), documented the self-hosting bootstrap workflow
+  in [stage-1-guide.md](../project/stage-1-guide.md), resolved review findings
+  (GC free-list root clearing + `__builtin_unwind_init()` + `-fno-omit-frame-pointer`,
+  empty-fragment omission in `IR.lines_to_chunks_acc`, overflow-safe `div10_up`
+  plus `IR.int_s` boundary assertions in `emit_llvm.ash`, `cap_in` cleanup in
+  `lower.ash`, and `emit_llvm.ash` 40M work-limit fix), and verified **65/65**
+  `python3 stage1/scripts/test.py` (`fixtures-dwi9428n.jsonl`).
 
 ## Verification
 
-- `ash1` builds `ash2` from `stage1/Ash.toml` under `--deny-assumed`.
+- `ash1` builds `ash2` from `stage1/Ash.toml` under `--deny-assumed`
+  (`bootstrap-rynnltlj.jsonl`).
 - `ash2` builds `ash3` from `stage1/Ash.toml` under `--deny-assumed` with
-  verified Stage-2/Stage-3 convergence (`sha256` match on emitted IR and
-  binaries).
-- `ash2` (invoked directly without `ASH1_ARGC` wrapper) passes the full
-  differential and regression suites against Stage-0: `767/767` `lex`, `parse`,
-  and `parse --tree`; `23/23` curated `run`; `157/157` `syntax.json`;
-  `42/42` `test_check.py`; `25/25` `test_build.py`; `81/81` `test_run_parity.py`;
-  `26/26` `test_effects.py`.
+  verified Stage-2/Stage-3 bit-for-bit binary convergence
+  (`sha256(ash2) == sha256(ash3)`); `source_filename = "ash.ll"` eliminates
+  output-path leakage into the ELF `STT_FILE` symbol (`.ll` files are removed on
+  success by `invoke_clang_link`).
+- `ash2` (invoked directly without `ASH1_ARGC` wrapper) passes the differential
+  and regression suites against Stage-0: `767/767` `lex`, `parse`, and
+  `parse --tree`; `23/23` curated `run`; `156/157` `syntax.json` (documented
+  `int64_t` wrap deviation below); `42/42` `test_check.py`; `25/25`
+  `test_build.py`; `81/81` `test_run_parity.py`; `26/26` `test_effects.py`.
+- `python3 stage1/scripts/test.py` passes **65/65** under `expected_true.json`
+  (`work_limit: 40000000`).
 - Stage-0 compatibility preserved (`ash check --manifest stage1/Ash.toml --deny-assumed`
   and `./stage1/scripts/build.sh` pass within Stage-0's 1,500,000 `syntax-work`
   budget).
-- Full workspace gate (`cargo xtask verify`) and independent review pass.
+- Full workspace gate (`cargo xtask verify`) passed (`7 executed, 0 reused, 617.37s`).
 
 ## Discoveries
 
@@ -175,9 +189,5 @@ Run the entire Stage-1 test and differential corpus directly against `stage1/bui
   solely to bootstrap `ash2`/`ash3` within the 23 GiB host RAM; this is
   explicitly documented as temporary and not Ash's memory model (regions/arenas
   with opt-in GC/RC).
-- Under `stage1/scripts/test.py` (`expected_true.json` `work_limit: 40000000`),
-  **64/65** entries pass; `stage1/tests/emit_llvm.ash` hits
-  `runtime.work-budget-exhausted` under Stage-0's evaluator because fragmentized
-  `e5`/`c5` output produces more `Bytes` chunks for `Drv.join_chunks` (it passes
-  directly under `ash test --manifest stage1/Ash.toml --deny-assumed stage1/tests/emit_llvm.ash`,
-  `1 passed, 0 failed`, in 13s).
+- Non-entry `alloca ptr` in `lower_let` / `CExprMatch` is left as a non-blocking
+  follow-up (single-level matches already optimize cleanly under `clang-21 -O1`).

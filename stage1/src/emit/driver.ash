@@ -183,7 +183,7 @@ build_clang_args (ll_path, rt_c_path, native_libs, out_path) = {
         Nil => Cons("-o", Cons(out_path, Nil))
         Cons(_, _) => Cons("-x", Cons("none", append((native_libs, Cons("-o", Cons(out_path, Nil))))))
     }
-    Cons("-O1", Cons("-Wno-override-module", Cons("-x", Cons("ir", Cons(ll_path, Cons("-x", Cons("c", Cons(rt_c_path, tail))))))))
+    Cons("-O1", Cons("-fno-omit-frame-pointer", Cons("-Wno-override-module", Cons("-x", Cons("ir", Cons(ll_path, Cons("-x", Cons("c", Cons(rt_c_path, tail)))))))))
 }
 
 decode_stderr : Bytes -> String

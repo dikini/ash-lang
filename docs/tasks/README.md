@@ -11,11 +11,6 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ### Stage-1 bootstrap and Stage-0 parity
 
-Ordered bootstrap chain (self-checking and self-hosting `stage1/`):
-
-- [TASK-0117: Stage-1 self-hosting bootstrap](TASK-0117-stage-1-self-hosting-bootstrap.md)
-  builds `ash2` with `ash1` and verifies `ash2`/`ash3` bootstrap convergence and full differential parity.
-
 Post-bootstrap Stage-0 feature and tooling parity:
 
 - [TASK-0118: Stage-1 qualified captures, lexical Scope, usage, and continuation protocols](TASK-0118-stage-1-qualified-captures-scope-and-continuations.md)
@@ -55,6 +50,18 @@ uses that boundary in the proposed workspace and installed standard-library
 workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
+
+[TASK-0117](TASK-0117-stage-1-self-hosting-bootstrap.md)
+completed Stage-1 self-hosting (`ash1 -> ash2 -> ash3`) with bit-for-bit binary
+convergence (`sha256(ash2) == sha256(ash3) == 8639154afe827673bb2cdecbd7302aaef1f82512c31acaafd66ee0bd36522e89`),
+direct `ash2` execution without `ASH1_ARGC`, `stage1/scripts/bootstrap.py`
+(`bootstrap-rynnltlj.jsonl`), and Stage-1 workflow documentation in
+[stage-1-guide.md](../project/stage-1-guide.md); verified with `65/65`
+`stage1/scripts/test.py` (`fixtures-dwi9428n.jsonl`), `42/42` `test_check.py`,
+`25/25` `test_build.py`, `81/81` `test_run_parity.py`, `26/26` `test_effects.py`,
+`767/767` lex/parse/tree, `23/23` curated run, `156/157` `syntax.json`
+(documented `int64_t` wrap limitation on `entry_acceptance_host_ops`), and
+`cargo xtask verify`.
 
 [TASK-0116](TASK-0116-stage-1-standalone-native-codegen-backend.md)
 delivered Stage-1's pure Core-to-LLVM-IR standalone native backend

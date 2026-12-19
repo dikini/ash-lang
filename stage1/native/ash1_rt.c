@@ -324,6 +324,12 @@ static void ash_gc_collect(void) {
     if (g_gc_in_progress || g_stack_base == NULL) return;
     g_gc_in_progress = 1;
 
+    /* Clear free-list heads before scanning .bss so dead free-list nodes are not traced as roots. */
+    g_val_free = NULL;
+    g_tup4_free = NULL;
+
+    /* Spill all callee-saved registers (including unmangled %rbp, which glibc setjmp PTR_MANGLEs). */
+    __builtin_unwind_init();
     jmp_buf regs;
     memset(&regs, 0, sizeof(regs));
     (void)setjmp(regs);
