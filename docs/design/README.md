@@ -349,6 +349,9 @@ and exclusions remain at their linked owners.
 
 ### Downstream type-system and resource exploration
 
+- [DN-0100: Resource and effect algebra as a foundation for verification](DN-0100-resource-and-effect-algebra-semantic-foundations.md)
+  synthesizes the borrowing, concurrency, transaction and trust derivations
+  and identifies their common algebraic and additional semantic foundations.
 - [DN-0099: Mobile adversaries and proactive trust renewal](DN-0099-mobile-adversaries-and-proactive-trust-renewal.md)
   derives conditional agreement across certified renewal windows and examines
   recovery, credential refresh and historical trust.
