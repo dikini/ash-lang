@@ -31,6 +31,11 @@ pub type TraceAtom =
     | TraceVariable(ID.TypeVariableId)
     | TraceMeta(Int)
 
+pub type DimensionAtom =
+    DimensionUnit(ID.NominalId)
+    | DimensionVariable(ID.TypeVariableId)
+    | DimensionMeta(Int)
+
 /// Semantic monotype distinct from surface `ResolvedType`.
 pub type Ty =
     TyPrim(A.PrimitiveType)
@@ -43,6 +48,7 @@ pub type Ty =
     | TyQualified(Ty, Q.ValueUsage, List<Q.SupportAtom>)
     | TyEvidence(ID.MethodId, List<Ty>, List<ID.TypeVarRecord>, Ty)
     | TyTrace(List<TraceAtom>)
+    | TyDimension(List<(DimensionAtom, Int)>)
     | TyError
 
 /// Rank-1 polymorphic constrained type scheme.

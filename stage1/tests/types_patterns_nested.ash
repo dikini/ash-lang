@@ -23,7 +23,7 @@ check_src src = match project(parse(lex_string(src))) {
 
 is_validated : MC.CheckOutcome -> Bool
 is_validated (MC.Checked(cm)) = {
-    let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag) = cm
+    let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag, _) = cm
     match L.link_and_validate((Cons(frag, Nil), true)) {
         V.Validated(_) => true
         V.ValidationFailed(_) => false

@@ -1,6 +1,7 @@
 //! Stable front-end binder identities, export summaries, and compiler-owned @builtin.* views.
 import @builtin.integer as I
 import @builtin.string as S
+import @std.text.string as Str
 import @std.core.option (Option, None, Some)
 import @std.data.list (List, Nil, Cons, append)
 import @stage1.source (ByteSpan)
@@ -105,7 +106,12 @@ pub type ImplFact = ImplFact(ImplId, InterfaceId, List<ImportRouteHop>, Int, Int
 pub type ConstructorExport = ConstructorExport(String, ConstructorId, NominalId, Bool, ByteSpan)
 
 /// Exported nominal type view (`is_opaque` withholds constructors from importers).
-pub type NominalExport = NominalExport(String, NominalId, Bool, List<TypeVarRecord>, List<ConstructorExport>, Bool, ByteSpan)
+pub type NominalCategory =
+    OrdinaryNominal
+    | EventNominal
+    | UnitNominal
+
+pub type NominalExport = NominalExport(String, NominalId, Bool, List<TypeVarRecord>, List<ConstructorExport>, NominalCategory, ByteSpan)
 
 /// Exported interface method view.
 pub type MethodExport = MethodExport(String, MethodId, InterfaceId, ByteSpan)
@@ -195,7 +201,7 @@ z : Unit -> ByteSpan
 z () = ByteSpan(0, 0)
 
 mk_opaque_nom : (ModuleId, Int, String) -> NominalExport
-mk_opaque_nom (mid, ord, name) = NominalExport(name, NominalId(mid, ord, false), true, Nil, Nil, false, z ())
+mk_opaque_nom (mid, ord, name) = NominalExport(name, NominalId(mid, ord, false), true, Nil, Nil, OrdinaryNominal, z ())
 
 mk_global : (ModuleId, Int, String) -> GlobalExport
 mk_global (mid, ord, name) = GlobalExport(name, BinderId(mid, ord), z ())
@@ -208,7 +214,7 @@ builtin_integer_summary () = {
     let parts_c = ConstructorExport("Parts", ConstructorId(split_id, 0), split_id, true, z ())
     let neg_c = ConstructorExport("Negative", ConstructorId(split_id, 1), split_id, true, z ())
     let ctors = Cons(parts_c, Cons(neg_c, Nil))
-    let noms = Cons(NominalExport("SplitResult", split_id, false, Nil, ctors, false, z ()), Nil)
+    let noms = Cons(NominalExport("SplitResult", split_id, false, Nil, ctors, OrdinaryNominal, z ()), Nil)
     let globs = Cons(mk_global((mid, 1, "split_base256")), Cons(mk_global((mid, 2, "add")), Cons(mk_global((mid, 3, "mul")), Cons(mk_global((mid, 4, "equal")), Nil))))
     ModuleSummary(mid, BuiltinModule(Cons("integer", Nil)), noms, ctors, Nil, Nil, Nil, globs, Nil, Nil)
 }
@@ -226,7 +232,7 @@ builtin_bytes_summary () = {
     let app_ctors = Cons(c1, Cons(c2, Nil))
     let rd_ctors = Cons(c3, Cons(c4, Nil))
     let all_ctors = Cons(c1, Cons(c2, Cons(c3, Cons(c4, Nil))))
-    let noms = Cons(NominalExport("AppendResult", app_id, false, Nil, app_ctors, false, z ()), Cons(NominalExport("ReadResult", rd_id, false, Nil, rd_ctors, false, z ()), Nil))
+    let noms = Cons(NominalExport("AppendResult", app_id, false, Nil, app_ctors, OrdinaryNominal, z ()), Cons(NominalExport("ReadResult", rd_id, false, Nil, rd_ctors, OrdinaryNominal, z ()), Nil))
     let globs = Cons(mk_global((mid, 1, "empty")), Cons(mk_global((mid, 2, "length")), Cons(mk_global((mid, 3, "equal")), Cons(mk_global((mid, 4, "append_byte")), Cons(mk_global((mid, 5, "at")), Nil)))))
     ModuleSummary(mid, BuiltinModule(Cons("bytes", Nil)), noms, all_ctors, Nil, Nil, Nil, globs, Nil, Nil)
 }
@@ -239,7 +245,7 @@ builtin_string_summary () = {
     let c1 = ConstructorExport("Decoded", ConstructorId(dec_id, 0), dec_id, true, z ())
     let c2 = ConstructorExport("InvalidUtf8", ConstructorId(dec_id, 1), dec_id, true, z ())
     let ctors = Cons(c1, Cons(c2, Nil))
-    let noms = Cons(NominalExport("DecodeResult", dec_id, false, Nil, ctors, false, z ()), Nil)
+    let noms = Cons(NominalExport("DecodeResult", dec_id, false, Nil, ctors, OrdinaryNominal, z ()), Nil)
     let globs = Cons(mk_global((mid, 1, "to_utf8")), Cons(mk_global((mid, 2, "from_utf8")), Cons(mk_global((mid, 3, "byte_length")), Cons(mk_global((mid, 4, "equal")), Nil))))
     ModuleSummary(mid, BuiltinModule(Cons("string", Nil)), noms, ctors, Nil, Nil, Nil, globs, Nil, Nil)
 }
@@ -279,9 +285,9 @@ u32_exports () = {
     let unrepresentable = ConstructorExport("U32Unrepresentable", ConstructorId(arith, 2), arith, true, span)
     let conversion = Cons(converted, Cons(out_of_range, Nil))
     let arithmetic = Cons(value, Cons(zero, Cons(unrepresentable, Nil)))
-    let word_export = NominalExport("U32", word, true, Nil, Nil, false, span)
-    let conv_export = NominalExport("U32Conversion", conv, false, Nil, conversion, false, span)
-    let arith_export = NominalExport("U32Arithmetic", arith, false, Nil, arithmetic, false, span)
+    let word_export = NominalExport("U32", word, true, Nil, Nil, OrdinaryNominal, span)
+    let conv_export = NominalExport("U32Conversion", conv, false, Nil, conversion, OrdinaryNominal, span)
+    let arith_export = NominalExport("U32Arithmetic", arith, false, Nil, arithmetic, OrdinaryNominal, span)
     let a = GlobalExport("u32_from_int", from_int, span)
     let b = GlobalExport("u32_to_int", to_int, span)
     let c = GlobalExport("u32_div", div, span)
@@ -320,13 +326,14 @@ builtin_machine_summary () = {
     let n2 = Cons(mk_opaque_nom((mid, 5, "I32")), Cons(mk_opaque_nom((mid, 7, "I64")), Cons(mk_opaque_nom((mid, 8, "U64")), n1)))
     let n3 = Cons(mk_opaque_nom((mid, 9, "ISize")), Cons(mk_opaque_nom((mid, 10, "USize")), Cons(mk_opaque_nom((mid, 11, "F32")), Cons(mk_opaque_nom((mid, 12, "F64")), n2))))
     let n4 = Cons(mk_opaque_nom((mid, 13, "CChar")), Cons(mk_opaque_nom((mid, 14, "CLongLong")), Cons(mk_opaque_nom((mid, 15, "CULongLong")), n3)))
-    let noms = Cons(NominalExport("I32Conversion", conv_id, false, Nil, conv_ctors, false, z ()), Cons(NominalExport("I32Arithmetic", arith_id, false, Nil, arith_ctors, false, z ()), n4))
+    let noms = Cons(NominalExport("I32Conversion", conv_id, false, Nil, conv_ctors, OrdinaryNominal, z ()), Cons(NominalExport("I32Arithmetic", arith_id, false, Nil, arith_ctors, OrdinaryNominal, z ()), n4))
     let effs = Cons(EffectExport("I32Failure", fail_eid, Nil, Nil, z ()), Nil)
     let g1 = Cons(mk_global((mid, 6, "i32_eq")), Cons(mk_global((mid, 7, "i32_checked_add")), Cons(mk_global((mid, 8, "i32_checked_sub")), Cons(mk_global((mid, 9, "i32_checked_mul")), Cons(mk_global((mid, 10, "i32_handle")), Nil)))))
     let globs = Cons(mk_global((mid, 1, "i32_from_int")), Cons(mk_global((mid, 2, "i32_to_int")), Cons(mk_global((mid, 3, "i32_add")), Cons(mk_global((mid, 4, "i32_sub")), Cons(mk_global((mid, 5, "i32_mul")), g1)))))
     let (u32_noms, u32_ctors, u32_globals) = u32_exports ()
     let (extra_noms, extra_ctors, extra_globals) = extra_scalar_exports ()
-    ModuleSummary(mid, BuiltinModule(Cons("machine", Nil)), append((append((noms, u32_noms)), extra_noms)), append((append((all_ctors, u32_ctors)), extra_ctors)), Nil, Nil, effs, append((append((globs, u32_globals)), extra_globals)), Nil, Nil)
+    let (more_noms, more_ctors, more_globals) = additional_machine_exports ()
+    ModuleSummary(mid, BuiltinModule(Cons("machine", Nil)), append((append((noms, u32_noms)), append((extra_noms, more_noms)))), append((append((all_ctors, u32_ctors)), append((extra_ctors, more_ctors)))), Nil, Nil, effs, append((append((globs, u32_globals)), append((extra_globals, more_globals)))), Nil, Nil)
 }
 
 mk_scalar_conv_export : (Int, String, String, String, Int, String, Int, String) -> (NominalExport, List<ConstructorExport>, List<GlobalExport>)
@@ -337,7 +344,7 @@ mk_scalar_conv_export (conv_ord, conv_name, ok_name, err_name, from_ord, from_na
     let c_ok = ConstructorExport(ok_name, ConstructorId(conv_id, 0), conv_id, true, sp)
     let c_err = ConstructorExport(err_name, ConstructorId(conv_id, 1), conv_id, true, sp)
     let ctors = Cons(c_ok, Cons(c_err, Nil))
-    let nom = NominalExport(conv_name, conv_id, false, Nil, ctors, false, sp)
+    let nom = NominalExport(conv_name, conv_id, false, Nil, ctors, OrdinaryNominal, sp)
     let globs = Cons(GlobalExport(from_name, BinderId(mid, from_ord), sp), Cons(GlobalExport(to_name, BinderId(mid, to_ord), sp), Nil))
     (nom, ctors, globs)
 }
@@ -361,6 +368,93 @@ extra_scalar_exports () = {
     let ctors = append((append((append((c1, c2)), append((c3, c4)))), append((append((c5, c6)), append((c7, c8))))))
     let globs = append((append((append((g1, g2)), append((g3, g4)))), append((append((g5, g6)), append((g7, g8))))))
     (noms, append((ctors, append((c9, append((c10, c11)))))), append((globs, append((g9, append((g10, g11)))))))
+}
+
+// Additional machine operations share this inventory across resolver, type checking and evaluation.
+// Operation identities are stable runtime ABI ordinals.
+pub type MachineOperationKind =
+    MachineAdd
+    | MachineSub
+    | MachineMul
+    | MachineDiv
+    | MachineRem
+    | MachineEq
+    | MachineNe
+    | MachineLt
+    | MachineLe
+    | MachineGt
+    | MachineGe
+    | MachineCheckedDiv
+    | MachineCheckedRem
+    | MachineFromBits
+    | MachineToBits
+
+pub type MachineOperation = MachineOperation(Int, String, Int, Int, MachineOperationKind)
+
+pub machine_operation_is_arithmetic : MachineOperationKind -> Bool
+machine_operation_is_arithmetic kind = match kind {
+    MachineAdd => true
+    MachineSub => true
+    MachineMul => true
+    MachineDiv => true
+    MachineRem => true
+    _ => false
+}
+
+machine_wide_names : Unit -> List<(String, MachineOperationKind)>
+machine_wide_names () = {
+    let arithmetic = Cons(("_add", MachineAdd), Cons(("_sub", MachineSub), Cons(("_mul", MachineMul), Cons(("_div", MachineDiv), Cons(("_rem", MachineRem), Nil)))))
+    let comparisons = Cons(("_eq", MachineEq), Cons(("_ne", MachineNe), Cons(("_lt", MachineLt), Cons(("_le", MachineLe), Cons(("_gt", MachineGt), Cons(("_ge", MachineGe), Nil))))))
+    append((arithmetic, comparisons))
+}
+
+machine_wide_exports : (Int, Int, Int, String, List<(String, MachineOperationKind)>) -> List<MachineOperation>
+machine_wide_exports (ord, scalar, result, stem, names) = match names {
+    Nil => Nil
+    Cons((suffix, kind), rest) => Cons(MachineOperation(ord, Str.concat((stem, suffix)), scalar, result, kind), machine_wide_exports((I.add((ord, 1)), scalar, result, stem, rest)))
+}
+
+pub additional_machine_operations : Unit -> List<MachineOperation>
+additional_machine_operations () = {
+    let i32_missing = Cons(MachineOperation(46, "i32_div", 5, 17, MachineDiv), Cons(MachineOperation(47, "i32_rem", 5, 17, MachineRem), Cons(MachineOperation(48, "i32_ne", 5, 17, MachineNe), Cons(MachineOperation(49, "i32_lt", 5, 17, MachineLt), Cons(MachineOperation(50, "i32_le", 5, 17, MachineLe), Cons(MachineOperation(51, "i32_gt", 5, 17, MachineGt), Cons(MachineOperation(52, "i32_ge", 5, 17, MachineGe), Nil)))))))
+    let conversions = Cons(MachineOperation(53, "i32_checked_div", 5, 17, MachineCheckedDiv), Cons(MachineOperation(54, "i32_checked_rem", 5, 17, MachineCheckedRem), Cons(MachineOperation(55, "f32_from_bits", 11, 31, MachineFromBits), Cons(MachineOperation(56, "f32_to_bits", 11, 31, MachineToBits), Cons(MachineOperation(57, "f64_from_bits", 12, 32, MachineFromBits), Cons(MachineOperation(58, "f64_to_bits", 12, 32, MachineToBits), Nil))))))
+    let names = machine_wide_names ()
+    let signed = machine_wide_exports((59, 7, 33, "i64", names))
+    let unsigned = machine_wide_exports((70, 8, 34, "u64", names))
+    let c_signed = machine_wide_exports((81, 14, 35, "c_long_long", names))
+    let c_unsigned = machine_wide_exports((92, 15, 36, "c_ulong_long", names))
+    append((append((i32_missing, conversions)), append((append((signed, unsigned)), append((c_signed, c_unsigned))))))
+}
+
+pub additional_machine_results : Unit -> List<(Int, Int, String, Bool)>
+additional_machine_results () = Cons((11, 31, "F32", false), Cons((12, 32, "F64", false), Cons((7, 33, "I64", true), Cons((8, 34, "U64", true), Cons((14, 35, "CLongLong", true), Cons((15, 36, "CULongLong", true), Nil))))))
+
+machine_result_exports : List<(Int, Int, String, Bool)> -> (List<NominalExport>, List<ConstructorExport>)
+machine_result_exports results = match results {
+    Nil => (Nil, Nil)
+    Cons((_, ordinal, stem, arithmetic), rest) => {
+        let nid = NominalId(ModuleId(104), ordinal, false)
+        let (name, success, failure, last) = match arithmetic {
+            true => ("Arithmetic", "Value", "ZeroDivisor", Cons(ConstructorExport(Str.concat((stem, "Unrepresentable")), ConstructorId(nid, 2), nid, true, z ()), Nil))
+            false => ("Conversion", "Converted", "OutOfRange", Nil)
+        }
+        let ctors = Cons(ConstructorExport(Str.concat((stem, success)), ConstructorId(nid, 0), nid, true, z ()), Cons(ConstructorExport(Str.concat((stem, failure)), ConstructorId(nid, 1), nid, true, z ()), last))
+        let nom = NominalExport(Str.concat((stem, name)), nid, false, Nil, ctors, OrdinaryNominal, z ())
+        let (noms, all_ctors) = machine_result_exports(rest)
+        (Cons(nom, noms), append((ctors, all_ctors)))
+    }
+}
+
+machine_operation_exports : List<MachineOperation> -> List<GlobalExport>
+machine_operation_exports operations = match operations {
+    Nil => Nil
+    Cons(MachineOperation(ordinal, name, _, _, _), rest) => Cons(mk_global((ModuleId(104), ordinal, name)), machine_operation_exports(rest))
+}
+
+pub additional_machine_exports : Unit -> (List<NominalExport>, List<ConstructorExport>, List<GlobalExport>)
+additional_machine_exports () = {
+    let (nominals, ctors) = machine_result_exports(additional_machine_results ())
+    (nominals, ctors, machine_operation_exports(additional_machine_operations ()))
 }
 
 // Canonical syntax ABI declarations. Resolution consumes the names and
@@ -486,7 +580,7 @@ syntax_type_exports (decls, acc) = match decls {
             Nil => true
             _ => false
         }
-        let nominal = NominalExport(name, syntax_nominal(num), is_opaque, Nil, ctor_view, false, z ())
+        let nominal = NominalExport(name, syntax_nominal(num), is_opaque, Nil, ctor_view, OrdinaryNominal, z ())
         let (more, all_ctors) = syntax_type_exports((rest, append((ctor_view, acc))))
         (Cons(nominal, more), all_ctors)
     }

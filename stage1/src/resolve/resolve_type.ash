@@ -1,6 +1,7 @@
 //! Type, kind, effect-row, support, interface-application, and type-parameter resolution.
 import @builtin.string as S
 import @builtin.integer as I
+import @std.core.ord (negate_int)
 import @std.core.option (Option, None, Some)
 import @std.data.list (List, Nil, Cons, append, reverse, length)
 import @stage1.source (ByteSpan)
@@ -144,6 +145,8 @@ collect_free_type_vars (env, ty, acc) = match ty {
     A.TypePrimitive(_, _) => acc
     A.TypeTrace(_, _) => acc
     A.TypeTraceConcat(_, _) => acc
+    A.TypeDimensionOne(_) => acc
+    A.TypeDimensionProduct(_, _) => acc
     A.TypeNamed(head, args, _) => {
         let acc1 = maybe_add_free_head((env, head, ID.RKindType, acc))
         collect_free_in_types((env, args, acc1))
@@ -256,31 +259,70 @@ pub check_unused_params : (E.ResolveEnv, List<ID.TypeVarRecord>, List<ID.TypeVar
 check_unused_params (env, recs, used) = match recs {
     Nil => env
     Cons(tv_rec, rest) => {
-        let ID.TypeVarRecord(tvid, name, _, sp) = tv_rec
+        let ID.TypeVarRecord(tvid, name, kind, sp) = tv_rec
         let env1 = match contains_tvid((used, tvid)) {
             true => env
-            false => E.add_diag((env, R.ResolveDiagnostic("resolve.unused-type-parameter", sp, Nil, name)))
+            false => E.add_diag((env, R.ResolveDiagnostic(unused_type_reason(kind), sp, Nil, name)))
         }
         check_unused_params((env1, rest, used))
     }
 }
 
+unused_type_reason : ID.ResolvedKind -> String
+unused_type_reason kind = match kind {
+    ID.RKindIndex => "kind.unused-index-parameter"
+    ID.RKindDimension => "kind.unused-index-parameter"
+    _ => "resolve.unused-type-parameter"
+}
+
 /// Resolves a surface type expression under `unknown_reason` (default `"resolve.unknown-type"`),
 /// returning the resolved type, collected `TypeVariableId` uses, and updated environment.
 pub resolve_type : (E.ResolveEnv, A.TypeExpr, String) -> (R.ResolvedType, List<ID.TypeVariableId>, E.ResolveEnv)
-resolve_type (env, ty, unknown_reason) = match ty {
+resolve_type (env, ty, unknown_reason) = {
+    let (resolved, used, env1) = resolve_type_raw((env, ty, unknown_reason))
+    let env2 = match ordinary_index_kind((env1, ty)) {
+        Some(kind) => match kind_is_index_free(kind) {
+            true => env1
+            false => invalid_index_kind((env1, type_expr_span(ty)))
+        }
+        None => env1
+    }
+    (resolved, used, env2)
+}
+
+charged_trace : (E.ResolveEnv, List<R.TraceAtom>, List<ID.TypeVariableId>, ByteSpan) -> (R.ResolvedType, List<ID.TypeVariableId>, E.ResolveEnv)
+charged_trace (env, atoms, used, sp) = {
+    let (checked, allowed) = E.charge_index_work((env, length(atoms), sp))
+    match allowed {
+        true => (R.RTypeTrace(atoms, sp), used, checked)
+        false => (R.RTypeTrace(Nil, sp), Nil, checked)
+    }
+}
+
+resolve_type_raw : (E.ResolveEnv, A.TypeExpr, String) -> (R.ResolvedType, List<ID.TypeVariableId>, E.ResolveEnv)
+resolve_type_raw (env, ty, unknown_reason) = match ty {
     A.TypePrimitive(p, sp) => (R.RTypeHead(R.RefPrimitive(p, sp), sp), Nil, env)
     A.TypeTrace(events, sp) => {
         let (atoms, env1) = resolve_trace_events((env, events, Nil))
-        (R.RTypeTrace(atoms, sp), Nil, env1)
+        charged_trace((env1, atoms, Nil, sp))
     }
     A.TypeTraceConcat(parts, sp) => {
         let (atoms, used, env1) = resolve_trace_parts((env, parts, sp, Nil))
-        (R.RTypeTrace(atoms, sp), used, env1)
+        charged_trace((env1, atoms, used, sp))
+    }
+    A.TypeDimensionOne(sp) => (R.RTypeDimension(Nil, sp), Nil, env)
+    A.TypeDimensionProduct(parts, sp) => {
+        let (terms, env1) = resolve_dimension_parts((env, parts, sp, Nil))
+        let count = length(terms)
+        let (env2, allowed) = E.charge_index_work((env1, I.mul((count, count)), sp))
+        match allowed {
+            true => (R.RTypeDimension(terms, sp), dimension_variables(terms), env2)
+            false => (R.RTypeDimension(Nil, sp), Nil, env2)
+        }
     }
     A.TypeNamed(head, args, sp) => resolve_named_type((env, head, args, sp, unknown_reason))
     A.TypeTuple(items, sp) => {
-        let (ritems, used, env1) = resolve_type_list((env, items, unknown_reason, Nil, Nil))
+        let (ritems, used, env1) = resolve_value_types((env, items, unknown_reason, Nil, Nil))
         (R.RTypeTuple(reverse(ritems), sp), used, env1)
     }
     A.TypeFunction(a, r, eff, sp) => resolve_fn_type((env, a, r, eff, sp, unknown_reason))
@@ -325,7 +367,7 @@ resolve_qualified_trace_event (env, alias, member) = {
     match E.lookup_named_alias((env, alias)) {
         None => (None, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", asp, Nil, al))))
         Some(E.AliasEntry(_, summary, _)) => match E.summary_find_nominal((summary, name)) {
-            Some(ID.NominalExport(_, nid, _, _, _, true, _)) => (Some(nid), env)
+            Some(ID.NominalExport(_, nid, _, _, _, ID.EventNominal, _)) => (Some(nid), env)
             Some(_) => invalid_trace_event((env, name, sp))
             None => (None, E.add_diag((env, R.ResolveDiagnostic("resolve.unavailable-export", sp, Nil, name))))
         }
@@ -358,7 +400,7 @@ resolve_trace_parts : (E.ResolveEnv, List<A.TypeExpr>, ByteSpan, List<ID.TypeVar
 resolve_trace_parts (env, parts, sp, used) = match parts {
     Nil => (Nil, used, env)
     Cons(part, rest) => {
-        let (resolved, from_part, env1) = resolve_type((env, part, "resolve.unknown-type"))
+        let (resolved, from_part, env1) = resolve_type_raw((env, part, "resolve.unknown-type"))
         let (atoms, env2) = resolve_trace_part((resolved, sp, env1))
         let (tail, all_used, env3) = resolve_trace_parts((env2, rest, sp, append((used, from_part))))
         (append((atoms, tail)), all_used, env3)
@@ -369,8 +411,112 @@ resolve_named_type : (E.ResolveEnv, A.NameRef, List<A.TypeExpr>, ByteSpan, Strin
 resolve_named_type (env, head, args, sp, unknown_reason) = {
     let (rhead, u1, env1) = resolve_type_head((env, head, sp, unknown_reason))
     let (rargs, u2, env2) = resolve_type_list((env1, args, unknown_reason, Nil, u1))
-    let folded = fold_type_apps((R.RTypeHead(rhead, sp), reverse(rargs), sp))
-    (folded, u2, env2)
+    let root = match (type_head_kind((env, head)), rhead) {
+        (Some(ID.RKindDimension), R.RefNominal(nid, _)) => R.RTypeDimension(Cons((R.DimensionUnit(nid), 1), Nil), sp)
+        _ => R.RTypeHead(rhead, sp)
+    }
+    let folded = fold_type_apps((root, reverse(rargs), sp))
+    let env3 = match type_head_kind((env, head)) {
+        Some(kind) => check_index_arguments((env2, kind, args, sp, kind_is_index_free(kind)))
+        None => env2
+    }
+    (folded, u2, env3)
+}
+
+dimension_variables : List<(R.DimensionAtom, Int)> -> List<ID.TypeVariableId>
+dimension_variables terms = surviving_dimension_variables((terms, terms))
+
+surviving_dimension_variables : (List<(R.DimensionAtom, Int)>, List<(R.DimensionAtom, Int)>) -> List<ID.TypeVariableId>
+surviving_dimension_variables (terms, all) = match terms {
+    Nil => Nil
+    Cons((R.DimensionVariable(tv), _), rest) => match I.equal((dimension_variable_exponent((tv, all)), 0)) {
+        true => surviving_dimension_variables((rest, all))
+        false => Cons(tv, surviving_dimension_variables((rest, all)))
+    }
+    Cons(_, rest) => surviving_dimension_variables((rest, all))
+}
+
+dimension_variable_exponent : (ID.TypeVariableId, List<(R.DimensionAtom, Int)>) -> Int
+dimension_variable_exponent (tv, terms) = match terms {
+    Nil => 0
+    Cons((R.DimensionVariable(other), n), rest) => match ID.type_var_id_equal((tv, other)) {
+        true => I.add((n, dimension_variable_exponent((tv, rest))))
+        false => dimension_variable_exponent((tv, rest))
+    }
+    Cons(_, rest) => dimension_variable_exponent((tv, rest))
+}
+
+dimension_scale : (List<(R.DimensionAtom, Int)>, Int, List<(R.DimensionAtom, Int)>) -> List<(R.DimensionAtom, Int)>
+dimension_scale (terms, sign, acc) = match terms {
+    Nil => acc
+    Cons((a, n), rest) => dimension_scale((rest, sign, Cons((a, I.mul((sign, n))), acc)))
+}
+
+resolve_dimension_parts : (E.ResolveEnv, List<(Bool, A.TypeExpr)>, ByteSpan, List<(R.DimensionAtom, Int)>) -> (List<(R.DimensionAtom, Int)>, E.ResolveEnv)
+resolve_dimension_parts (env, parts, sp, acc) = match parts {
+    Nil => (acc, env)
+    Cons((mul, part), rest) => {
+        let (resolved, _, env1) = resolve_type_raw((env, part, "resolve.unknown-type"))
+        let (terms, env2) = match (ordinary_index_kind((env1, part)), resolved) {
+            (Some(ID.RKindDimension), R.RTypeDimension(ds, _)) => (ds, env1)
+            (Some(ID.RKindDimension), R.RTypeHead(R.RefTypeVar(tv, _), _)) => (Cons((R.DimensionVariable(tv), 1), Nil), env1)
+            _ => (Nil, invalid_index_kind((env1, sp)))
+        }
+        let sign = match mul {
+            true => 1
+            false => negate_int(1)
+        }
+        resolve_dimension_parts((env2, rest, sp, dimension_scale((terms, sign, acc))))
+    }
+}
+
+invalid_index_kind : (E.ResolveEnv, ByteSpan) -> E.ResolveEnv
+invalid_index_kind (env, sp) = E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, "algebraic index has the wrong kind")))
+
+ordinary_index_kind : (E.ResolveEnv, A.TypeExpr) -> Option<ID.ResolvedKind>
+ordinary_index_kind (env, ty) = match ty {
+    A.TypeTrace(_, _) => Some(ID.RKindIndex)
+    A.TypeTraceConcat(_, _) => Some(ID.RKindIndex)
+    A.TypeDimensionOne(_) => Some(ID.RKindDimension)
+    A.TypeDimensionProduct(_, _) => Some(ID.RKindDimension)
+    A.TypeNamed(ref, args, _) => ordinary_application_kind((type_head_kind((env, ref)), args))
+    _ => Some(ID.RKindType)
+}
+
+ordinary_application_kind : (Option<ID.ResolvedKind>, List<A.TypeExpr>) -> Option<ID.ResolvedKind>
+ordinary_application_kind (head, args) = match args {
+    Nil => head
+    Cons(_, rest) => match head {
+        Some(ID.RKindArrow(_, result)) => ordinary_application_kind((Some(result), rest))
+        _ => None
+    }
+}
+
+check_index_arguments : (E.ResolveEnv, ID.ResolvedKind, List<A.TypeExpr>, ByteSpan, Bool) -> E.ResolveEnv
+check_index_arguments (env, head, args, sp, original_index_free) = match args {
+    Nil => env
+    Cons(arg, rest) => match head {
+        ID.RKindArrow(expected, result) => {
+            let env1 = check_index_argument((env, expected, arg, sp))
+            check_index_arguments((env1, result, rest, sp, original_index_free))
+        }
+        _ => match original_index_free {
+            true => env
+            false => E.add_diag((env, R.ResolveDiagnostic("kind.not-applicable", sp, Nil, "Indexed type constructor is overapplied")))
+        }
+    }
+}
+
+check_index_argument : (E.ResolveEnv, ID.ResolvedKind, A.TypeExpr, ByteSpan) -> E.ResolveEnv
+check_index_argument (env, expected, arg, sp) = match ordinary_index_kind((env, arg)) {
+    None => env
+    Some(actual) => match ID.kind_equal((expected, actual)) {
+        true => env
+        false => match (kind_is_index_free(expected), kind_is_index_free(actual)) {
+            (true, true) => env
+            _ => invalid_index_kind((env, sp))
+        }
+    }
 }
 
 fold_type_apps : (R.ResolvedType, List<R.ResolvedType>, ByteSpan) -> R.ResolvedType
@@ -494,11 +640,48 @@ check_effect_argument_kinds (env, expected, args, sp) = match expected {
         Cons(arg, rest) => {
             let env1 = match type_has_kind((env, arg, kind)) {
                 true => env
-                false => E.add_diag((env, R.ResolveDiagnostic("kind.argument", sp, Nil, "Effect argument does not have the declared parameter kind")))
+                false => E.add_diag((env, R.ResolveDiagnostic(index_argument_reason((env, arg)), sp, Nil, "Effect argument does not have the declared parameter kind")))
             }
             check_effect_argument_kinds((env1, ks, rest, sp))
         }
     }
+}
+
+surface_has_index : (E.ResolveEnv, A.TypeExpr) -> Bool
+surface_has_index (env, ty) = match ty {
+    A.TypeTrace(_, _) => true
+    A.TypeTraceConcat(_, _) => true
+    A.TypeDimensionOne(_) => true
+    A.TypeDimensionProduct(_, _) => true
+    A.TypeNamed(ref, args, _) => match type_head_kind((env, ref)) {
+        Some(kind) => match kind_is_index_free(kind) {
+            true => surface_indices((env, args))
+            false => true
+        }
+        None => surface_indices((env, args))
+    }
+    A.TypeTuple(items, _) => surface_indices((env, items))
+    A.TypeFunction(a, r, _, _) => surface_indices((env, Cons(a, Cons(r, Nil))))
+    A.TypeQualified(_, inner, _) => surface_has_index((env, inner))
+    A.TypeUsage(_, inner, _) => surface_has_index((env, inner))
+    A.TypeSupport(_, inner, _) => surface_has_index((env, inner))
+    A.TypeAuthority(_, inner, _) => surface_has_index((env, inner))
+    _ => false
+}
+
+surface_indices : (E.ResolveEnv, List<A.TypeExpr>) -> Bool
+surface_indices (env, types) = match types {
+    Nil => false
+    Cons(ty, rest) => match surface_has_index((env, ty)) {
+        true => true
+        false => surface_indices((env, rest))
+    }
+}
+
+index_argument_reason : (E.ResolveEnv, A.TypeExpr) -> String
+index_argument_reason (env, ty) = match surface_has_index((env, ty)) {
+    true => "kind.index-free-argument"
+    false => "kind.argument"
 }
 
 type_has_kind : (E.ResolveEnv, A.TypeExpr, ID.ResolvedKind) -> Bool
@@ -512,6 +695,8 @@ synth_argument_kind (env, ty) = match ty {
     A.TypePrimitive(_, _) => Some(ID.RKindType)
     A.TypeTrace(_, _) => None
     A.TypeTraceConcat(_, _) => None
+    A.TypeDimensionOne(_) => None
+    A.TypeDimensionProduct(_, _) => None
     A.TypeNamed(ref, args, _) => apply_argument_kinds((env, type_head_kind((env, ref)), args))
     A.TypeTuple(items, _) => value_argument_kind((env, items))
     A.TypeFunction(dom, cod, _, _) => value_argument_kind((env, Cons(dom, Cons(cod, Nil))))
@@ -592,8 +777,12 @@ qualified_nominal_kind (env, al, member) = {
             match E.summary_find_nominal((summary, name)) {
                 None => None
                 Some(nominal) => {
-                    let ID.NominalExport(_, _, _, params, _, _, _) = nominal
-                    Some(ID.nominal_kind(ID.parameter_kinds(params)))
+                    let ID.NominalExport(_, _, _, params, _, category, _) = nominal
+                    Some(match category {
+                        ID.EventNominal => ID.RKindEvent
+                        ID.UnitNominal => ID.RKindDimension
+                        ID.OrdinaryNominal => ID.nominal_kind(ID.parameter_kinds(params))
+                    })
                 }
             }
         }
@@ -843,6 +1032,8 @@ type_expr_span ty = match ty {
     A.TypeAuthority(_, _, sp) => sp
     A.TypeTrace(_, sp) => sp
     A.TypeTraceConcat(_, sp) => sp
+    A.TypeDimensionOne(sp) => sp
+    A.TypeDimensionProduct(_, sp) => sp
 }
 
 check_interface_arguments : (E.ResolveEnv, Option<List<ID.ResolvedKind>>, List<A.TypeExpr>, ByteSpan) -> E.ResolveEnv
@@ -862,7 +1053,7 @@ check_interface_argument_kinds (env, expected, args) = match expected {
         Cons(arg, rest) => {
             let env1 = match type_has_kind((env, arg, kind)) {
                 true => env
-                false => E.add_diag((env, R.ResolveDiagnostic("kind.argument", type_expr_span(arg), Nil, "Interface argument does not have the declared parameter kind")))
+                false => E.add_diag((env, R.ResolveDiagnostic(index_argument_reason((env, arg)), type_expr_span(arg), Nil, "Interface argument does not have the declared parameter kind")))
             }
             check_interface_argument_kinds((env1, ks, rest))
         }
@@ -924,11 +1115,20 @@ resolve_qualified_non_interface (env, fallback, summary, member_name) = {
     }
 }
 
+resolve_value_types : (E.ResolveEnv, List<A.TypeExpr>, String, List<R.ResolvedType>, List<ID.TypeVariableId>) -> (List<R.ResolvedType>, List<ID.TypeVariableId>, E.ResolveEnv)
+resolve_value_types (env, tys, unknown_reason, acc, used) = match tys {
+    Nil => (acc, used, env)
+    Cons(t, rest) => {
+        let (rt, u1, env1) = resolve_type((env, t, unknown_reason))
+        resolve_value_types((env1, rest, unknown_reason, Cons(rt, acc), append((u1, used))))
+    }
+}
+
 pub resolve_type_list : (E.ResolveEnv, List<A.TypeExpr>, String, List<R.ResolvedType>, List<ID.TypeVariableId>) -> (List<R.ResolvedType>, List<ID.TypeVariableId>, E.ResolveEnv)
 resolve_type_list (env, tys, unknown_reason, acc, used) = match tys {
     Nil => (acc, used, env)
     Cons(t, rest) => {
-        let (rt, u1, env1) = resolve_type((env, t, unknown_reason))
+        let (rt, u1, env1) = resolve_type_raw((env, t, unknown_reason))
         resolve_type_list((env1, rest, unknown_reason, Cons(rt, acc), append((u1, used))))
     }
 }

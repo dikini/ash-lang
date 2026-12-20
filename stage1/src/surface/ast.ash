@@ -148,6 +148,8 @@ pub type TypeExpr =
     | TypeAuthority(List<AuthorityStep>, TypeExpr, ByteSpan)
     | TypeTrace(List<NameRef>, ByteSpan)
     | TypeTraceConcat(List<TypeExpr>, ByteSpan)
+    | TypeDimensionOne(ByteSpan)
+    | TypeDimensionProduct(List<(Bool, TypeExpr)>, ByteSpan)
 
 /// Surface patterns.
 pub type Pattern =

@@ -32,8 +32,8 @@ main () = {
     match check_src(assume_src) {
         MC.CheckFailed(_) => false
         MC.Checked(exp) => {
-            let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag) = exp
-            let C.CoreModuleFragment(_, _, _, _, ua, _, _) = frag
+            let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag, _) = exp
+            let C.CoreModuleFragment(_, _, _, _, ua, _, _, _) = frag
             let denied = match L.link_and_validate((Cons(frag, Nil), true)) {
                 V.Validated(_) => false
                 V.ValidationFailed(_) => true

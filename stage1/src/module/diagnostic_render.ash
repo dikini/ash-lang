@@ -58,6 +58,7 @@ nominal_name (names, id) = match names {
 event_ids : T.Ty -> List<ID.NominalId>
 event_ids ty = match ty {
     T.TyTrace(atoms) => trace_events(atoms)
+    T.TyDimension(terms) => dimension_units(terms)
     T.TyNominal(_, args) => type_events(args)
     T.TyApp(head, args) => type_events(Cons(head, args))
     T.TyTuple(items) => type_events(items)
@@ -71,6 +72,13 @@ type_events : List<T.Ty> -> List<ID.NominalId>
 type_events types = match types {
     Nil => Nil
     Cons(ty, rest) => append((event_ids(ty), type_events(rest)))
+}
+
+dimension_units : List<(T.DimensionAtom, Int)> -> List<ID.NominalId>
+dimension_units terms = match terms {
+    Nil => Nil
+    Cons((T.DimensionUnit(id), _), rest) => Cons(id, dimension_units(rest))
+    Cons(_, rest) => dimension_units(rest)
 }
 
 trace_events : List<T.TraceAtom> -> List<ID.NominalId>
@@ -143,7 +151,8 @@ event_export (id, names) = match names {
     Cons(export, rest) => {
         let ID.NominalExport(name, other, _, _, _, is_event, _) = export
         match (is_event, ID.nominal_id_equal((id, other))) {
-            (true, true) => Some(name)
+            (ID.EventNominal, true) => Some(name)
+            (ID.UnitNominal, true) => Some(name)
             _ => event_export((id, rest))
         }
     }
@@ -183,7 +192,7 @@ target_export_name : (ID.NominalId, ID.NominalExport, Option<A.SpannedName>) -> 
 target_export_name (id, export, renamed) = {
     let ID.NominalExport(name, other, _, _, _, is_event, _) = export
     match (is_event, ID.nominal_id_equal((id, other))) {
-        (true, true) => match renamed {
+        (_, true) => match renamed {
             None => Some(name)
             Some(A.SpannedName(alias, _, _)) => Some(alias)
         }

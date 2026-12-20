@@ -31,7 +31,7 @@ type Binding = Binding(SE.SyntaxId, ID.BinderId)
 
 pub admit : (CanonicalModulePath, String, ID.ModuleId, List<A.Decl>, C.CoreModuleFragment, List<C.CoreModuleFragment>, SE.MatcherEnv, E.DefinitionView) -> SyntaxAdmission
 admit (path, file, mid, decls, fragment, dependencies, matcher, view) = {
-    let C.CoreModuleFragment(_, _, _, globals, _, _, _) = fragment
+    let C.CoreModuleFragment(_, _, _, globals, _, _, _, _) = fragment
     let ID.ModuleId(module_num) = mid
     let initial = CheckSyntax(Nil, Nil)
     match collect((path, module_num, decls, globals, 1, initial)) {

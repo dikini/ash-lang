@@ -55,7 +55,7 @@ denied_under_strict : String -> Bool
 denied_under_strict src = match check_src(src) {
     MC.CheckFailed(_) => false
     MC.Checked(exp) => {
-        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag) = exp
+        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag, _) = exp
         let allowed = match L.link_and_validate((Cons(frag, Nil), false)) {
             V.Validated(_) => true
             V.ValidationFailed(_) => false
@@ -74,10 +74,13 @@ main () = {
     let t_hetero_eq = fails_with(("no prelude\nf : Int -> Int ensures not true = 1\nf x = x\n", "contract.fragment"))
     let t_deep_box = fails_with(("no prelude\ntype Box<A> = Box(A)\nf : Box<Box<Box<Box<String>>>> -> Bool ensures true\nf _ = true\n", "contract.fragment"))
     let t_main_pre = fails_with(("no prelude\nmain : Unit -> Bool requires false\nmain () = true\n", "contract.precondition"))
+    both((both((t_unbound_eq, t_hetero_eq)), both((t_deep_box, t_main_pre))))
+}
+
+pub check_assumptions_and_preconditions : Unit -> Bool
+check_assumptions_and_preconditions () = {
     let t_letrec_pre = fails_with(("no prelude\nf : Bool -> Bool requires arg = true\nf x = x\ng : Unit -> Bool\ng () = {\n    let rec h : Unit -> Bool = fn(ignored) {\n        f(false)\n    }\n    h(())\n}\n", "contract.precondition"))
     let t_impl_assume = denied_under_strict("no prelude\nlaw Dummy<T>(f : T -> T) = forall (x : T). f(x) = x\ninterface I<T> {\n    op : T -> T\n    law Dummy<T>(op)\n}\nimpl I<Int> {\n    op x = 0\n    unsafe assume Dummy<Int>(op)\n}\n")
     let t_block_wf = fails_with(("no prelude\nf : Unit -> Unit\nf () = {\n    unsafe assume 1\n    ()\n}\n", "contract.fragment"))
-    let c = both((both((t_unbound_eq, t_hetero_eq)), both((t_deep_box, t_main_pre))))
-    let d = both((both((t_letrec_pre, t_impl_assume)), t_block_wf))
-    both((c, d))
+    both((both((t_letrec_pre, t_impl_assume)), t_block_wf))
 }

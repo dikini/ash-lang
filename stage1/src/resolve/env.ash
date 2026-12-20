@@ -35,10 +35,10 @@ pub type SyntaxEntry = SyntaxEntry(String, ByteSpan)
 pub opaque type DefinitionView = DefinitionView(ID.ModuleId, List<AliasEntry>, List<TypeEntry>, List<TermEntry>)
 
 pub definition_view : ResolveEnv -> DefinitionView
-definition_view (ResolveEnv(m, al, ty, tm, _, _, _, _, _, _, _, _)) = DefinitionView(m, al, ty, tm)
+definition_view (ResolveEnv(m, al, ty, tm, _, _, _, _, _, _, _, _, _)) = DefinitionView(m, al, ty, tm)
 
 pub with_definition_views : (ResolveEnv, List<DefinitionView>) -> ResolveEnv
-with_definition_views (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, _), views) = ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views)
+with_definition_views (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, _, index_work), views) = ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views, index_work)
 
 find_definition_view : (List<DefinitionView>, Int) -> Option<DefinitionView>
 find_definition_view (views, owner) = match views {
@@ -66,40 +66,51 @@ same_name (left, right) = {
 }
 
 /// Resolver environment holding file-wide namespaces, local scopes, routes, counters, and diagnostics.
-pub type ResolveEnv = ResolveEnv(ID.ModuleId, List<AliasEntry>, List<TypeEntry>, List<TermEntry>, List<SyntaxEntry>, List<ID.ImplFact>, List<ID.ImplFact>, List<ID.TypeVarRecord>, Int, Int, List<R.ResolveDiagnostic>, List<DefinitionView>)
+pub type ResolveEnv = ResolveEnv(ID.ModuleId, List<AliasEntry>, List<TypeEntry>, List<TermEntry>, List<SyntaxEntry>, List<ID.ImplFact>, List<ID.ImplFact>, List<ID.TypeVarRecord>, Int, Int, List<R.ResolveDiagnostic>, List<DefinitionView>, Int)
 
 /// Creates an empty resolver environment for `mod_id`.
 pub empty_env : ID.ModuleId -> ResolveEnv
-empty_env mod_id = ResolveEnv(mod_id, Nil, Nil, Nil, Nil, Nil, Nil, Nil, 1, 1, Nil, Nil)
+empty_env mod_id = ResolveEnv(mod_id, Nil, Nil, Nil, Nil, Nil, Nil, Nil, 1, 1, Nil, Nil, 0)
 
 pub add_diag : (ResolveEnv, R.ResolveDiagnostic) -> ResolveEnv
-add_diag (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views), d) = ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, Cons(d, diags), views)
+add_diag (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views, index_work), d) = ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, Cons(d, diags), views, index_work)
+
+/// Debit before canonicalizing a resolved index; reject on budget exhaustion.
+pub charge_index_work : (ResolveEnv, Int, ByteSpan) -> (ResolveEnv, Bool)
+charge_index_work (env, amount, sp) = {
+    let ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views, used) = env
+    let next = I.add((used, amount))
+    match compare_int((next, 262144)) {
+        Gt => (add_diag((env, R.ResolveDiagnostic("internal.resource.type-work", sp, Nil, "Algebraic index structural work limit exceeded"))), false)
+        _ => (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views, next), true)
+    }
+}
 
 pub env_diags : ResolveEnv -> List<R.ResolveDiagnostic>
-env_diags (ResolveEnv(_, _, _, _, _, _, _, _, _, _, diags, _)) = reverse(diags)
+env_diags (ResolveEnv(_, _, _, _, _, _, _, _, _, _, diags, _, _)) = reverse(diags)
 
 pub env_effective_impls : ResolveEnv -> List<ID.ImplFact>
-env_effective_impls (ResolveEnv(_, _, _, _, _, ei, _, _, _, _, _, _)) = ei
+env_effective_impls (ResolveEnv(_, _, _, _, _, ei, _, _, _, _, _, _, _)) = ei
 
 pub env_public_impls : ResolveEnv -> List<ID.ImplFact>
-env_public_impls (ResolveEnv(_, _, _, _, _, _, pi, _, _, _, _, _)) = pi
+env_public_impls (ResolveEnv(_, _, _, _, _, _, pi, _, _, _, _, _, _)) = pi
 
 pub env_type_vars : ResolveEnv -> List<ID.TypeVarRecord>
-env_type_vars (ResolveEnv(_, _, _, _, _, _, _, tvs, _, _, _, _)) = reverse(tvs)
+env_type_vars (ResolveEnv(_, _, _, _, _, _, _, tvs, _, _, _, _, _)) = reverse(tvs)
 
 pub env_module_id : ResolveEnv -> ID.ModuleId
-env_module_id (ResolveEnv(m, _, _, _, _, _, _, _, _, _, _, _)) = m
+env_module_id (ResolveEnv(m, _, _, _, _, _, _, _, _, _, _, _, _)) = m
 
 /// Allocates the next `TypeVariableId` in module-wide declaration/encounter order.
 pub alloc_type_var : (ResolveEnv, String, ID.ResolvedKind, ByteSpan) -> (ID.TypeVarRecord, ResolveEnv)
-alloc_type_var (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views), name, kind, sp) = {
+alloc_type_var (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views, index_work), name, kind, sp) = {
     let tv_rec = ID.TypeVarRecord(ID.TypeVariableId(m, nt), name, kind, sp)
-    (tv_rec, ResolveEnv(m, al, ty, tm, sy, ei, pi, Cons(tv_rec, tvs), I.add((nt, 1)), nb, diags, views))
+    (tv_rec, ResolveEnv(m, al, ty, tm, sy, ei, pi, Cons(tv_rec, tvs), I.add((nt, 1)), nb, diags, views, index_work))
 }
 
 /// Allocates the next fresh `BinderId` in this module.
 pub alloc_binder : ResolveEnv -> (ID.BinderId, ResolveEnv)
-alloc_binder (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views)) = (ID.BinderId(m, nb), ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, I.add((nb, 1)), diags, views))
+alloc_binder (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views, index_work)) = (ID.BinderId(m, nb), ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, I.add((nb, 1)), diags, views, index_work))
 
 /// Pushes a lexical type binding in its own context.
 pub push_named_type : (ResolveEnv, A.SpannedName, TypeTarget) -> ResolveEnv
@@ -118,13 +129,13 @@ push_named_term (env, sn, target) = {
 
 /// Restores type and term scope snapshots while keeping allocated IDs and diagnostics.
 pub restore_scopes : (ResolveEnv, List<TypeEntry>, List<TermEntry>) -> ResolveEnv
-restore_scopes (ResolveEnv(m, al, _, _, sy, ei, pi, tvs, nt, nb, diags, views), ty, tm) = ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views)
+restore_scopes (ResolveEnv(m, al, _, _, sy, ei, pi, tvs, nt, nb, diags, views, index_work), ty, tm) = ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views, index_work)
 
 pub snapshot_types : ResolveEnv -> List<TypeEntry>
-snapshot_types (ResolveEnv(_, _, ty, _, _, _, _, _, _, _, _, _)) = ty
+snapshot_types (ResolveEnv(_, _, ty, _, _, _, _, _, _, _, _, _, _)) = ty
 
 pub snapshot_terms : ResolveEnv -> List<TermEntry>
-snapshot_terms (ResolveEnv(_, _, _, tm, _, _, _, _, _, _, _, _)) = tm
+snapshot_terms (ResolveEnv(_, _, _, tm, _, _, _, _, _, _, _, _, _)) = tm
 
 /// Publishes a module name and retains its exact identity for introduced uses.
 pub define_named_module_type : (ResolveEnv, A.SpannedName, TypeTarget) -> ResolveEnv
@@ -192,16 +203,16 @@ define_module_term_after_alias (env, name, target, prov, sp, is_imported) = matc
 }
 
 push_type_entry : (ResolveEnv, TypeEntry) -> ResolveEnv
-push_type_entry (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views), e) = ResolveEnv(m, al, Cons(e, ty), tm, sy, ei, pi, tvs, nt, nb, diags, views)
+push_type_entry (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views, index_work), e) = ResolveEnv(m, al, Cons(e, ty), tm, sy, ei, pi, tvs, nt, nb, diags, views, index_work)
 
 push_term_entry : (ResolveEnv, TermEntry) -> ResolveEnv
-push_term_entry (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views), e) = ResolveEnv(m, al, ty, Cons(e, tm), sy, ei, pi, tvs, nt, nb, diags, views)
+push_term_entry (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views, index_work), e) = ResolveEnv(m, al, ty, Cons(e, tm), sy, ei, pi, tvs, nt, nb, diags, views, index_work)
 
 push_alias_entry : (ResolveEnv, AliasEntry) -> ResolveEnv
-push_alias_entry (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views), e) = ResolveEnv(m, Cons(e, al), ty, tm, sy, ei, pi, tvs, nt, nb, diags, views)
+push_alias_entry (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views, index_work), e) = ResolveEnv(m, Cons(e, al), ty, tm, sy, ei, pi, tvs, nt, nb, diags, views, index_work)
 
 push_syntax_entry : (ResolveEnv, SyntaxEntry) -> ResolveEnv
-push_syntax_entry (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views), e) = ResolveEnv(m, al, ty, tm, Cons(e, sy), ei, pi, tvs, nt, nb, diags, views)
+push_syntax_entry (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views, index_work), e) = ResolveEnv(m, al, ty, tm, Cons(e, sy), ei, pi, tvs, nt, nb, diags, views, index_work)
 
 /// Installs the reservation set from admitted matcher selections.
 pub with_matcher_reservations : (ResolveEnv, SE.MatcherEnv) -> ResolveEnv
@@ -246,14 +257,14 @@ check_written_term_name (env, sn) = match written_term_conflict((env, sn)) {
 // --- Lookups ---
 
 pub lookup_alias : (ResolveEnv, String) -> Option<AliasEntry>
-lookup_alias (ResolveEnv(_, al, _, _, _, _, _, _, _, _, _, _), name) = find_alias((al, name))
+lookup_alias (ResolveEnv(_, al, _, _, _, _, _, _, _, _, _, _, _), name) = find_alias((al, name))
 
 pub add_named_diag : (ResolveEnv, String, A.SpannedName, List<ByteSpan>, String) -> ResolveEnv
 add_named_diag (env, reason, name, related, msg) = add_diag((env, R.diag_for_name((reason, name, related, msg))))
 
 pub lookup_named_alias : (ResolveEnv, A.SpannedName) -> Option<AliasEntry>
 lookup_named_alias (env, sn) = {
-    let ResolveEnv(_, aliases, _, _, _, _, _, _, _, _, _, views) = env
+    let ResolveEnv(_, aliases, _, _, _, _, _, _, _, _, _, views, _) = env
     let A.SpannedName(name, _, context) = sn
     match context {
         A.SourceContext => find_alias((aliases, name))
@@ -279,11 +290,11 @@ find_alias (al, name) = match al {
 }
 
 pub lookup_type : (ResolveEnv, String) -> Option<TypeEntry>
-lookup_type (ResolveEnv(_, _, ty, _, _, _, _, _, _, _, _, _), name) = find_type((ty, name, A.SourceContext))
+lookup_type (ResolveEnv(_, _, ty, _, _, _, _, _, _, _, _, _, _), name) = find_type((ty, name, A.SourceContext))
 
 pub lookup_named_type : (ResolveEnv, A.SpannedName) -> Option<TypeEntry>
 lookup_named_type (env, sn) = {
-    let ResolveEnv(_, _, ty, _, _, _, _, _, _, _, _, views) = env
+    let ResolveEnv(_, _, ty, _, _, _, _, _, _, _, _, views, _) = env
     let A.SpannedName(name, _, context) = sn
     match find_type((ty, name, context)) {
         Some(entry) => Some(entry)
@@ -313,11 +324,11 @@ find_type (ty, name, context) = match ty {
 }
 
 pub lookup_term : (ResolveEnv, String) -> Option<TermEntry>
-lookup_term (ResolveEnv(_, _, _, tm, _, _, _, _, _, _, _, _), name) = find_term((tm, name, A.SourceContext))
+lookup_term (ResolveEnv(_, _, _, tm, _, _, _, _, _, _, _, _, _), name) = find_term((tm, name, A.SourceContext))
 
 pub lookup_named_term : (ResolveEnv, A.SpannedName) -> Option<TermEntry>
 lookup_named_term (env, sn) = {
-    let ResolveEnv(_, _, _, tm, _, _, _, _, _, _, _, views) = env
+    let ResolveEnv(_, _, _, tm, _, _, _, _, _, _, _, views, _) = env
     let A.SpannedName(name, _, context) = sn
     match find_term((tm, name, context)) {
         Some(entry) => Some(entry)
@@ -347,7 +358,7 @@ find_term (tm, name, context) = match tm {
 }
 
 pub lookup_syntax : (ResolveEnv, String) -> Option<SyntaxEntry>
-lookup_syntax (ResolveEnv(_, _, _, _, sy, _, _, _, _, _, _, _), name) = find_syntax((sy, name))
+lookup_syntax (ResolveEnv(_, _, _, _, sy, _, _, _, _, _, _, _, _), name) = find_syntax((sy, name))
 
 find_syntax : (List<SyntaxEntry>, String) -> Option<SyntaxEntry>
 find_syntax (sy, name) = match sy {
@@ -596,8 +607,9 @@ try_import_type : (ResolveEnv, ID.ModuleSummary, String, String, ByteSpan) -> (R
 try_import_type (env, summary, src_name, local_name, sp) = match summary_find_nominal((summary, src_name)) {
     Some(ID.NominalExport(_, nid, _, params, _, is_event, _)) => {
         let kind = match is_event {
-            true => ID.RKindEvent
-            false => ID.nominal_kind(ID.parameter_kinds(params))
+            ID.EventNominal => ID.RKindEvent
+            ID.UnitNominal => ID.RKindDimension
+            ID.OrdinaryNominal => ID.nominal_kind(ID.parameter_kinds(params))
         }
         (define_module_type((env, local_name, TNominal(nid, kind), sp, true)), true)
     }
@@ -688,13 +700,13 @@ add_selected_impls (env, is_pub, dep_mid, imp_sp, facts, dep_rank, imp_rank, sel
 
 /// Inserts a local or imported implementation fact, retaining the shortest-route deterministic winner per `ImplId`.
 pub merge_impl_fact : (ResolveEnv, Bool, ID.ImplFact) -> ResolveEnv
-merge_impl_fact (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views), is_pub, fact) = {
+merge_impl_fact (ResolveEnv(m, al, ty, tm, sy, ei, pi, tvs, nt, nb, diags, views, index_work), is_pub, fact) = {
     let next_ei = insert_best_fact((ei, fact))
     let next_pi = match is_pub {
         true => insert_best_fact((pi, fact))
         false => pi
     }
-    ResolveEnv(m, al, ty, tm, sy, next_ei, next_pi, tvs, nt, nb, diags, views)
+    ResolveEnv(m, al, ty, tm, sy, next_ei, next_pi, tvs, nt, nb, diags, views, index_work)
 }
 
 insert_best_fact : (List<ID.ImplFact>, ID.ImplFact) -> List<ID.ImplFact>

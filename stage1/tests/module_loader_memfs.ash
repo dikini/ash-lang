@@ -46,7 +46,7 @@ test_dep_main_not_entry_main () = {
     }
 }
 
-test_missing_and_reserved_root : Unit -> Bool
+pub test_missing_and_reserved_root : Unit -> Bool
 test_missing_and_reserved_root () = {
     let fs0 = FsMod.mem_empty ()
     let (out1, _) = handle (Fs) using (FsMod.run_memory fs0) {
@@ -67,7 +67,7 @@ test_missing_and_reserved_root () = {
     both((ok1, ok2))
 }
 
-test_transformer_closure : Unit -> Bool
+pub test_transformer_closure : Unit -> Bool
 test_transformer_closure () = {
     let forms = "import @builtin.compiler.syntax as Syntax\n\npub syntax declaration: (probe) => using expand\n\nexpand : Syntax.Input -> Syntax.MacroResult\nexpand _ = helper ()\n\nhelper : Unit -> Syntax.MacroResult\nhelper () = Syntax.Expanded(Syntax.Syntax(Syntax.NoNodes))\n\nunused : Unit -> Int\nunused () = {\n    unsafe assume true\n    1\n}\n"
     let entry = "import forms (syntax probe)\nprobe\nmain : Unit -> Int\nmain () = true\n"
@@ -87,8 +87,4 @@ test_transformer_closure () = {
 }
 
 main : Unit -> Bool
-main () = {
-    let imports = both((test_multimodule_root_load (), test_dep_main_not_entry_main ()))
-    let checks = both((test_missing_and_reserved_root (), test_transformer_closure ()))
-    both((imports, checks))
-}
+main () = both((test_multimodule_root_load (), test_dep_main_not_entry_main ()))

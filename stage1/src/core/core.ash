@@ -1,6 +1,6 @@
 //! Closed typed Core dialect with value/computation separation and provenance (AD-0007).
 import @std.core.option (Option)
-import @std.data.list (List)
+import @std.data.list (List, Nil)
 import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
@@ -93,13 +93,19 @@ global_fields (CoreImplementationMethod(_, global)) = global_fields(global)
 pub type CoreForeignSymbol = CoreForeignSymbol(ID.EffectId, String, String, String, List<ID.TypeVarRecord>, T.Ty, T.Ty, Q.AuthorityContract, CoreProvenance)
 
 /// Authenticated nominal qualification declaration, including hidden payload representations.
-pub type CoreNominalMeta = CoreNominalMeta(ID.NominalId, Q.ValueUsage, List<ID.TypeVarRecord>, List<T.Ty>, Option<T.Ty>)
+pub type CoreNominalMeta = CoreNominalMeta(ID.NominalId, Q.ValueUsage, List<ID.TypeVarRecord>, List<T.Ty>, Option<T.Ty>, ID.NominalCategory)
+
+/// Checked index-free restrictions and locally quantified index schemes.
+pub type CoreIndexMetadata = CoreIndexMetadata(List<ID.TypeVariableId>, List<(ID.BinderId, T.Scheme)>)
+
+pub empty_index_metadata : Unit -> CoreIndexMetadata
+empty_index_metadata () = CoreIndexMetadata(Nil, Nil)
 
 /// Checked module's lowered Core fragment before linking (AD-0006, AD-0007).
-pub type CoreModuleFragment = CoreModuleFragment(ID.ModuleId, CoreDialect, List<CoreCtorSig>, List<CoreGlobal>, Bool, List<CoreForeignSymbol>, List<CoreNominalMeta>)
+pub type CoreModuleFragment = CoreModuleFragment(ID.ModuleId, CoreDialect, List<CoreCtorSig>, List<CoreGlobal>, Bool, List<CoreForeignSymbol>, List<CoreNominalMeta>, CoreIndexMetadata)
 
 /// Linked Core program ready for independent validation and evaluation.
-pub type CoreProgram = CoreProgram(CoreDialect, List<CoreCtorSig>, List<CoreGlobal>, Bool, List<CoreForeignSymbol>, List<CoreNominalMeta>)
+pub type CoreProgram = CoreProgram(CoreDialect, List<CoreCtorSig>, List<CoreGlobal>, Bool, List<CoreForeignSymbol>, List<CoreNominalMeta>, CoreIndexMetadata)
 
 // --- Structural type and provenance accessors ---
 

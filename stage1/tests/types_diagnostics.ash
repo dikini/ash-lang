@@ -70,7 +70,7 @@ main () = {
     let ok_hole = match check_src("f : Int -> Int\nf x = ?todo\n") {
         MC.CheckFailed(_) => false
         MC.Checked(exp) => {
-            let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag) = exp
+            let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag, _) = exp
             match L.link_and_validate((Cons(frag, Nil), true)) {
                 V.Validated(_) => true
                 V.ValidationFailed(_) => false

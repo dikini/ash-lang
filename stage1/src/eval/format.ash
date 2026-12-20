@@ -12,6 +12,7 @@ import @std.text.string (concat, join)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
+import @stage1.eval.float_display as FloatDisplay
 import @stage1.eval.value as V
 import @stage1.eval.observation_unicode as CU
 
@@ -173,7 +174,10 @@ format_value (nt, val) = match val {
     V.VInt(n) => int_to_string(n)
     V.VMachineI32(n) => int_to_string(n)
     V.VMachineU32(n) => int_to_string(M.u32_to_int(n))
-    V.VMachineScalar(_, n) => int_to_string(n)
+    V.VMachineScalar(tag, n) => match (I.equal((tag, 11)), I.equal((tag, 12))) {
+        (false, false) => int_to_string(n)
+        _ => FloatDisplay.display((tag, n))
+    }
     V.VAddress(_) => "<address>"
     V.VFloat(s) => s
     V.VString(s) => format_escaped_string(s)
@@ -246,6 +250,23 @@ format_trace_atom (NameTable(noms, _), atom) = match atom {
     _ => "_"
 }
 
+format_dimension_terms : (NameTable, List<(T.DimensionAtom, Int)>) -> List<String>
+format_dimension_terms (nt, terms) = match terms {
+    Nil => Nil
+    Cons((atom, exponent), rest) => {
+        let NameTable(noms, _) = nt
+        let name = match atom {
+            T.DimensionUnit(id) => lookup_nominal_name((id, noms))
+            _ => "_"
+        }
+        let item = match I.equal((exponent, 1)) {
+            true => name
+            false => concat((name, concat(("^", int_to_string(exponent)))))
+        }
+        Cons(item, format_dimension_terms((nt, rest)))
+    }
+}
+
 /// Formats a semantic type in canonical Ash display syntax.
 pub format_ty : (NameTable, T.Ty) -> String
 format_ty (nt, ty) = match ty {
@@ -275,6 +296,10 @@ format_ty (nt, ty) = match ty {
     T.TyQualified(inner, _, _) => format_ty((nt, inner))
     T.TyEvidence(_, _, _, body) => format_ty((nt, body))
     T.TyTrace(atoms) => concat(("[", concat((join((", ", format_trace_atoms((nt, atoms)))), "]"))))
+    T.TyDimension(terms) => match terms {
+        Nil => "1"
+        _ => join((" * ", format_dimension_terms((nt, terms))))
+    }
     T.TyError => "<error>"
 }
 

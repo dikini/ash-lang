@@ -480,7 +480,7 @@ restricted_noms : List<C.CoreNominalMeta> -> List<C.CoreNominalMeta>
 restricted_noms ms = match ms {
     Nil => Nil
     Cons(m, rest) => {
-        let C.CoreNominalMeta(_, usage, _, _, _) = m
+        let C.CoreNominalMeta(_, usage, _, _, _, _) = m
         match Q.usage_equal((usage, Q.UUnrestricted)) {
             true => restricted_noms(rest)
             false => Cons(m, restricted_noms(rest))
@@ -1269,7 +1269,7 @@ global_body_has_qualification (ty, body, rest) = match N.type_has_qualification(
 /// Validates every global in a `CoreProgram`.
 pub check_program_qualified : C.CoreProgram -> List<QualError>
 check_program_qualified prog = {
-    let C.CoreProgram(_, _, globals, _, syms, metadata) = prog
+    let C.CoreProgram(_, _, globals, _, syms, metadata, _) = prog
     check_globals((metadata, syms, globals))
 }
 
@@ -1285,7 +1285,7 @@ lookup_nominal_meta : (ID.NominalId, List<C.CoreNominalMeta>) -> Option<C.CoreNo
 lookup_nominal_meta (nid, xs) = match xs {
     Nil => None
     Cons(m, rest) => {
-        let C.CoreNominalMeta(k, _, _, _, _) = m
+        let C.CoreNominalMeta(k, _, _, _, _, _) = m
         match ID.nominal_id_equal((nid, k)) {
             true => Some(m)
             false => lookup_nominal_meta((nid, rest))
@@ -1298,7 +1298,7 @@ effective_ty_usage (noms, ty) = {
     let outer = T.ty_usage(ty)
     let inner_u = match T.unqualify_ty(ty) {
         T.TyNominal(nid, _) => match lookup_nominal_meta((nid, noms)) {
-            Some(C.CoreNominalMeta(_, u, _, _, _)) => u
+            Some(C.CoreNominalMeta(_, u, _, _, _, _)) => u
             None => Q.UUnrestricted
         }
         T.TyTuple(items) => tuple_usage((noms, items))
@@ -1348,7 +1348,7 @@ valid_foreign_rep (params, rep) = match all_rep_params(params) {
 pub foreign_address_ids : List<C.CoreNominalMeta> -> List<ID.NominalId>
 foreign_address_ids metadata = match metadata {
     Nil => Nil
-    Cons(C.CoreNominalMeta(nid, _, ps, _, Some(rep)), rest) => match all_scope_params(ps) {
+    Cons(C.CoreNominalMeta(nid, _, ps, _, Some(rep), _), rest) => match all_scope_params(ps) {
         true => match is_address_rep(rep) {
             true => Cons(nid, foreign_address_ids(rest))
             false => foreign_address_ids(rest)
@@ -1362,12 +1362,12 @@ foreign_address_ids metadata = match metadata {
 pub nominal_support_templates : List<C.CoreNominalMeta> -> List<U.NominalSupport>
 nominal_support_templates metadata = match metadata {
     Nil => Nil
-    Cons(C.CoreNominalMeta(nid, usage, ps, payloads, rep), rest) => {
+    Cons(C.CoreNominalMeta(nid, usage, ps, payloads, rep, category), rest) => {
         let fields = match rep {
             None => payloads
             Some(ty) => Cons(ty, payloads)
         }
-        Cons(U.NominalSupport(nid, ps, fields, usage), nominal_support_templates(rest))
+        Cons(U.NominalSupport(nid, ps, fields, usage, category), nominal_support_templates(rest))
     }
 }
 
@@ -1375,7 +1375,7 @@ pub metadata_has_qualification : List<C.CoreNominalMeta> -> Bool
 metadata_has_qualification metadata = match metadata {
     Nil => false
     Cons(m, rest) => {
-        let C.CoreNominalMeta(_, usage, ps, payloads, rep) = m
+        let C.CoreNominalMeta(_, usage, ps, payloads, rep, _) = m
         match Q.usage_equal((usage, Q.UUnrestricted)) {
             false => true
             true => match N.params_have_scope(ps) {

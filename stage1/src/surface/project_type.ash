@@ -146,7 +146,7 @@ project_type (tokens, node) = {
     let idxs = U.child_tokens(elems)
     let sp = U.node_span((tokens, node))
     match kind {
-        C.Type => project_type_node((tokens, nodes, idxs, sp))
+        C.Type => project_type_node((tokens, elems, nodes, idxs, sp))
         C.TraceLiteral => A.TypeTrace(project_trace_events((tokens, elems)), sp)
         _ => project_type_1((tokens, k, nodes, idxs, sp))
     }
@@ -207,11 +207,47 @@ project_trace_parts (tokens, nodes) = match nodes {
     }
 }
 
-project_type_node : (U.TokenTable, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
-project_type_node (tokens, nodes, idxs, sp) = {
+project_dimension_parts : (U.TokenTable, List<C.ConcreteElement>, Bool) -> List<(Bool, A.TypeExpr)>
+project_dimension_parts (tokens, elems, mul) = match elems {
+    Nil => Nil
+    Cons(e, rest) => project_dimension_element((tokens, e, rest, mul))
+}
+
+project_dimension_element : (U.TokenTable, C.ConcreteElement, List<C.ConcreteElement>, Bool) -> List<(Bool, A.TypeExpr)>
+project_dimension_element (tokens, e, rest, mul) = match e {
+    C.TokenIndex(i) => match U.token_kind_at((tokens, i)) {
+        T.Star => project_dimension_parts((tokens, rest, true))
+        T.Slash => project_dimension_parts((tokens, rest, false))
+        _ => project_dimension_parts((tokens, rest, mul))
+    }
+    C.Node(node) => project_dimension_node((tokens, node, rest, mul))
+    _ => project_dimension_parts((tokens, rest, mul))
+}
+
+project_dimension_node : (U.TokenTable, C.ConcreteNode, List<C.ConcreteElement>, Bool) -> List<(Bool, A.TypeExpr)>
+project_dimension_node (tokens, node, rest, mul) = {
+    let C.ConcreteNode(kind, _) = node
+    match kind {
+        C.QualifiedType => Cons((mul, project_type((tokens, node))), project_dimension_parts((tokens, rest, mul)))
+        C.AtomicType => Cons((mul, project_type((tokens, node))), project_dimension_parts((tokens, rest, mul)))
+        _ => project_dimension_parts((tokens, rest, mul))
+    }
+}
+
+has_dimension_operator : (U.TokenTable, List<Int>) -> Bool
+has_dimension_operator (tokens, idxs) = match U.has_token_tag((tokens, idxs, "Star")) {
+    true => true
+    false => U.has_token_tag((tokens, idxs, "Slash"))
+}
+
+project_type_node : (U.TokenTable, List<C.ConcreteElement>, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
+project_type_node (tokens, elems, nodes, idxs, sp) = {
     let base = match U.has_token_tag((tokens, idxs, "PlusPlus")) {
         true => A.TypeTraceConcat(project_trace_parts((tokens, nodes)), sp)
-        false => project_type_base((tokens, nodes, sp))
+        false => match has_dimension_operator((tokens, idxs)) {
+            true => A.TypeDimensionProduct(project_dimension_parts((tokens, elems, true)), sp)
+            false => project_type_base((tokens, nodes, sp))
+        }
     }
     let inner = match U.find_child_kind((nodes, "Type")) {
         Some(ret_node) => {
@@ -302,7 +338,13 @@ project_atomic_type (tokens, nodes, idxs, sp) = match U.find_child_kind((nodes, 
 }
 
 project_atomic_leaf : (U.TokenTable, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
-project_atomic_leaf (tokens, nodes, idxs, sp) = match first_primitive_type((tokens, idxs)) {
+project_atomic_leaf (tokens, nodes, idxs, sp) = match U.has_token_tag((tokens, idxs, "Integer")) {
+    true => A.TypeDimensionOne(sp)
+    false => project_atomic_named((tokens, nodes, idxs, sp))
+}
+
+project_atomic_named : (U.TokenTable, List<C.ConcreteNode>, List<Int>, ByteSpan) -> A.TypeExpr
+project_atomic_named (tokens, nodes, idxs, sp) = match first_primitive_type((tokens, idxs)) {
     Some(p) => A.TypePrimitive(p, sp)
     None => {
         let head = U.project_upper_ref((tokens, nodes, idxs, sp))

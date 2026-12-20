@@ -55,8 +55,8 @@ main () = {
     match check_src(valid_src) {
         MC.CheckFailed(_) => false
         MC.Checked(exp) => {
-            let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag) = exp
-            let C.CoreModuleFragment(_, _, _, gs, _, _, _) = frag
+            let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag, _) = exp
+            let C.CoreModuleFragment(_, _, _, gs, _, _, _, _) = frag
             let ok_orig = check_origins(gs)
             let ok_core = match L.link_and_validate((Cons(frag, Nil), true)) {
                 V.Validated(_) => true

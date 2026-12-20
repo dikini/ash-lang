@@ -13,8 +13,6 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 Post-bootstrap Stage-0 feature and tooling parity:
 
-- [TASK-0119: Stage-1 algebraic indices and complete machine numerics](TASK-0119-stage-1-algebraic-indices-and-machine-numerics.md)
-  completes ordered traces/dimensions and the full canonical machine scalar and float-status suite.
 - [TASK-0120: Stage-1 `test` runner, property testing, checked holes, and MCP services](TASK-0120-stage-1-test-runner-holes-and-mcp-services.md)
   adds `ash1 test` (`--spec-input` replay), checked `?hole` synthesis, `ash1 mcp`, and `ash1 doctor`.
 - [TASK-0121: Stage-1 verified Core cache, incremental native modules, and localized diagnostics](TASK-0121-stage-1-cache-incremental-native-and-diagnostics-parity.md)
@@ -48,6 +46,17 @@ uses that boundary in the proposed workspace and installed standard-library
 workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
+
+[TASK-0119](TASK-0119-stage-1-algebraic-indices-and-machine-numerics.md)
+completed ordered trace and dimension indices, bounded index normalization and
+inference, and canonical machine numerics across Stage-1 checking, evaluation
+and standalone native emission. Both `ash1` and direct `ash2` passed 94/94
+index and numeric parity checks and all five existing parity suites.
+Bootstrap converged at `c0ba72d276f3cba8741750aca42b3919d0baa5a1e57012716c6b22e3c6d81a71`.
+All 85 pure fixture entries passed under the existing per-entry work limit.
+The differential corpora matched in all cases, including the former syntax-run
+integer-wrap deviation. All seven Rust gate stages passed and the independent
+review conditions were satisfied.
 
 [TASK-0118](TASK-0118-stage-1-qualified-captures-scope-and-continuations.md)
 completed qualified captures, lexical `Scope`, value usage, authority and

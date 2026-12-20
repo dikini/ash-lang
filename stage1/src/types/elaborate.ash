@@ -9,6 +9,8 @@ import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.resolve.resolved as R
 import @stage1.types.ty as T
+import @stage1.types.float_literal as Float
+import @std.text.format (int_to_string)
 import @stage1.types.qual as Q
 import @stage1.types.unify as U
 import @stage1.types.env as E
@@ -111,10 +113,7 @@ check_nominal_boundaries st = match E.state_diags(st) {
 pub synth_expr : (E.TypeEnv, E.CheckState, R.ResolvedExpr) -> (C.CoreExpr, E.CheckState)
 synth_expr (env, st, expr) = match expr {
     R.RExprInt(lex, sp) => (C.CExprVal(C.CValInt(lex, T.ty_int (), C.CoreProvenance(sp, C.OriginExpr))), st)
-    R.RExprFloat(lex, sp) => {
-        let (m, st2) = E.fresh_meta(st)
-        (C.CExprVal(C.CValFloat(lex, m, C.CoreProvenance(sp, C.OriginExpr))), st2)
-    }
+    R.RExprFloat(_, sp) => float_error((st, sp, "type.float-literal-width", "A float literal requires a concrete F32 or F64 type"))
     R.RExprString(lex, sp) => (C.CExprVal(C.CValString(lex, T.ty_string (), C.CoreProvenance(sp, C.OriginExpr))), st)
     R.RExprBool(b, sp) => (C.CExprVal(C.CValBool(b, T.ty_bool (), C.CoreProvenance(sp, C.OriginExpr))), st)
     R.RExprUnit(sp) => (C.CExprVal(C.CValUnit(T.ty_unit (), C.CoreProvenance(sp, C.OriginExpr))), st)
@@ -150,24 +149,116 @@ check_expr (env, st, expr, expected_ty) = {
     let exp = U.apply_subst_ty((E.state_subst(st), expected_ty))
     let st = activate_qualification((st, exp))
     match expr {
-        R.RExprFloat(lex, sp) => (C.CExprVal(C.CValFloat(lex, exp, C.CoreProvenance(sp, C.OriginExpr))), st)
+        R.RExprFloat(lex, sp) => check_float((st, lex, exp, sp))
+        R.RExprTuple(elems, sp) => match T.unqualify_ty(exp) {
+            T.TyTuple(types) => match I.equal((length(elems), length(types))) {
+                true => {
+                    let (ces, actual, st1) = check_tuple_elements((env, st, elems, types, Nil, Nil))
+                    let tuple = C.CExprTuple(reverse(ces), T.TyTuple(reverse(actual)), C.CoreProvenance(sp, C.OriginExpr))
+                    check_elaborated((st1, tuple, exp))
+                }
+                false => check_synthesized((env, st, expr, exp))
+            }
+            _ => check_synthesized((env, st, expr, exp))
+        }
         R.RExprHole(name, sp) => (C.CExprHole(name, exp, C.CoreProvenance(sp, C.OriginExpr)), st)
         R.RExprLambda(pats, ret_opt, body, sp) => check_lambda((env, st, pats, ret_opt, body, exp, sp))
         R.RExprBlock(items, final_e, sp) => synth_block((env, st, items, final_e, sp, Some(exp)))
         R.RExprMatch(scrut, arms, sp) => synth_match((env, st, scrut, arms, sp, Some(exp)))
         R.RExprScope(sid, _, body, sp) => synth_scope((env, st, sid, body, sp, Some(exp)))
         R.RExprApp(callee, arg, sp) => check_app((env, st, callee, arg, exp, sp))
-        _ => {
-            let (ce, st1) = synth_expr((env, st, expr))
-            let found = C.core_expr_ty(ce)
-            let sp = C.prov_span(C.core_expr_prov(ce))
-            let sub1 = E.state_subst(st1)
-            match U.safe_value_restriction((sub1, found, exp)) {
-                Some(sub2) => (ce, E.set_subst((st1, sub2)))
-                None => (ce, E.unify_or_diag((st1, exp, found, sp, "Expression type disagrees with expected type")))
-            }
-        }
+        _ => check_synthesized((env, st, expr, exp))
     }
+}
+
+check_synthesized : (E.TypeEnv, E.CheckState, R.ResolvedExpr, T.Ty) -> (C.CoreExpr, E.CheckState)
+check_synthesized (env, st, expr, exp) = {
+    let (ce, st1) = synth_expr((env, st, expr))
+    check_elaborated((st1, ce, exp))
+}
+
+check_elaborated : (E.CheckState, C.CoreExpr, T.Ty) -> (C.CoreExpr, E.CheckState)
+check_elaborated (st, ce, exp) = {
+    let found = C.core_expr_ty(ce)
+    let sp = C.prov_span(C.core_expr_prov(ce))
+    let sub = E.state_subst(st)
+    match U.safe_value_restriction((sub, found, exp)) {
+        Some(sub2) => (ce, E.set_subst((st, sub2)))
+        None => (ce, E.unify_or_diag((st, exp, found, sp, "Expression type disagrees with expected type")))
+    }
+}
+
+float_error : (E.CheckState, ByteSpan, String, String) -> (C.CoreExpr, E.CheckState)
+float_error (st, sp, reason, message) = (C.CExprVal(C.CValFloat("0", T.TyError, C.CoreProvenance(sp, C.OriginExpr))), E.add_diag((st, T.diag_simple((reason, sp, message)))))
+
+check_float : (E.CheckState, String, T.Ty, ByteSpan) -> (C.CoreExpr, E.CheckState)
+check_float (st, lex, expected, sp) = match Float.float_tag(expected) {
+    None => float_error((st, sp, "type.float-literal-width", "A float literal requires a concrete F32 or F64 type"))
+    Some(tag) => match Float.round_bits((lex, tag)) {
+        None => float_error((st, sp, "type.float-literal-range", "This literal rounds to infinity at the selected width"))
+        Some(bits) => (C.CExprVal(C.CValFloat(int_to_string(bits), expected, C.CoreProvenance(sp, C.OriginExpr))), st)
+    }
+}
+
+contextual_field_type : T.Ty -> Bool
+contextual_field_type ty = match T.unqualify_ty(ty) {
+    T.TyTuple(_) => true
+    _ => match Float.float_tag(ty) {
+        Some(_) => true
+        None => false
+    }
+}
+
+contextual_tuple_field : (R.ResolvedExpr, T.Ty) -> Bool
+contextual_tuple_field (expr, ty) = match expr {
+    R.RExprFloat(_, _) => true
+    R.RExprApp(_, arg, _) => contextual_float_argument(arg)
+    R.RExprTuple(_, _) => contextual_field_type(ty)
+    R.RExprBlock(_, final, _) => match contextual_field_type(ty) {
+        true => true
+        false => contextual_tuple_field((final, ty))
+    }
+    R.RExprMatch(_, arms, _) => match contextual_field_type(ty) {
+        true => true
+        false => contextual_float_arms((arms, ty))
+    }
+    _ => false
+}
+
+contextual_float_arms : (List<R.ResolvedMatchArm>, T.Ty) -> Bool
+contextual_float_arms (arms, ty) = match arms {
+    Nil => false
+    Cons(R.ResolvedMatchArm(_, body, _), rest) => match contextual_tuple_field((body, ty)) {
+        true => true
+        false => contextual_float_arms((rest, ty))
+    }
+}
+
+check_tuple_elements : (E.TypeEnv, E.CheckState, List<R.ResolvedExpr>, List<T.Ty>, List<C.CoreExpr>, List<T.Ty>) -> (List<C.CoreExpr>, List<T.Ty>, E.CheckState)
+check_tuple_elements (env, st, elems, types, acc, actual) = match (elems, types) {
+    (Cons(e, es), Cons(t, ts)) => {
+        let expected = U.apply_subst_ty((E.state_subst(st), t))
+        let (ce, st1) = match contextual_tuple_field((e, expected)) {
+            true => check_expr((env, st, e, expected))
+            false => synth_expr((env, st, e))
+        }
+        check_tuple_elements((env, st1, es, ts, Cons(ce, acc), Cons(C.core_expr_ty(ce), actual)))
+    }
+    _ => (acc, actual, st)
+}
+
+contains_direct_float : List<R.ResolvedExpr> -> Bool
+contains_direct_float elems = match elems {
+    Cons(R.RExprFloat(_, _), _) => true
+    Cons(_, rest) => contains_direct_float(rest)
+    Nil => false
+}
+
+contextual_float_argument : R.ResolvedExpr -> Bool
+contextual_float_argument arg = match arg {
+    R.RExprFloat(_, _) => true
+    R.RExprTuple(elems, _) => contains_direct_float(elems)
+    _ => false
 }
 
 stamp_constraints : (List<T.ConstraintTy>, ByteSpan) -> List<T.ConstraintTy>
@@ -213,7 +304,7 @@ synth_term_ref (env, st, tref) = match tref {
             let all_tvs = append((iface_tvs, meth_tvs))
             let iface_args = tvs_to_ty_vars(iface_tvs)
             let req = T.ConstraintTy(iid, iface_args, sp)
-            let (ty, cs, st1) = E.instantiate_checked_scheme((st, T.Scheme(all_tvs, Cons(req, Nil), mty), sp))
+            let (ty, cs, st1) = E.instantiate_checked_scheme((E.require_method_indices((st, meth_tvs)), T.Scheme(all_tvs, Cons(req, Nil), mty), sp))
             let (token, st2) = E.record_wanted((st1, env, E.WantedMethod(mid), cs))
             (C.CExprVal(C.CValVar(token, ty, C.CoreProvenance(sp, C.OriginExpr))), st2)
         }
@@ -297,13 +388,24 @@ check_app (env, st, callee, arg, exp, sp) = {
     match U.expose_function((E.state_subst(st1), callee_ty)) {
         Some(parts) => {
             let (dom, cod, eff) = parts
-            let (c_arg, checked) = check_expr((env, st1, arg, dom))
+            let contextual = contextual_float_argument(arg)
+            let st_arg = match contextual {
+                false => st1
+                true => match U.safe_value_restriction((E.state_subst(st1), cod, exp)) {
+                    Some(sub_r) => E.set_subst((st1, sub_r))
+                    None => E.unify_or_diag((st1, exp, cod, sp, "Expression type disagrees with expected type"))
+                }
+            }
+            let (c_arg, checked) = check_expr((env, st_arg, arg, dom))
             let arg_sp = C.prov_span(C.core_expr_prov(c_arg))
             let callee_sp = C.prov_span(C.core_expr_prov(c_callee))
             let st2 = E.label_argument_mismatch((checked, arg_sp, callee_sp))
-            let st2b = match U.safe_value_restriction((E.state_subst(st2), cod, exp)) {
-                Some(sub_r) => E.set_subst((st2, sub_r))
-                None => E.unify_or_diag((st2, exp, cod, sp, "Expression type disagrees with expected type"))
+            let st2b = match contextual {
+                true => st2
+                false => match U.safe_value_restriction((E.state_subst(st2), cod, exp)) {
+                    Some(sub_r) => E.set_subst((st2, sub_r))
+                    None => E.unify_or_diag((st2, exp, cod, sp, "Expression type disagrees with expected type"))
+                }
             }
             let eff_z = U.apply_subst_row((E.state_subst(st2b), eff))
             let st3 = match is_pure_row(eff_z) {
@@ -532,9 +634,36 @@ register_local_newtype (st, nid, cid, tvs, inner_ty, result_ty, sp) = {
         true => st
         false => E.add_diag((st, T.diag_simple(("type.value-usage", sp, "Local newtype payload must support unrestricted value usage"))))
     }
-    let nominal = U.NominalSupport(nid, tvs, Cons(inner_ty, Nil), Q.UUnrestricted)
+    let nominal = U.NominalSupport(nid, tvs, Cons(inner_ty, Nil), Q.UUnrestricted, ID.OrdinaryNominal)
     let st2 = E.set_subst((st1, U.include_nominal_support((sub, nominal))))
     E.record_lexical_ctor((st2, C.CoreCtorSig(cid, nid, Some(inner_ty), result_ty)))
+}
+
+generalize_let_indices : (E.TypeEnv, E.CheckState, E.CheckState, R.ResolvedPattern, Option<R.ResolvedType>, R.ResolvedExpr, T.Ty, ByteSpan) -> (T.Ty, Option<T.Scheme>, E.CheckState)
+generalize_let_indices (env, before, checked, pat, annotation, rhs, ty, sp) = match annotation {
+    Some(_) => (ty, None, checked)
+    None => match rhs {
+        R.RExprLambda(_, _, _, _) => generalize_lambda_pattern((env, before, checked, pat, ty, sp))
+        _ => (ty, None, checked)
+    }
+}
+
+generalize_lambda_pattern : (E.TypeEnv, E.CheckState, E.CheckState, R.ResolvedPattern, T.Ty, ByteSpan) -> (T.Ty, Option<T.Scheme>, E.CheckState)
+generalize_lambda_pattern (env, before, checked, pat, ty, sp) = match pat {
+    R.RPatVar(bid, _, _) => match I.equal((length(E.state_wanted(before)), length(E.state_wanted(checked)))) {
+        true => E.generalize_local_indices((checked, env, bid, ty, E.state_next_meta(before), sp))
+        false => (ty, None, checked)
+    }
+    _ => (ty, None, checked)
+}
+
+bind_generalized_indices : (E.TypeEnv, R.ResolvedPattern, Option<T.Scheme>) -> E.TypeEnv
+bind_generalized_indices (env, pat, scheme) = match scheme {
+    None => env
+    Some(sch) => match pat {
+        R.RPatVar(bid, _, _) => E.env_bind((env, bid, sch))
+        _ => env
+    }
 }
 
 synth_block_item : (E.TypeEnv, E.CheckState, R.ResolvedBlockItem, List<R.ResolvedBlockItem>, R.ResolvedExpr, ByteSpan, Option<T.Ty>) -> (C.CoreExpr, E.CheckState)
@@ -548,9 +677,10 @@ synth_block_item (env, st, item, rest, final_e, sp, exp_opt) = match item {
             }
         }
         let rhs_ty = U.apply_subst_ty((E.state_subst(st1), C.core_expr_ty(c_rhs)))
-        let (c_pat, binds, st2) = P.check_pattern((env, st1, pat, rhs_ty, C.OriginLetBinding))
-        let env2 = propagate_fixed_alias((E.env_bind_many((env, binds)), pat, rhs))
-        let checked = P.check_binding_coverage((env, st2, c_pat, rhs_ty, item_sp))
+        let (bound_ty, general, generalized_st) = generalize_let_indices((env, st, st1, pat, ann_opt, rhs, rhs_ty, item_sp))
+        let (c_pat, binds, st2) = P.check_pattern((env, generalized_st, pat, bound_ty, C.OriginLetBinding))
+        let env2 = propagate_fixed_alias((bind_generalized_indices((E.env_bind_many((env, binds)), pat, general)), pat, rhs))
+        let checked = P.check_binding_coverage((env, st2, c_pat, bound_ty, item_sp))
         let (c_body, st3) = synth_block((env2, checked, rest, final_e, sp, exp_opt))
         (C.CExprLet(c_pat, c_rhs, c_body, C.core_expr_ty(c_body), C.CoreProvenance(item_sp, C.OriginLetBinding)), st3)
     }
@@ -680,7 +810,7 @@ lexical_rigids (st, tvs, fresh, ts, rs) = match tvs {
     Nil => (reverse(fresh), ts, rs, st)
     Cons(ID.TypeVarRecord(tv, name, kind, sp), rest) => {
         let (ID.BinderId(owner, ordinal), st1) = E.fresh_synth_binder(st)
-        let id = ID.TypeVariableId(owner, sub_int((0, ordinal)))
+        let id = ID.TypeVariableId(owner, sub_int((0, I.add((I.mul((3, ordinal)), 1)))))
         let fresh2 = Cons(ID.TypeVarRecord(id, name, kind, sp), fresh)
         match kind {
             ID.RKindEffectRow => lexical_rigids((st1, rest, fresh2, ts, Cons((tv, T.TailRigid(id)), rs)))
@@ -695,7 +825,7 @@ check_lexical_bodies (env, st, args, groups, defs, binds) = match groups {
     Cons(LexicalGroup(E.MethodInfo(mid, _, _, iface_tvs, method_tvs, method_ty), bid, eqs, sp), rest) => {
         let (rigids, ts, rs, st1) = lexical_rigids((st, method_tvs, Nil, zip_tv_list((iface_tvs, args)), Nil))
         let ty = U.subst_tv_ty_with_support((E.state_subst(st), ts, rs, method_ty))
-        let (body, st2) = elaborate_equations((E.env_with_row((env, T.pure_row ())), st1, A.EquationalPresentation, eqs, ty, sp))
+        let (body, st2) = elaborate_equations((E.env_with_row((env, T.pure_row ())), E.require_method_indices((st1, rigids)), A.EquationalPresentation, eqs, ty, sp))
         let binding_ty = match rigids {
             Nil => ty
             Cons(_, _) => T.TyEvidence(mid, args, rigids, ty)
@@ -711,7 +841,7 @@ elaborate_lexical_evidence (env, st, eid, app, methods, sp) = {
     let args = U.resolved_list_to_ty(rargs)
     let head = T.ConstraintTy(iid, args, header)
     let before = length(E.state_diags(st))
-    let checked = check_lexical_key((env, st, head))
+    let checked = check_lexical_key((env, E.require_index_free((st, args, header)), head))
     match I.equal((before, length(E.state_diags(checked)))) {
         false => (env, Nil, checked)
         true => {
@@ -1607,7 +1737,7 @@ cps_eff_request (env, st, eff_inst, op_name, arg_opt, exp_ty, ctx, k, sp) = {
             let st1 = E.add_diag((st, T.diag_simple(("type.unknown-effect-handler", sp, "Effect has no `handler<H, A> uses I<...>` declaration"))))
             (C.CExprHole("missing_effect_handler", ans_ty, C.CoreProvenance(sp, C.OriginExpr)), st1)
         }
-        Some((eff_tvs, h_tv, a_tv, backing_iid, backing_args)) => cps_eff_request_with_spec((env, st, eid, eff_args, op_name, arg_opt, exp_ty, slots, ans_ty, eff_tvs, h_tv, a_tv, backing_iid, backing_args, k, sp))
+        Some((eff_tvs, h_tv, a_tv, backing_iid, backing_args)) => cps_eff_request_with_spec((env, E.require_index_free((st, eff_args, sp)), eid, eff_args, op_name, arg_opt, exp_ty, slots, ans_ty, eff_tvs, h_tv, a_tv, backing_iid, backing_args, k, sp))
     }
 }
 
@@ -1635,7 +1765,7 @@ constrain_uninstalled_reply (st, method, tvs, args, h, a, backing_args, expected
     let (hty, st1) = E.fresh_meta(st)
     let (aty, st2) = E.fresh_meta(st1)
     let iface_args = backing_interface_arguments((tvs, args, h, a, backing_args, hty, aty))
-    let (_, ty, st3) = instantiate_backing_method((st2, method, iface_args))
+    let (_, ty, st3) = instantiate_backing_method((st2, method, iface_args, sp))
     match backing_method((E.state_subst(st3), ty)) {
         None => st3
         Some(BackingMethod(_, _, _, reply)) => match reply {
@@ -1649,7 +1779,7 @@ cps_eff_request_emit : (E.TypeEnv, E.CheckState, E.MethodInfo, List<ID.TypeVarRe
 cps_eff_request_emit (env, st, mi, eff_tvs, eff_args, h_tv, a_tv, backing_iid, backing_args, slot_hty, slot_bid, arg_opt, exp_ty, ctx, k, sp) = {
     let CpsCtx(_, ans_ty) = ctx
     let inst_iface_args = backing_interface_arguments((eff_tvs, eff_args, h_tv, a_tv, backing_args, slot_hty, ans_ty))
-    let (mid, inst_mty, st1) = instantiate_backing_method((st, mi, inst_iface_args))
+    let (mid, inst_mty, st1) = instantiate_backing_method((st, mi, inst_iface_args, sp))
     let (token, st2) = E.record_wanted((st1, env, E.WantedMethod(mid), Cons(T.ConstraintTy(backing_iid, inst_iface_args, sp), Nil)))
     let payload_expr = match arg_opt {
         None => R.RExprUnit(sp)
@@ -1666,10 +1796,12 @@ backing_interface_arguments (tvs, args, h, a, backing_args, handler, answer) = {
     U.subst_tv_ty_list((eff_map, Nil, backing_args))
 }
 
-instantiate_backing_method : (E.CheckState, E.MethodInfo, List<T.Ty>) -> (ID.MethodId, T.Ty, E.CheckState)
-instantiate_backing_method (st, method, iface_args) = {
+instantiate_backing_method : (E.CheckState, E.MethodInfo, List<T.Ty>, ByteSpan) -> (ID.MethodId, T.Ty, E.CheckState)
+instantiate_backing_method (st, method, iface_args, sp) = {
     let E.MethodInfo(mid, _, _, iface_tvs, meth_tvs, ty) = method
-    let (meth_map, st1) = alloc_fresh_tv_map((meth_tvs, st, Nil))
+    let indexed = E.require_index_free((E.require_method_indices((st, meth_tvs)), iface_args, sp))
+    let checked = E.require_formal_usage((indexed, meth_tvs, sp))
+    let (meth_map, st1) = alloc_fresh_tv_map((meth_tvs, checked, Nil))
     let full_map = append((zip_tv_list((iface_tvs, iface_args)), meth_map))
     (mid, U.subst_tv_ty_with_support((E.state_subst(st1), full_map, Nil, ty)), st1)
 }
@@ -1930,9 +2062,10 @@ cps_block_let (env, st, pat, ann_opt, rhs, isp, rest, final_e, exp_ty, ctx, k, s
                 }
             }
             let rhs_ty = U.apply_subst_ty((E.state_subst(st1), C.core_expr_ty(c_rhs)))
-            let (c_pat, binds, st2) = P.check_pattern((env, st1, pat, rhs_ty, C.OriginLetBinding))
-            let env2 = propagate_fixed_alias((E.env_bind_many((env, binds)), pat, rhs))
-            let checked = P.check_binding_coverage((env, st2, c_pat, rhs_ty, isp))
+            let (bound_ty, general, generalized_st) = generalize_let_indices((env, st, st1, pat, ann_opt, rhs, rhs_ty, isp))
+            let (c_pat, binds, st2) = P.check_pattern((env, generalized_st, pat, bound_ty, C.OriginLetBinding))
+            let env2 = propagate_fixed_alias((bind_generalized_indices((E.env_bind_many((env, binds)), pat, general)), pat, rhs))
+            let checked = P.check_binding_coverage((env, st2, c_pat, bound_ty, isp))
             let (c_body, st3) = cps_block((env2, checked, rest, final_e, exp_ty, ctx, k, sp))
             (C.CExprLet(c_pat, c_rhs, c_body, ans_ty, prov), st3)
         }
@@ -2138,7 +2271,8 @@ elaborate_fixed_equations (env, st, pres, eqs, decl_ty, slots, ans_ty, sp) = {
         Some((dom, cod, eff)) => {
             let residual = E.fixed_residual_row((env, eff))
             let env_eff = E.env_with_row((env, residual))
-            let st = check_fixed_slots((st, eff, residual, slots, sp))
+            let checked_keys = check_fixed_index_slots((env, st, slots, ans_ty, sp))
+            let st = check_fixed_slots((checked_keys, eff, residual, slots, sp))
             let (h_bids, h_tys, active_slots, st1) = alloc_fixed_active_slots((slots, st, Nil, Nil, Nil))
             let (p_tuple_bid, st2) = E.fresh_synth_binder(st1)
             let (arg_bid, st3) = E.fresh_synth_binder(st2)
@@ -2157,6 +2291,22 @@ elaborate_fixed_equations (env, st, pres, eqs, decl_ty, slots, ans_ty, sp) = {
             let lam = C.CExprVal(C.CValLambda(p_tuple_bid, "$eff", tuple_dom, let_expr, lowered_ty, prov))
             (lam, lowered_ty, st6)
         }
+    }
+}
+
+check_fixed_index_slots : (E.TypeEnv, E.CheckState, List<E.FixedSlotInfo>, T.Ty, ByteSpan) -> E.CheckState
+check_fixed_index_slots (env, st, slots, answer, sp) = match slots {
+    Nil => st
+    Cons(slot, rest) => {
+        let E.FixedSlotInfo(eid, args, handler) = slot
+        let checked = match E.lookup_effect_handler((env, eid)) {
+            None => E.require_index_free((st, args, sp))
+            Some((params, h, a, _, backing)) => {
+                let actual = backing_interface_arguments((params, args, h, a, backing, handler, answer))
+                E.require_index_free((st, append((args, actual)), sp))
+            }
+        }
+        check_fixed_index_slots((env, checked, rest, answer, sp))
     }
 }
 

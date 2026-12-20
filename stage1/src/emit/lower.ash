@@ -11,6 +11,7 @@ import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
 import @stage1.core.core as C
 import @stage1.eval.format as FM
+import @stage1.types.float_literal as Float
 import @stage1.emit.ir as IR
 
 type LocalSlot =
@@ -245,13 +246,25 @@ lower_lambda (pbid, body, lenv, st) = {
     }
 }
 
+lower_int_literal : (String, EmitState) -> (String, EmitState)
+lower_int_literal (text, st) = match compare_int((S.byte_length(text), 19)) {
+    Lt => c5((st, "ptr @ash_rt_int(i64 ", text, ")", "", ""))
+    _ => {
+        let (gn, len, st1) = intern_string((st, text))
+        c5((st1, "ptr @ash_rt_int_decimal(ptr ", gn, ", i64 ", IR.int_s(len), ")"))
+    }
+}
+
 lower_val : (C.CoreValue, List<(ID.BinderId, LocalSlot)>, EmitState) -> (String, EmitState)
 lower_val (cv, lenv, st) = match cv {
     C.CValUnit(_, _) => emit_call((st, "ptr @ash_rt_unit()"))
     C.CValBool(true, _, _) => emit_call((st, "ptr @ash_rt_bool(i32 1)"))
     C.CValBool(false, _, _) => emit_call((st, "ptr @ash_rt_bool(i32 0)"))
-    C.CValInt(lex, _, _) => c5((st, "ptr @ash_rt_int(i64 ", parse_int_lit(lex), ")", "", ""))
-    C.CValFloat(lex, _, _) => c5((st, "ptr @ash_rt_float(double ", lex, ")", "", ""))
+    C.CValInt(lex, _, _) => lower_int_literal((parse_int_lit(lex), st))
+    C.CValFloat(bits, ty, _) => match Float.float_tag(ty) {
+        Some(tag) => c5((st, "ptr @ash_rt_float_bits(i32 ", IR.int_s(tag), ", i64 ", bits, ")"))
+        None => emit_call((st, "ptr @ash_rt_unit()"))
+    }
     C.CValString(s, _, _) => {
         let (gn, len, st1) = intern_string((st, s))
         c5((st1, "ptr @ash_rt_string(ptr ", gn, ", i64 ", IR.int_s(len), ")"))
@@ -460,7 +473,7 @@ unbox_foreign_one (vr, abi, st) = {
         _ => "ptr @ash_rt_unbox_addr"
     }
     let (r, st1) = c5((st, fn_sig, "(ptr ", vr, ")", ""))
-    (concat((IR.abi_ty_llvm(abi), concat((" ", r)))), st1)
+    (concat((IR.abi_arg_llvm(abi), concat((" ", r)))), st1)
 }
 
 unbox_foreign_tuple : (String, List<T.Ty>, Int, List<String>, EmitState) -> (List<String>, EmitState)
@@ -500,11 +513,8 @@ box_foreign_ret (rr, abi, kind, st) = match abi {
     IR.AbiU32 => box_ext((rr, " = zext ", "i32", "ptr @ash_rt_scalar_u64(i32 ", kind, st))
     IR.AbiI64 => c5((st, "ptr @ash_rt_scalar_i64(i32 ", kind, ", i64 ", rr, ")"))
     IR.AbiU64 => c5((st, "ptr @ash_rt_scalar_u64(i32 ", kind, ", i64 ", rr, ")"))
-    IR.AbiF32 => {
-        let (ext, st1) = fresh_reg(st)
-        c5((e5((st1, "  ", ext, " = fpext float ", rr, " to double\n")), "ptr @ash_rt_float(double ", ext, ")", "", ""))
-    }
-    IR.AbiF64 => c5((st, "ptr @ash_rt_float(double ", rr, ")", "", ""))
+    IR.AbiF32 => c5((st, "ptr @ash_rt_box_f32(float ", rr, ")", "", ""))
+    IR.AbiF64 => c5((st, "ptr @ash_rt_box_f64(double ", rr, ")", "", ""))
     IR.AbiBytesRet => c5((st, "ptr @ash_rt_bytes_from_slice({ ptr, i64 } ", rr, ")", "", ""))
     IR.AbiAddrPair => {
         let (p0, st1) = fresh_reg(st)
@@ -524,7 +534,7 @@ invoke_foreign : (String, String, IR.CAbiTy, String, EmitState) -> (String, Emit
 invoke_foreign (sym, args, ret_abi, kind, st) = match ret_abi {
     IR.AbiVoid => emit_call((e5((st, "  call void @", sym, "(", args, ")\n")), "ptr @ash_rt_unit()"))
     _ => {
-        let (rr, st1) = c5((st, IR.abi_ty_llvm(ret_abi), " @", sym, "(", concat((args, ")"))))
+        let (rr, st1) = c5((st, IR.abi_ret_llvm(ret_abi), " @", sym, "(", concat((args, ")"))))
         box_foreign_ret((rr, ret_abi, kind, st1))
     }
 }
@@ -588,12 +598,12 @@ foreign_arg_tys : T.Ty -> String
 foreign_arg_tys dom = match T.unqualify_ty(dom) {
     T.TyPrim(A.PrimUnit) => ""
     T.TyTuple(es) => join((", ", foreign_arg_list(es)))
-    _ => IR.abi_ty_llvm(IR.classify_foreign_ty((dom, false)))
+    _ => IR.abi_arg_llvm(IR.classify_foreign_ty((dom, false)))
 }
 
 foreign_arg_list : List<T.Ty> -> List<String>
 foreign_arg_list Nil = Nil
-foreign_arg_list (Cons(t, rest)) = Cons(IR.abi_ty_llvm(IR.classify_foreign_ty((t, false))), foreign_arg_list(rest))
+foreign_arg_list (Cons(t, rest)) = Cons(IR.abi_arg_llvm(IR.classify_foreign_ty((t, false))), foreign_arg_list(rest))
 
 str_in : (String, List<String>) -> Bool
 str_in (_, Nil) = false
@@ -607,7 +617,7 @@ emit_foreign_decls (Nil, _, acc) = acc
 emit_foreign_decls (Cons(C.CoreForeignSymbol(_, _, _, sym, _, dom, cod, _, _), rest), seen, acc) = match str_in((sym, seen)) {
     true => emit_foreign_decls((rest, seen, acc))
     false => {
-        let acc1 = Cons(")\n", Cons(foreign_arg_tys(dom), Cons("(", Cons(sym, Cons(" @", Cons(IR.abi_ty_llvm(IR.classify_foreign_ty((cod, true))), Cons("declare ", acc)))))))
+        let acc1 = Cons(")\n", Cons(foreign_arg_tys(dom), Cons("(", Cons(sym, Cons(" @", Cons(IR.abi_ret_llvm(IR.classify_foreign_ty((cod, true))), Cons("declare ", acc)))))))
         emit_foreign_decls((rest, Cons(sym, seen), acc1))
     }
 }
@@ -674,7 +684,7 @@ join_rev_sep (items, sep, acc) = match items {
 
 /// Lowers a validated `CoreProgram`, `NameTable`, and `entry_mid` into deterministic chunked LLVM IR UTF-8 bytes.
 pub emit_llvm_ir_chunks : (C.CoreProgram, FM.NameTable, ID.ModuleId) -> List<Bytes>
-emit_llvm_ir_chunks (C.CoreProgram(_, _, gs, _, fgs, _), nt, entry_mid) = {
+emit_llvm_ir_chunks (C.CoreProgram(_, _, gs, _, fgs, _, _), nt, entry_mid) = {
     let FM.NameTable(_, ctors) = nt
     let st1 = lower_globals((gs, EmitState(1, Nil, Nil, Nil, fgs)))
     let (mbid, rty_s) = match find_main((gs, entry_mid)) {

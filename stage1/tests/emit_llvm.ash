@@ -72,7 +72,7 @@ chunks_equal _ = false
 
 emit_chunks : E.CheckedModuleExport -> List<Bytes>
 emit_chunks exp = {
-    let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag) = exp
+    let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag, _) = exp
     match L.link_and_validate((Cons(frag, Nil), false)) {
         V.ValidationFailed(_) => Nil
         V.Validated(V.ValidatedCore(prog)) => LW.emit_llvm_ir_chunks((prog, FM.empty_name_table (), ID.ModuleId(1)))
@@ -120,6 +120,30 @@ compile_det src = match project(parse(lex_string(src))) {
     }
 }
 
+
+pub check_narrow_emission : Unit -> Bool
+check_narrow_emission () = {
+    let source = "no prelude\nimport @builtin.machine as M\nforeign library Demo {\n    profile \"x86_64-unknown-linux-gnu\"\n    symbol Narrow : (M.CChar, M.U16) -> M.I16 {\n        name \"narrow\"\n        callable narrow\n    }\n}\nmain : Unit -> Int ! {Narrow}\nmain () = match (M.c_char_from_int(1), M.u16_from_int(2)) {\n    (M.CCharConverted(a), M.U16Converted(b)) => M.i16_to_int(narrow(a, b))\n    _ => 0\n}\n"
+    let llvm = emit_src(source)
+    let narrow_decl = contains((llvm, "declare signext i16 @narrow(i8 signext, i16 zeroext)"))
+    let narrow_call = contains((llvm, "call signext i16 @narrow(i8 signext %"))
+    both((narrow_decl, narrow_call))
+}
+
+pub check_float_emission : Unit -> Bool
+check_float_emission () = {
+    let float_source = "no prelude\nimport @builtin.machine as M\nmain : Unit -> M.F32\nmain () = 1.00000005960464477539062500000000000000000001\n"
+    let float_ir = emit_src(float_source)
+    contains((float_ir, "call ptr @ash_rt_float_bits(i32 11, i64 1065353217)"))
+}
+
+pub check_foreign_emission : Unit -> Bool
+check_foreign_emission () = {
+    let fgn_src = "no prelude\nimport @builtin.machine as M\nforeign library Demo {\n    profile \"x86_64-unknown-linux-gnu\"\n    symbol Exit : M.I32 -> Unit {\n        name \"demo_exit\"\n        callable demo_exit\n    }\n}\nmain : Unit -> Unit ! {Exit}\nmain () = match M.i32_from_int(0) {\n    M.I32Converted(v) => demo_exit(v)\n    M.I32OutOfRange => ()\n}\n"
+    let fgn_ir = emit_src(fgn_src)
+    both((contains((fgn_ir, "declare void @demo_exit(i32)")), contains((fgn_ir, "call void @demo_exit(i32"))))
+}
+
 main : Unit -> Bool
 main () = {
     let t_tag = I.equal((IR.pack_ctor_tag(ID.ConstructorId(ID.NominalId(ID.ModuleId(100), 1, false), 0)), 100000010000))
@@ -130,9 +154,6 @@ main () = {
     let (ir1, det_ok) = compile_det(src)
     let t_det = both((det_ok, contains((ir1, "define i32 @main("))))
     let t_lam = both((contains((ir1, "define internal ptr @ash_lam_")), contains((ir1, "call i32 @ash_rt_run_main("))))
-    let fgn_src = "no prelude\nimport @builtin.machine as M\nforeign library Demo {\n    profile \"x86_64-unknown-linux-gnu\"\n    symbol Exit : M.I32 -> Unit {\n        name \"demo_exit\"\n        callable demo_exit\n    }\n}\nmain : Unit -> Unit ! {Exit}\nmain () = match M.i32_from_int(0) {\n    M.I32Converted(v) => demo_exit(v)\n    M.I32OutOfRange => ()\n}\n"
-    let fgn_ir = emit_src(fgn_src)
-    let t_fgn = both((contains((fgn_ir, "declare void @demo_exit(i32)")), contains((fgn_ir, "call void @demo_exit(i32"))))
     let t_cli_ok = match Drv.parse_build_args(Cons("--backend", Cons("standalone", Cons("--deny-assumed", Cons("-o", Cons("out", Cons("in.ash", Nil))))))) {
         Ok(Drv.BuildSpec(Some(p), None, Nil, true, Some(o), Nil)) => both((S.equal((p, "in.ash")), S.equal((o, "out"))))
         _ => false
@@ -142,6 +163,6 @@ main () = {
         Ok(_) => false
     }
     let a = both((both((both((t_tag, t_int)), t_esc)), both((t_abi, t_det))))
-    let b = both((both((t_lam, t_fgn)), both((t_cli_ok, t_cli_bad))))
+    let b = both((t_lam, both((t_cli_ok, t_cli_bad))))
     both((a, b))
 }

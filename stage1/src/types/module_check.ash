@@ -155,15 +155,15 @@ apply_ev_impl (bid, prereqs, method_ty, prov) = {
     apply_args_typed((C.CExprVal(C.CValVar(bid, full_ty, prov)), prereqs, method_ty, prov))
 }
 
-// Negative type-variable ordinals are reserved for nested evidence binders.
-// These binders must remain distinct from the source variables appearing
-// in the enclosing implementation head and method schemes.
+// Generated rigid ordinals use disjoint negative residue classes.
+// Nested evidence binders use multiples of three; lexical method and
+// locally generalized index binders use the other two classes.
 evidence_binders : (List<ID.TypeVarRecord>, List<ID.TypeVarRecord>, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>) -> (List<ID.TypeVarRecord>, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>)
 evidence_binders (tvs, renamed, ts, rs) = match tvs {
     Nil => (reverse(renamed), ts, rs)
     Cons(ID.TypeVarRecord(tv, name, kind, sp), rest) => {
         let ID.TypeVariableId(module_id, ordinal) = tv
-        let fresh = ID.TypeVariableId(module_id, sub_int((0, I.add((ordinal, 1)))))
+        let fresh = ID.TypeVariableId(module_id, sub_int((0, I.mul((3, I.add((ordinal, 1)))))))
         let renamed2 = Cons(ID.TypeVarRecord(fresh, name, kind, sp), renamed)
         match kind {
             ID.RKindEffectRow => evidence_binders((rest, renamed2, ts, Cons((tv, T.TailRigid(fresh)), rs)))
@@ -453,7 +453,7 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let ni = E.NominalInfo(nid, false, tvs, cids)
             let env2 = E.env_add_nominal((env1, ni))
             let nexp2 = match pub_f {
-                true => Cons(ID.NominalExport(name, nid, opq_f, tvs, new_cexp, false, sp), nexp)
+                true => Cons(ID.NominalExport(name, nid, opq_f, tvs, new_cexp, ID.OrdinaryNominal, sp), nexp)
                 false => nexp
             }
             let ns2 = match pub_f {
@@ -488,7 +488,7 @@ collect_one_decl (decl, eff_impls, env, acc) = {
                 false => Nil
             }
             let nexp2 = match pub_f {
-                true => Cons(ID.NominalExport(name, nid, opq_f, tvs, new_cexp, false, sp), nexp)
+                true => Cons(ID.NominalExport(name, nid, opq_f, tvs, new_cexp, ID.OrdinaryNominal, sp), nexp)
                 false => nexp
             }
             let ns2 = match pub_f {
@@ -563,7 +563,7 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let env1 = E.env_add_nominal((env, ni))
             let pub_f = is_public(vis)
             let nexp2 = match pub_f {
-                true => Cons(ID.NominalExport(name, nid, true, tvs, Nil, false, sp), nexp)
+                true => Cons(ID.NominalExport(name, nid, true, tvs, Nil, ID.OrdinaryNominal, sp), nexp)
                 false => nexp
             }
             let ns2 = match pub_f {
@@ -578,7 +578,10 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let env1 = E.env_add_nominal((env, ni))
             let pub_f = is_public(vis)
             let nexp2 = match pub_f {
-                true => Cons(ID.NominalExport(name, nid, true, Nil, Nil, is_event, sp), nexp)
+                true => Cons(ID.NominalExport(name, nid, true, Nil, Nil, match is_event {
+                    true => ID.EventNominal
+                    false => ID.UnitNominal
+                    }, sp), nexp)
                 false => nexp
             }
             let acc2 = ExportAcc(ns, cs, ms, imps, bs, csigs, nexp2, cexp, iexp, mexp, eexp, gexp, lexp)
@@ -641,7 +644,13 @@ clear_wanted st = {
 
 close_wanted : (E.TypeEnv, E.CheckState, List<T.ConstraintTy>, Option<SV.CurrentEvidence>) -> (E.CheckState, List<SV.EvidenceEntry>)
 close_wanted (env, st, givens, current) = match E.state_diags(st) {
-    Nil => SV.solve_constraints_in_scope((env, st, givens, current, E.state_wanted(st)))
+    Nil => {
+        let (checked, _) = E.close_index_restrictions(st)
+        match E.state_diags(checked) {
+            Nil => SV.solve_constraints_in_scope((env, checked, givens, current, E.state_wanted(checked)))
+            Cons(_, _) => (checked, Nil)
+        }
+    }
     Cons(_, _) => (st, Nil)
 }
 
@@ -691,7 +700,7 @@ elaborate_decls (env, st, fa_ids, decls, acc_g) = match decls {
             let expanded_givens = SV.expand_constraints((env, U.empty_subst (), givens))
             let body_env = E.env_with_evidence_scope((env, expanded_givens, None))
             let (raw_body, core_body_ty, st1) = elaborate_global_body((body_env, st0, pres, fixed_opt, eqs, body_ty, sp))
-            let (slot_body, closed) = EH.close_slots((D.close((body_env, st1)), raw_body))
+            let (slot_body, closed) = EH.close_slots((D.close((body_env, E.discharge_indices(st1))), raw_body))
             let (st2, evs) = close_wanted((env, closed, givens, None))
             let (ev_params, st3) = alloc_ev_params_for_constraints((env, expanded_givens, EL.check_nominal_boundaries(st2)))
             let ctx = LowerCtx(env, evs, expanded_givens, ev_params, E.state_subst(st3), None)
@@ -751,7 +760,7 @@ elaborate_impl_methods (env, st, impl_tvs, impl_id, head_constraint, givens, ms,
         let expanded_givens = SV.expand_constraints((env, U.empty_subst (), givens))
         let body_env = E.env_with_evidence_scope((env, expanded_givens, Some(head_constraint)))
         let (raw_body, _, st1) = elaborate_global_body((body_env, st0, A.EquationalPresentation, None, eqs, mty, sp))
-        let (slot_body, closed) = EH.close_slots((D.close((body_env, st1)), raw_body))
+        let (slot_body, closed) = EH.close_slots((D.close((body_env, E.discharge_indices(st1))), raw_body))
         let current = Some(SV.CurrentEvidence(impl_id, head_constraint))
         let (st2, evs) = close_wanted((env, closed, givens, current))
         let (ev_params, st3) = alloc_ev_params_for_constraints((env, expanded_givens, EL.check_nominal_boundaries(st2)))
@@ -811,7 +820,7 @@ pub extract_summaries : List<E.CheckedModuleExport> -> List<ID.ModuleSummary>
 extract_summaries exps = match exps {
     Nil => Nil
     Cons(e, rest) => {
-        let E.CheckedModuleExport(_, sum, _, _, _, _, _, _, _, _) = e
+        let E.CheckedModuleExport(_, sum, _, _, _, _, _, _, _, _, _) = e
         Cons(sum, extract_summaries(rest))
     }
 }
@@ -821,7 +830,7 @@ pub extract_fragments : List<E.CheckedModuleExport> -> List<C.CoreModuleFragment
 extract_fragments exps = match exps {
     Nil => Nil
     Cons(e, rest) => {
-        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag) = e
+        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag, _) = e
         Cons(frag, extract_fragments(rest))
     }
 }
@@ -940,10 +949,16 @@ collect_nominal_meta : List<R.ResolvedDecl> -> List<C.CoreNominalMeta>
 collect_nominal_meta decls = match decls {
     Nil => Nil
     Cons(d, rest) => match d {
-        R.RDeclType(_, usage, nid, _, tvs, ctors, _) => Cons(C.CoreNominalMeta(nid, Q.usage_from_ast(usage), tvs, nominal_payloads(ctors), None), collect_nominal_meta(rest))
-        R.RDeclNewtype(_, usage, nid, _, _, tvs, rep, _) => Cons(C.CoreNominalMeta(nid, Q.usage_from_ast(usage), tvs, Cons(U.resolved_to_ty(rep), Nil), None), collect_nominal_meta(rest))
-        R.RDeclForeignAbstract(_, usage, nid, _, tvs, rep, _) => Cons(C.CoreNominalMeta(nid, Q.usage_from_ast(usage), tvs, Nil, Some(U.resolved_to_ty(rep))), collect_nominal_meta(rest))
-        R.RDeclIndex(_, nid, _, _, _) => Cons(C.CoreNominalMeta(nid, Q.UUnrestricted, Nil, Nil, None), collect_nominal_meta(rest))
+        R.RDeclType(_, usage, nid, _, tvs, ctors, _) => Cons(C.CoreNominalMeta(nid, Q.usage_from_ast(usage), tvs, nominal_payloads(ctors), None, ID.OrdinaryNominal), collect_nominal_meta(rest))
+        R.RDeclNewtype(_, usage, nid, _, _, tvs, rep, _) => Cons(C.CoreNominalMeta(nid, Q.usage_from_ast(usage), tvs, Cons(U.resolved_to_ty(rep), Nil), None, ID.OrdinaryNominal), collect_nominal_meta(rest))
+        R.RDeclForeignAbstract(_, usage, nid, _, tvs, rep, _) => Cons(C.CoreNominalMeta(nid, Q.usage_from_ast(usage), tvs, Nil, Some(U.resolved_to_ty(rep)), ID.OrdinaryNominal), collect_nominal_meta(rest))
+        R.RDeclIndex(_, nid, _, is_event, _) => {
+            let category = match is_event {
+                true => ID.EventNominal
+                false => ID.UnitNominal
+            }
+            Cons(C.CoreNominalMeta(nid, Q.UUnrestricted, Nil, Nil, None, category), collect_nominal_meta(rest))
+        }
         _ => collect_nominal_meta(rest)
     }
 }
@@ -957,7 +972,16 @@ lexical_nominal_meta (sub, ctors) = match ctors {
             None => Nil
             Some(ty) => Cons(ty, Nil)
         }
-        Cons(C.CoreNominalMeta(nid, Q.UUnrestricted, U.nominal_parameters((sub, nid)), fields, None), lexical_nominal_meta((sub, rest)))
+        Cons(C.CoreNominalMeta(nid, Q.UUnrestricted, U.nominal_parameters((sub, nid)), fields, None, ID.OrdinaryNominal), lexical_nominal_meta((sub, rest)))
+    }
+}
+
+dependency_index_restrictions : List<E.CheckedModuleExport> -> List<ID.TypeVariableId>
+dependency_index_restrictions deps = match deps {
+    Nil => Nil
+    Cons(exp, rest) => {
+        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, _, vars) = exp
+        append((vars, dependency_index_restrictions(rest)))
     }
 }
 
@@ -965,8 +989,8 @@ dependency_nominal_meta : List<E.CheckedModuleExport> -> List<C.CoreNominalMeta>
 dependency_nominal_meta deps = match deps {
     Nil => Nil
     Cons(exp, rest) => {
-        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, fragment) = exp
-        let C.CoreModuleFragment(_, _, _, _, _, _, metadata) = fragment
+        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, fragment, _) = exp
+        let C.CoreModuleFragment(_, _, _, _, _, _, metadata, _) = fragment
         append((metadata, dependency_nominal_meta(rest)))
     }
 }
@@ -994,8 +1018,9 @@ check_method_raw_support : (E.CheckState, List<R.ResolvedMethod>) -> E.CheckStat
 check_method_raw_support (st, methods) = match methods {
     Nil => st
     Cons(m, rest) => {
-        let R.ResolvedMethod(_, _, _, ty, sp) = m
-        check_method_raw_support((check_raw_support((st, ty, sp)), rest))
+        let R.ResolvedMethod(_, _, params, ty, sp) = m
+        let checked = E.require_method_indices((st, params))
+        check_method_raw_support((check_raw_support((checked, ty, sp)), rest))
     }
 }
 
@@ -1011,9 +1036,10 @@ check_symbol_raw_support (st, symbols) = match symbols {
 check_interface_usage : (E.CheckState, R.ResolvedInterfaceApp) -> E.CheckState
 check_interface_usage (st, app) = {
     let R.ResolvedInterfaceApp(_, args, sp) = app
+    let checked = E.require_index_free((st, U.resolved_list_to_ty(args), sp))
     match U.valid_interface_actuals((E.state_subst(st), U.resolved_list_to_ty(args))) {
-        true => st
-        false => E.add_diag((st, T.diag_simple(("type.value-usage", sp, "An unrestricted interface formal cannot receive an affine or linear actual"))))
+        true => checked
+        false => E.add_diag((checked, T.diag_simple(("type.value-usage", sp, "An unrestricted interface formal cannot receive an affine or linear actual"))))
     }
 }
 
@@ -1155,7 +1181,7 @@ check_resolved_module_with_syntax (mod_path, rmod, deps, owners, publishes_synta
         true => true
         false => decls_have_qualification(decls)
     }
-    let source_sub = U.enable_qualification((E.state_subst(initial), enabled))
+    let source_sub = U.add_index_restrictions((U.enable_qualification((E.state_subst(initial), enabled)), dependency_index_restrictions(deps)))
     let seeded = E.set_subst((initial, U.with_nominal_support((source_sub, CQ.nominal_support_templates(nominal_meta)))))
     let st0 = check_decl_usage((nominal_meta, check_effect_declarations((env1, seeded, decls)), decls))
     let fa_ids = CQ.foreign_address_ids(nominal_meta)
@@ -1164,7 +1190,11 @@ check_resolved_module_with_syntax (mod_path, rmod, deps, owners, publishes_synta
     let lexical_meta = lexical_nominal_meta((E.state_subst(st2), E.state_lexical_ctors(st2)))
     let complete_metadata = append((lexical_meta, nominal_meta))
     let st3 = add_qual_diags((st2, CQ.check_globals((complete_metadata, FR.collect_foreign_symbols(decls), core_globals))))
-    let diags = reverse(E.state_diags(st3))
+    let (st4, closed_indices) = match E.state_diags(st3) {
+        Nil => E.close_index_restrictions(st3)
+        _ => (st3, Nil)
+    }
+    let diags = reverse(E.state_diags(st4))
     match diags {
         Cons(_, _) => CheckFailed(diags)
         Nil => {
@@ -1175,12 +1205,12 @@ check_resolved_module_with_syntax (mod_path, rmod, deps, owners, publishes_synta
                 false => C.DialectPure
             }
             let core_ctors = append((reverse(csigs), E.state_lexical_ctors(st2)))
-            let frag = C.CoreModuleFragment(mod_id, dialect, core_ctors, core_globals, E.state_uses_assume(st2), FR.collect_foreign_symbols(decls), append((local_nominal_meta, lexical_meta)))
+            let frag = C.CoreModuleFragment(mod_id, dialect, core_ctors, core_globals, E.state_uses_assume(st2), FR.collect_foreign_symbols(decls), append((local_nominal_meta, lexical_meta)), C.CoreIndexMetadata(closed_indices, U.published_local_index_schemes(E.state_subst(st4))))
             let definition = match publishes_syntax {
                 true => Some(E.definition_typing((env1, mod_id)))
                 false => None
             }
-            let export = E.CheckedModuleExport(mod_id, summary, reverse(ns), (reverse(cs), definition), reverse(ms), pub_interface_rules, reverse(imps), pub_eff_meta, reverse(bs), frag)
+            let export = E.CheckedModuleExport(mod_id, summary, reverse(ns), (reverse(cs), definition), reverse(ms), pub_interface_rules, reverse(imps), pub_eff_meta, reverse(bs), frag, closed_indices)
             Checked(export)
         }
     }

@@ -8,7 +8,7 @@ import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
-import @stage1.types.machine_u32 as U32
+import @stage1.types.float_literal as Float
 import @stage1.types.compiler_syntax as CS
 import @std.data.int_map as Map
 import @stage1.core.core as C
@@ -172,7 +172,10 @@ eval_core_value (v, env, ctors) = {
             Some(n) => ValOk(V.VInt(n))
             None => ValErr(V.RuntimeFailure("runtime.invalid-int-literal", sp, "Invalid integer literal"))
         }
-        C.CValFloat(lex, _, _) => ValOk(V.VFloat(lex))
+        C.CValFloat(bits, ty, _) => match (Float.float_tag(ty), BI.parse_int_literal(bits)) {
+            (Some(tag), Some(n)) => ValOk(V.VMachineScalar(tag, n))
+            _ => ValErr(V.RuntimeFailure("runtime.invalid-float-literal", sp, "Invalid float literal bits"))
+        }
         C.CValString(s, _, _) => ValOk(V.VString(s))
         C.CValBool(b, _, _) => ValOk(V.VBool(b))
         C.CValUnit(_, _) => ValOk(V.VUnit)
@@ -237,18 +240,18 @@ step_eval (expr, env, frames, ctors, budget, steps, cur_d, max_d) = {
     }
 }
 
-unwind_i32_overflow : (ByteSpan, List<F.Frame>, List<C.CoreCtorSig>, Int, Int, Int, Int) -> StepResult
-unwind_i32_overflow (sp, frames, ctors, budget, steps, cur_d, max_d) = match frames {
+unwind_i32_failure : (Int, ByteSpan, List<F.Frame>, List<C.CoreCtorSig>, Int, Int, Int, Int) -> StepResult
+unwind_i32_failure (tag, sp, frames, ctors, budget, steps, cur_d, max_d) = match frames {
     Nil => StepFail(V.RuntimeFailure("runtime.unhandled-i32-overflow", sp, "Unhandled checked I32 overflow outside i32_handle"), steps, max_d)
     Cons(frame, rest) => {
         let next_d = sub_int((cur_d, 1))
         match frame {
             F.FrameMachineHandle(_) => {
                 let arith_nid = ID.NominalId(ID.ModuleId(104), 17, false)
-                let unrep = V.VConstructor(ID.ConstructorId(arith_nid, 2), None)
+                let unrep = V.VConstructor(ID.ConstructorId(arith_nid, tag), None)
                 StepContinue(F.MachineState(F.CtrlReturn(unrep), rest, ctors, budget, steps, next_d, max_d))
             }
-            _ => unwind_i32_overflow((sp, rest, ctors, budget, steps, next_d, max_d))
+            _ => unwind_i32_failure((tag, sp, rest, ctors, budget, steps, next_d, max_d))
         }
     }
 }
@@ -263,7 +266,8 @@ apply_callable (callee, arg, sp, frames, ctors, budget, steps, cur_d, max_d) = m
     V.VBuiltin(op) => match invoke_builtin((op, arg, sp, steps)) {
         BI.PrimOk(rv) => StepContinue(F.MachineState(F.CtrlReturn(rv), frames, ctors, budget, steps, cur_d, max_d))
         BI.PrimErr(err) => StepFail(err, steps, max_d)
-        BI.PrimI32Overflow(osp) => unwind_i32_overflow((osp, frames, ctors, budget, steps, cur_d, max_d))
+        BI.PrimI32Overflow(osp) => unwind_i32_failure((2, osp, frames, ctors, budget, steps, cur_d, max_d))
+        BI.PrimI32ZeroDivisor(osp) => unwind_i32_failure((1, osp, frames, ctors, budget, steps, cur_d, max_d))
         BI.PrimInvokeThunk(thunk, hsp) => {
             let next_d = I.add((cur_d, 1))
             let next_max = next_frame_high_water((cur_d, next_d, max_d))
@@ -450,8 +454,8 @@ last_global_module_id (gs, cur) = match gs {
 pub eval_validated_expr : (Val.ValidatedCore, C.CoreExpr, Int) -> V.EvalOutcome
 eval_validated_expr (validated, expr, budget) = {
     let Val.ValidatedCore(prog) = validated
-    let C.CoreProgram(_, ctors, globals, _, _, _) = prog
-    let all_ctors = append((ctors, builtin_ctor_sigs ()))
+    let C.CoreProgram(_, ctors, globals, _, _, _, _) = prog
+    let all_ctors = append((ctors, Val.builtin_ctor_sigs ()))
     let builtins = V.global_env(BI.builtin_env_entries ())
     match init_global_env((globals, all_ctors, builtins, budget)) {
         InitEnvFailed(err, s, d) => V.EvalFailed(err, s, d)
@@ -467,8 +471,8 @@ eval_validated_expr (validated, expr, budget) = {
 pub eval_transformer : (Val.ValidatedCore, ID.BinderId, V.RuntimeValue, ByteSpan, Int) -> V.EvalOutcome
 eval_transformer (validated, binder, input, span, budget) = {
     let Val.ValidatedCore(program) = validated
-    let C.CoreProgram(_, ctors, globals, _, _, _) = program
-    let all_ctors = append((CS.ctor_sigs (), append((ctors, builtin_ctor_sigs ()))))
+    let C.CoreProgram(_, ctors, globals, _, _, _, _) = program
+    let all_ctors = append((CS.ctor_sigs (), append((ctors, Val.builtin_ctor_sigs ()))))
     let builtins = V.global_env(append((BI.builtin_env_entries (), append((BI.syntax_env_entries (), BI.quote_env_entries(input))))))
     let initialized = init_global_env((globals, all_ctors, builtins, budget))
     eval_transformer_call((initialized, binder, input, span, all_ctors, budget))
@@ -498,8 +502,8 @@ finish_transformer_step step = match step {
 pub eval_entry_main : (Val.ValidatedCore, ID.ModuleId, Int) -> MainEvalOutcome
 eval_entry_main (validated, entry_mid, budget) = {
     let Val.ValidatedCore(prog) = validated
-    let C.CoreProgram(_, ctors, globals, _, _, _) = prog
-    let all_ctors = append((ctors, builtin_ctor_sigs ()))
+    let C.CoreProgram(_, ctors, globals, _, _, _, _) = prog
+    let all_ctors = append((ctors, Val.builtin_ctor_sigs ()))
     match find_module_main((globals, entry_mid)) {
         None => MainMissing
         Some(main_g) => {
@@ -525,7 +529,7 @@ eval_entry_main (validated, entry_mid, budget) = {
 pub eval_main : (Val.ValidatedCore, Int) -> MainEvalOutcome
 eval_main (validated, budget) = {
     let Val.ValidatedCore(prog) = validated
-    let C.CoreProgram(_, _, globals, _, _, _) = prog
+    let C.CoreProgram(_, _, globals, _, _, _, _) = prog
     let entry_mid = last_global_module_id((globals, ID.ModuleId(1)))
     eval_entry_main((validated, entry_mid, budget))
 }
@@ -558,63 +562,3 @@ eval_entry_main_default (validated, entry_mid) = eval_entry_main((validated, ent
 /// Evaluates `main` with the default Stage-1 work budget (`200000` steps).
 pub eval_program_default : Val.ValidatedCore -> MainEvalOutcome
 eval_program_default validated = eval_main((validated, 200000))
-
-builtin_ctor_sigs : Unit -> List<C.CoreCtorSig>
-builtin_ctor_sigs () = {
-    let int_t = T.ty_int ()
-    let str_t = T.ty_string ()
-    let bytes_t = T.ty_bytes ()
-    let int_pair = T.TyTuple(Cons(int_t, Cons(int_t, Nil)))
-    let split_nid = ID.NominalId(ID.ModuleId(100), 1, false)
-    let split_ty = T.TyNominal(split_nid, Nil)
-    let app_nid = ID.NominalId(ID.ModuleId(101), 1, false)
-    let app_ty = T.TyNominal(app_nid, Nil)
-    let rd_nid = ID.NominalId(ID.ModuleId(101), 2, false)
-    let rd_ty = T.TyNominal(rd_nid, Nil)
-    let dec_nid = ID.NominalId(ID.ModuleId(102), 1, false)
-    let dec_ty = T.TyNominal(dec_nid, Nil)
-    let m_mid = ID.ModuleId(104)
-    let i32_t = T.TyNominal(ID.NominalId(m_mid, 5, false), Nil)
-    let conv_nid = ID.NominalId(m_mid, 16, false)
-    let conv_ty = T.TyNominal(conv_nid, Nil)
-    let arith_nid = ID.NominalId(m_mid, 17, false)
-    let arith_ty = T.TyNominal(arith_nid, Nil)
-    let m_ctors = Cons(
-        C.CoreCtorSig(ID.ConstructorId(conv_nid, 0), conv_nid, Some(i32_t), conv_ty),
-        Cons(
-        C.CoreCtorSig(ID.ConstructorId(conv_nid, 1), conv_nid, None, conv_ty),
-        Cons(
-        C.CoreCtorSig(ID.ConstructorId(arith_nid, 0), arith_nid, Some(i32_t), arith_ty),
-        Cons(
-        C.CoreCtorSig(ID.ConstructorId(arith_nid, 1), arith_nid, None, arith_ty),
-        Cons(C.CoreCtorSig(ID.ConstructorId(arith_nid, 2), arith_nid, None, arith_ty), U32.ctor_sigs ())
-        )
-        )
-        )
-    )
-    Cons(
-        C.CoreCtorSig(ID.ConstructorId(split_nid, 0), split_nid, Some(int_pair), split_ty),
-        Cons(
-        C.CoreCtorSig(ID.ConstructorId(split_nid, 1), split_nid, None, split_ty),
-        Cons(
-        C.CoreCtorSig(ID.ConstructorId(app_nid, 0), app_nid, Some(bytes_t), app_ty),
-        Cons(
-        C.CoreCtorSig(ID.ConstructorId(app_nid, 1), app_nid, None, app_ty),
-        Cons(
-        C.CoreCtorSig(ID.ConstructorId(rd_nid, 0), rd_nid, Some(int_t), rd_ty),
-        Cons(
-        C.CoreCtorSig(ID.ConstructorId(rd_nid, 1), rd_nid, None, rd_ty),
-        Cons(
-        C.CoreCtorSig(ID.ConstructorId(dec_nid, 0), dec_nid, Some(str_t), dec_ty),
-        Cons(
-        C.CoreCtorSig(ID.ConstructorId(dec_nid, 1), dec_nid, None, dec_ty),
-        m_ctors
-        )
-        )
-        )
-        )
-        )
-        )
-        )
-    )
-}

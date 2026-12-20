@@ -55,6 +55,7 @@ pub type BuiltinOp =
     | BForeignEqual
     | BMachineScalarFromInt(Int, Int)
     | BMachineScalarToInt(Int)
+    | BMachineOperation(Int, Int, ID.MachineOperationKind)
     | BSyntax(Int)
     | BQuote(Int, ByteSpan, Int)
 

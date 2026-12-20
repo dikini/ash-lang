@@ -147,7 +147,7 @@ NEGATIVE_SNIPPETS = [
 ]
 
 
-REASON_RE = re.compile(r"\b(?:type|resolve|foreign|core|kind|contract|parse|lex|module|entry|invocation|internal)\.[a-z][a-z0-9.-]*\b")
+REASON_RE = re.compile(r"\b(?:type|effect|resolve|foreign|core|kind|contract|parse|lex|module|entry|invocation|internal)\.[a-z][a-z0-9.-]*\b")
 
 
 def reasons_from_output(text):

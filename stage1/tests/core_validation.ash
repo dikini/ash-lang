@@ -112,7 +112,7 @@ test_evidence_admission () = {
 
 rejects_evidence_position : (List<C.CoreGlobal>, C.CoreGlobal) -> Bool
 rejects_evidence_position (globals, g) = {
-    let program = C.CoreProgram(C.DialectPure, Nil, Cons(g, globals), false, Nil, Nil)
+    let program = C.CoreProgram(C.DialectPure, Nil, Cons(g, globals), false, Nil, Nil, C.empty_index_metadata ())
     has_err_code((V.validate_program((program, true)), "core.evidence-position"))
 }
 
@@ -121,7 +121,7 @@ evidence_application (globals, target, impl_method, producer, ty, prov) = {
     let adapter = C.CExprEvidence(impl_method, producer, ty, prov)
     let call = C.CExprApp(target, adapter, T.ty_int (), prov)
     let main = C.CoreGlobal(ID.BinderId(ID.ModuleId(2), 99), "main", T.mono_scheme(T.ty_int ()), call, false, prov)
-    V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(main, globals), false, Nil, Nil), true))
+    V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(main, globals), false, Nil, Nil, C.empty_index_metadata ()), true))
 }
 
 main : Unit -> Bool
@@ -139,7 +139,7 @@ main () = {
     let lit42 = C.CExprVal(C.CValInt("42", int_t, prov))
     let let_id = C.CExprLet(C.CPatVar(bid_x, "x", int_t, prov), lit42, C.CExprVal(C.CValVar(bid_x, int_t, prov)), int_t, prov)
     let g_ok = C.CoreGlobal(bid_main, "main", T.mono_scheme(int_t), let_id, false, prov)
-    let prog_ok = C.CoreProgram(C.DialectPure, Nil, Cons(g_ok, Nil), false, Nil, Nil)
+    let prog_ok = C.CoreProgram(C.DialectPure, Nil, Cons(g_ok, Nil), false, Nil, Nil, C.empty_index_metadata ())
     let ok_valid = is_valid(V.validate_program((prog_ok, true)))
 
     // 2. Identity traversal & local simplification preserve validation
@@ -149,31 +149,31 @@ main () = {
 
     // 3. Unbound binder rejected
     let bad_scope_g = C.CoreGlobal(bid_main, "main", T.mono_scheme(int_t), C.CExprVal(C.CValVar(bid_unbound, int_t, prov)), false, prov)
-    let ok_unbound = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(bad_scope_g, Nil), false, Nil, Nil), true)), "core.unbound-binder"))
+    let ok_unbound = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(bad_scope_g, Nil), false, Nil, Nil, C.empty_index_metadata ()), true)), "core.unbound-binder"))
 
     // 4. Node type mismatch rejected
     let bad_ty_g = C.CoreGlobal(bid_main, "main", T.mono_scheme(int_t), C.CExprVal(C.CValInt("1", bool_t, prov)), false, prov)
-    let ok_ty = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(bad_ty_g, Nil), false, Nil, Nil), true)), "core.type-mismatch"))
+    let ok_ty = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(bad_ty_g, Nil), false, Nil, Nil, C.empty_index_metadata ()), true)), "core.type-mismatch"))
 
     // 5. Application of non-function rejected
     let bad_app = C.CExprApp(lit42, lit42, int_t, prov)
     let bad_app_g = C.CoreGlobal(bid_main, "main", T.mono_scheme(int_t), bad_app, false, prov)
-    let ok_app = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(bad_app_g, Nil), false, Nil, Nil), true)), "core.application-type"))
+    let ok_app = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(bad_app_g, Nil), false, Nil, Nil, C.empty_index_metadata ()), true)), "core.application-type"))
 
     // 6. Effect op inside DialectPure rejected, accepted inside DialectEffectful
     let eff_op = C.CExprOp(C.OpEffectRequest(ID.EffectId(mid, 1), Nil, ID.OperationId(ID.EffectId(mid, 1), 0), None), int_t, prov)
     let eff_g = C.CoreGlobal(bid_main, "main", T.mono_scheme(int_t), eff_op, false, prov)
-    let ok_dialect_rej = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(eff_g, Nil), false, Nil, Nil), true)), "core.dialect-violation"))
-    let ok_dialect_ok = is_valid(V.validate_program((C.CoreProgram(C.DialectEffectful, Nil, Cons(eff_g, Nil), false, Nil, Nil), true)))
+    let ok_dialect_rej = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(eff_g, Nil), false, Nil, Nil, C.empty_index_metadata ()), true)), "core.dialect-violation"))
+    let ok_dialect_ok = is_valid(V.validate_program((C.CoreProgram(C.DialectEffectful, Nil, Cons(eff_g, Nil), false, Nil, Nil, C.empty_index_metadata ()), true)))
 
     // 7. Invalid provenance span (end < start) rejected
     let bad_prov = C.CoreProvenance(ByteSpan(10, 2), C.OriginExpr)
     let bad_prov_g = C.CoreGlobal(bid_main, "main", T.mono_scheme(int_t), C.CExprVal(C.CValInt("1", int_t, bad_prov)), false, prov)
-    let ok_prov = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(bad_prov_g, Nil), false, Nil, Nil), true)), "core.invalid-provenance"))
+    let ok_prov = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(bad_prov_g, Nil), false, Nil, Nil, C.empty_index_metadata ()), true)), "core.invalid-provenance"))
 
     // 8. Explicit assumption rejected under deny_assumed = true, accepted when false
     let assume_g = C.CoreGlobal(bid_main, "main", T.mono_scheme(T.ty_unit ()), C.CExprAssume(T.ty_unit (), prov), true, prov)
-    let prog_assume = C.CoreProgram(C.DialectPure, Nil, Cons(assume_g, Nil), true, Nil, Nil)
+    let prog_assume = C.CoreProgram(C.DialectPure, Nil, Cons(assume_g, Nil), true, Nil, Nil, C.empty_index_metadata ())
     let ok_assume_deny = has_err_code((V.validate_program((prog_assume, true)), "core.assumed-denied"))
     let ok_assume_allow = is_valid(V.validate_program((prog_assume, false)))
 
@@ -189,9 +189,9 @@ main () = {
     let bad_poly_meta = C.CoreGlobal(ID.BinderId(mid, 23), "m2", T.mono_scheme(T.TyMeta(5)), C.CExprVal(C.CValVar(poly_bid, T.TyMeta(5), prov)), false, prov)
     let bad_poly_inst_ty = T.ty_fun_pure((T.ty_bool (), int_t))
     let bad_poly_inst = C.CoreGlobal(ID.BinderId(mid, 24), "m3", T.mono_scheme(bad_poly_inst_ty), C.CExprVal(C.CValVar(poly_bid, bad_poly_inst_ty, prov)), false, prov)
-    let ok_poly_err = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(g_poly, Cons(bad_poly_err, Nil)), false, Nil, Nil), true)), "core.type-mismatch"))
-    let ok_poly_meta = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(g_poly, Cons(bad_poly_meta, Nil)), false, Nil, Nil), true)), "core.type-mismatch"))
-    let ok_poly_inst = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(g_poly, Cons(bad_poly_inst, Nil)), false, Nil, Nil), true)), "core.type-mismatch"))
+    let ok_poly_err = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(g_poly, Cons(bad_poly_err, Nil)), false, Nil, Nil, C.empty_index_metadata ()), true)), "core.type-mismatch"))
+    let ok_poly_meta = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(g_poly, Cons(bad_poly_meta, Nil)), false, Nil, Nil, C.empty_index_metadata ()), true)), "core.type-mismatch"))
+    let ok_poly_inst = has_err_code((V.validate_program((C.CoreProgram(C.DialectPure, Nil, Cons(g_poly, Cons(bad_poly_inst, Nil)), false, Nil, Nil, C.empty_index_metadata ()), true)), "core.type-mismatch"))
 
     let ok_evidence = test_evidence_admission ()
     all_true(Cons(ok_evidence, Cons(ok_valid, Cons(ok_transforms, Cons(ok_unbound, Cons(ok_ty, Cons(ok_app, Cons(ok_dialect_rej, Cons(ok_dialect_ok, Cons(ok_prov, Cons(ok_assume_deny, Cons(ok_assume_allow, Cons(ok_poly_err, Cons(ok_poly_meta, Cons(ok_poly_inst, Nil)))))))))))))))

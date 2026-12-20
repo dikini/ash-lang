@@ -75,6 +75,7 @@ type_names (exposed, ty) = match ty {
     T.TyQualified(inner, _, sup) => Q.support_union((type_names((exposed, inner)), support_names((exposed, sup))))
     T.TyEvidence(_, args, locals, body) => Q.support_union((type_list_names((exposed, args)), remove_params((locals, type_names((exposed, body))))))
     T.TyTrace(atoms) => trace_names(atoms)
+    T.TyDimension(terms) => dimension_names(terms)
     _ => Nil
 }
 
@@ -86,6 +87,14 @@ trace_names atoms = match atoms {
         T.TraceVariable(tv) => Cons(Q.SupTypeParam(tv), trace_names(rest))
         T.TraceMeta(m) => Cons(Q.SupTypeMeta(m), trace_names(rest))
     }
+}
+
+dimension_names : List<(T.DimensionAtom, Int)> -> List<Q.SupportAtom>
+dimension_names terms = match terms {
+    Nil => Nil
+    Cons((T.DimensionUnit(nid), _), rest) => append((nominal_name(nid), dimension_names(rest)))
+    Cons((T.DimensionVariable(tv), _), rest) => Cons(Q.SupTypeParam(tv), dimension_names(rest))
+    Cons((T.DimensionMeta(id), _), rest) => Cons(Q.SupTypeMeta(id), dimension_names(rest))
 }
 
 pub type_list_names : (Bool, List<T.Ty>) -> List<Q.SupportAtom>

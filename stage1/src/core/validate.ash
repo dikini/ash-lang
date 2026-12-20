@@ -11,8 +11,9 @@ import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
 import @stage1.types.qual as Q
 import @stage1.types.compiler_syntax as Syntax
-import @stage1.types.machine_u32 as U32
 import @stage1.types.machine_scalars as MS
+import @stage1.types.float_literal as Float
+import @std.text.format (parse_int, int_to_string)
 import @stage1.types.foreign as FR
 import @stage1.types.unify as U
 import @stage1.core.core as C
@@ -323,6 +324,7 @@ authority_has_meta (Q.AuthorityContract(steps, pairs)) = match steps_have_meta(s
 ty_has_error_or_meta : T.Ty -> Bool
 ty_has_error_or_meta ty = match ty {
     T.TyTrace(atoms) => U.trace_has_meta(atoms)
+    T.TyDimension(terms) => U.dimension_has_meta(terms)
     T.TyError => true
     T.TyMeta(_) => true
     T.TyNominal(_, args) => ty_list_has_error_or_meta(args)
@@ -354,7 +356,10 @@ function_has_meta (dom, cod, row, auth) = match ty_list_has_error_or_meta(Cons(d
 
 check_instantiation_usage : (U.Subst, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
 check_instantiation_usage (sub, sp, errs) = match U.restricted_instantiation_spans(sub) {
-    Nil => errs
+    Nil => match U.index_instance_valid(sub) {
+        true => errs
+        false => Cons(CoreValidationError("core.validation.node-type", sp, "Indexed actual instantiates an index-free formal"), errs)
+    }
     Cons(_, _) => Cons(CoreValidationError("core.validation.node-type", sp, "Restricted type actual instantiates an unrestricted formal"), errs)
 }
 
@@ -362,13 +367,23 @@ check_poly_instance : (U.Subst, T.Scheme, T.Ty, ByteSpan, List<CoreValidationErr
 check_poly_instance (sub, sch, found, sp, errs) = {
     let (inst_ty, _, _) = U.instantiate_scheme((sch, 1000000))
     let T.Scheme(tvs, _, _) = sch
-    let checked_sub = U.require_unrestricted_formals((sub, tvs, 1000000, sp))
-    match U.unify((checked_sub, inst_ty, found)) {
-        U.UnifyOk(next) => check_instantiation_usage((next, sp, errs))
+    let checked_sub = U.require_formal_indices((U.require_unrestricted_formals((sub, tvs, 1000000, sp)), tvs, 1000000, sp))
+    match U.unify_at((checked_sub, inst_ty, found, sp)) {
+        U.UnifyOk(next) => check_poly_index_equations((next, sp, errs))
+        U.UnifyIndexResource => Cons(CoreValidationError("internal.resource.type-work", sp, "Algebraic index structural work limit exceeded"), errs)
         _ => match U.safe_value_restriction((checked_sub, inst_ty, found)) {
             Some(next) => check_instantiation_usage((next, sp, errs))
             None => Cons(CoreValidationError("core.type-mismatch", sp, "Binder reference type is not an instance of binder scheme"), errs)
         }
+    }
+}
+
+check_poly_index_equations : (U.Subst, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+check_poly_index_equations (sub, sp, errs) = {
+    let (settled, failures) = U.discharge_indices(sub)
+    match failures {
+        Nil => check_instantiation_usage((settled, sp, errs))
+        Cons(T.TypeDiagnostic(code, origin, _, _, _, help), _) => Cons(CoreValidationError(code, origin, help), errs)
     }
 }
 
@@ -388,7 +403,7 @@ check_bound_type : (U.Subst, T.Ty, T.Ty, ByteSpan, List<CoreValidationError>) ->
 check_bound_type (sub, bound, found, sp, errs) = match bound {
     T.TyEvidence(mid, args, tvs, body) => match found {
         T.TyEvidence(other, actual, other_tvs, other_body) => check_forwarded_evidence((sub, mid, args, tvs, body, other, actual, other_tvs, other_body, sp, errs))
-        _ => check_scheme_instance((sub, T.Scheme(tvs, Nil, body), found, sp, errs))
+        _ => check_scheme_instance((U.require_method_indices((sub, tvs)), T.Scheme(tvs, Nil, body), found, sp, errs))
     }
     _ => check_ty_eq((bound, found, sp, "core.type-mismatch", "Binder reference type disagrees with binder definition", errs))
 }
@@ -418,6 +433,23 @@ check_forwarded_evidence (sub, mid, args, tvs, body, other, actual, other_tvs, o
     }
 }
 
+
+validate_float_bits : (String, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+validate_float_bits (bits, ty, sp, errs) = match (Float.float_tag(ty), parse_int(bits)) {
+    (Some(tag), Some(n)) => {
+        let limit = match I.equal((tag, 11)) {
+            true => 2139095040
+            _ => 9218868437227405312
+        }
+        match (compare_int((n, 0)), compare_int((n, limit)), S.equal((bits, int_to_string(n)))) {
+            (Lt, _, _) => Cons(CoreValidationError("core.invalid-literal", sp, "Float literal bits must encode a finite nonnegative value"), errs)
+            (_, Lt, true) => errs
+            _ => Cons(CoreValidationError("core.invalid-literal", sp, "Float literal bits must encode a finite nonnegative value"), errs)
+        }
+    }
+    _ => Cons(CoreValidationError("core.invalid-literal", sp, "Float literal requires canonical width and exact bits"), errs)
+}
+
 validate_val : (ValEnv, C.CoreValue, List<CoreValidationError>) -> List<CoreValidationError>
 validate_val (env, v, errs) = {
     let prov = C.core_val_prov(v)
@@ -425,7 +457,7 @@ validate_val (env, v, errs) = {
     let errs1 = check_prov((prov, errs))
     match v {
         C.CValInt(_, ty, _) => check_ty_eq((T.ty_int (), ty, sp, "core.type-mismatch", "Int literal node must have Int type", errs1))
-        C.CValFloat(_, _, _) => errs1
+        C.CValFloat(bits, ty, _) => validate_float_bits((bits, ty, sp, errs1))
         C.CValString(_, ty, _) => check_ty_eq((T.ty_string (), ty, sp, "core.type-mismatch", "String literal node must have String type", errs1))
         C.CValBool(_, ty, _) => check_ty_eq((T.ty_bool (), ty, sp, "core.type-mismatch", "Bool literal node must have Bool type", errs1))
         C.CValUnit(ty, _) => check_ty_eq((T.ty_unit (), ty, sp, "core.type-mismatch", "Unit literal node must have Unit type", errs1))
@@ -762,9 +794,13 @@ validate_effect_request (env, eid, args, arg_opt, sp, errs) = {
         true => errs1
         false => position_error((sp, errs1))
     }
+    let errs3 = match U.core_index_key_valid((sub, args)) {
+        true => errs2
+        false => Cons(CoreValidationError("core.validation.registry", sp, "Effect argument is not index-free"), errs2)
+    }
     match arg_opt {
-        None => errs2
-        Some(arg) => validate_expr((env, arg, errs2))
+        None => errs3
+        Some(arg) => validate_expr((env, arg, errs3))
     }
 }
 
@@ -814,7 +850,11 @@ check_evidence_producer (ValEnv(_, _, _, _, methods, _, _), method, expr, sp, er
 validate_evidence : (ValEnv, ID.ImplMethodId, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
 validate_evidence (env, method, expr, ty, sp, errs) = {
     let ID.ImplMethodId(_, mid) = method
-    let errs1 = validate_expr((env, expr, errs))
+    let scoped = match ty {
+        T.TyEvidence(_, _, params, _) => extend_val_method_rigids((env, params))
+        _ => env
+    }
+    let errs1 = validate_expr((scoped, expr, errs))
     let errs2 = check_evidence_producer((env, method, expr, sp, errs1))
     match ty {
         T.TyEvidence(expected, _, Cons(_, _), body) => match ID.method_id_equal((mid, expected)) {
@@ -828,7 +868,11 @@ validate_evidence (env, method, expr, ty, sp, errs) = {
 validate_lexical_method : (ValEnv, ID.MethodId, ID.BinderId, T.Ty, C.CoreExpr, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
 validate_lexical_method (env, mid, bid, bound, rhs, body, ty, sp, errs) = {
     let ValEnv(d, da, ctors, binds, methods, symbols, sub) = env
-    let errs1 = validate_expr((env, rhs, errs))
+    let scoped = match bound {
+        T.TyEvidence(_, _, params, _) => extend_val_method_rigids((env, params))
+        _ => env
+    }
+    let errs1 = validate_expr((scoped, rhs, errs))
     let errs2 = match bound {
         T.TyEvidence(method, args, Cons(_, _), inner) => match (ID.method_id_equal((mid, method)), ordinary_types(Cons(inner, args))) {
             (true, true) => check_ty_eq((inner, C.core_expr_ty(rhs), sp, "core.type-mismatch", "Lexical method body disagrees with its evidence type", errs1))
@@ -845,7 +889,71 @@ validate_lexical_method (env, mid, bid, bound, rhs, body, ty, sp, errs) = {
     check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Lexical method let type disagrees with its body", errs4))
 }
 
-pub validate_expr : (ValEnv, C.CoreExpr, List<CoreValidationError>) -> List<CoreValidationError>
+pub validate_let : (ValEnv, C.CorePattern, C.CoreExpr, C.CoreExpr, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
+validate_let (env, pat, rhs, body, ty, sp, errs) = {
+    let ValEnv(d, da, ctors, binds, methods, symbols, sub) = env
+    let (binds2, errs2) = validate_let_binding((env, pat, rhs, binds, errs))
+    let errs3 = validate_expr((ValEnv(d, da, ctors, binds2, methods, symbols, sub), body, errs2))
+    check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Let expression type disagrees with body type", errs3))
+}
+
+validate_let_binding : (ValEnv, C.CorePattern, C.CoreExpr, List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>)
+validate_let_binding (env, pat, rhs, binds, errs) = match pat {
+    C.CPatVar(bid, _, _, _) => {
+        let ValEnv(_, _, _, _, _, _, sub) = env
+        match lookup_binder((bid, U.local_index_schemes(sub))) {
+            Some(scheme) => validate_generalized_binding((env, bid, scheme, pat, rhs, binds, errs))
+            None => ordinary_let_binding((env, pat, rhs, binds, errs))
+        }
+    }
+    _ => ordinary_let_binding((env, pat, rhs, binds, errs))
+}
+
+ordinary_let_binding : (ValEnv, C.CorePattern, C.CoreExpr, List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>)
+ordinary_let_binding (env, pat, rhs, binds, errs) = collect_pat_binders((env, pat, C.core_expr_ty(rhs), binds, validate_expr((env, rhs, errs))))
+
+validate_generalized_binding : (ValEnv, ID.BinderId, T.Scheme, C.CorePattern, C.CoreExpr, List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>) -> (List<(ID.BinderId, T.Scheme)>, List<CoreValidationError>)
+validate_generalized_binding (env, bid, scheme, pat, rhs, binds, errs) = {
+    let T.Scheme(params, constraints, ty) = scheme
+    let ValEnv(_, _, _, _, _, _, sub) = env
+    let valid_shape = generalized_binding_shape((sub, params, constraints, rhs, ty))
+    let sp = C.prov_span(C.core_pat_prov(pat))
+    let checked = match valid_shape {
+        true => errs
+        false => Cons(CoreValidationError("core.validation.node-type", sp, "Invalid local index scheme"), errs)
+    }
+    let scoped = extend_val_rigids((env, params))
+    let (_, checked_rhs) = ordinary_let_binding((scoped, pat, rhs, binds, checked))
+    let checked_ty = check_ty_eq((ty, C.core_pat_ty(pat), sp, "core.type-mismatch", "Local scheme disagrees with binding type", checked_rhs))
+    (Cons((bid, scheme), binds), checked_ty)
+}
+
+generalized_binding_shape : (U.Subst, List<ID.TypeVarRecord>, List<T.ConstraintTy>, C.CoreExpr, T.Ty) -> Bool
+generalized_binding_shape (sub, params, constraints, rhs, ty) = match constraints {
+    Cons(_, _) => false
+    Nil => match rhs {
+        C.CExprVal(C.CValLambda(_, _, _, _, _, _)) => match params {
+            Nil => false
+            _ => fixed_index_params((sub, params, ty))
+        }
+        _ => false
+    }
+}
+
+fixed_index_params : (U.Subst, List<ID.TypeVarRecord>, T.Ty) -> Bool
+fixed_index_params (sub, params, ty) = match params {
+    Nil => true
+    Cons(param, rest) => {
+        let ID.TypeVarRecord(tv, _, kind, _) = param
+        let present = U.index_parameter_occurs((tv, ty))
+        match (is_fixed_index_kind(kind), U.rigid_kind((sub, tv)), present) {
+            (true, None, true) => fixed_index_params((U.extend_rigid_kinds((sub, Cons(param, Nil))), rest, ty))
+            _ => false
+        }
+    }
+}
+
+validate_expr : (ValEnv, C.CoreExpr, List<CoreValidationError>) -> List<CoreValidationError>
 validate_expr (env, e, errs) = {
     let sp = C.prov_span(C.core_expr_prov(e))
     validate_node((env, e, check_ordinary_type((C.core_expr_ty(e), sp, errs))))
@@ -866,13 +974,7 @@ validate_node (env, e, previous) = {
         C.CExprApp(callee, arg, ty, _) => validate_app((env, callee, arg, ty, sp, errs1))
         C.CExprEvidence(method, body, ty, _) => validate_evidence((env, method, body, ty, sp, errs1))
         C.CExprInfix(_, lhs, rhs, _, _) => validate_expr((env, rhs, validate_expr((env, lhs, errs1))))
-        C.CExprLet(pat, rhs, body, ty, _) => {
-            let ValEnv(d, da, ctors, binds, methods, symbols, sub) = env
-            let errs2 = validate_expr((env, rhs, errs1))
-            let (binds2, errs3) = collect_pat_binders((env, pat, C.core_expr_ty(rhs), binds, errs2))
-            let errs4 = validate_expr((ValEnv(d, da, ctors, binds2, methods, symbols, sub), body, errs3))
-            check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Let expression type disagrees with body type", errs4))
-        }
+        C.CExprLet(pat, rhs, body, ty, _) => validate_let((env, pat, rhs, body, ty, sp, errs1))
         C.CExprLetMethod(_, mid, bid, bound, rhs, body, ty, _) => validate_lexical_method((env, mid, bid, bound, rhs, body, ty, sp, errs1))
         C.CExprLetRec(defs, body, ty, _) => {
             let ValEnv(d, da, ctors, binds, methods, symbols, sub) = env
@@ -921,15 +1023,42 @@ collect_global_binds (gs, acc) = match gs {
     }
 }
 
+extend_val_rigids : (ValEnv, List<ID.TypeVarRecord>) -> ValEnv
+extend_val_rigids (env, params) = {
+    let ValEnv(d, da, ctors, binds, methods, symbols, sub) = env
+    ValEnv(d, da, ctors, binds, methods, symbols, U.extend_rigid_kinds((sub, params)))
+}
+
+extend_val_method_rigids : (ValEnv, List<ID.TypeVarRecord>) -> ValEnv
+extend_val_method_rigids (env, params) = {
+    let ValEnv(d, da, ctors, binds, methods, symbols, sub) = extend_val_rigids((env, params))
+    ValEnv(d, da, ctors, binds, methods, symbols, U.require_method_indices((sub, params)))
+}
+
+check_registered_constraints : (ValEnv, List<T.ConstraintTy>, List<CoreValidationError>) -> List<CoreValidationError>
+check_registered_constraints (env, constraints, errs) = match constraints {
+    Nil => errs
+    Cons(T.ConstraintTy(_, args, sp), rest) => {
+        let ValEnv(_, _, _, _, _, _, sub) = env
+        let checked = match U.core_index_key_valid((sub, args)) {
+            true => errs
+            false => Cons(CoreValidationError("core.validation.registry", sp, "Interface argument is not index-free"), errs)
+        }
+        check_registered_constraints((env, rest, checked))
+    }
+}
+
 validate_globals : (ValEnv, List<C.CoreGlobal>, List<CoreValidationError>) -> List<CoreValidationError>
 validate_globals (env, gs, errs) = match gs {
     Nil => errs
     Cons(g, rest) => {
         let C.GlobalFields(_, _, sch, body, _, prov) = C.global_fields(g)
-        let T.Scheme(_, _, ty) = sch
+        let T.Scheme(params, constraints, ty) = sch
+        let scoped = extend_val_rigids((env, params))
         let sp = C.prov_span(prov)
-        let errs1 = check_registered_type((env, ty, sp, check_prov((prov, errs))))
-        let errs2 = validate_global_body((env, body, errs1))
+        let errs1 = check_registered_type((scoped, ty, sp, check_prov((prov, errs))))
+        let checked = check_registered_constraints((scoped, constraints, errs1))
+        let errs2 = validate_global_body((scoped, body, checked))
         let errs3 = check_ty_eq((ty, C.core_expr_ty(body), sp, "core.type-mismatch", "Global body type disagrees with declared scheme body", errs2))
         validate_globals((env, rest, errs3))
     }
@@ -979,66 +1108,9 @@ builtin_core_ctors () = {
     )
 }
 
-machine_core_ctors : Unit -> List<C.CoreCtorSig>
-machine_core_ctors () = {
-    let m_mid = ID.ModuleId(104)
-    let i32_t = T.TyNominal(ID.NominalId(m_mid, 5, false), Nil)
-    let conv_nid = ID.NominalId(m_mid, 16, false)
-    let conv_ty = T.TyNominal(conv_nid, Nil)
-    let arith_nid = ID.NominalId(m_mid, 17, false)
-    let arith_ty = T.TyNominal(arith_nid, Nil)
-    Cons(
-        C.CoreCtorSig(ID.ConstructorId(conv_nid, 0), conv_nid, Some(i32_t), conv_ty),
-        Cons(
-        C.CoreCtorSig(ID.ConstructorId(conv_nid, 1), conv_nid, None, conv_ty),
-        Cons(
-        C.CoreCtorSig(ID.ConstructorId(arith_nid, 0), arith_nid, Some(i32_t), arith_ty),
-        Cons(
-        C.CoreCtorSig(ID.ConstructorId(arith_nid, 1), arith_nid, None, arith_ty),
-        Cons(C.CoreCtorSig(ID.ConstructorId(arith_nid, 2), arith_nid, None, arith_ty), append((U32.ctor_sigs (), MS.ctor_sigs ())))
-        )
-        )
-        )
-    )
-}
-
-machine_core_binds : Unit -> List<(ID.BinderId, T.Scheme)>
-machine_core_binds () = {
-    let int_t = T.ty_int ()
-    let unit_t = T.ty_unit ()
-    let m_mid = ID.ModuleId(104)
-    let i32_t = T.TyNominal(ID.NominalId(m_mid, 5, false), Nil)
-    let i32_pair = T.TyTuple(Cons(i32_t, Cons(i32_t, Nil)))
-    let conv_ty = T.TyNominal(ID.NominalId(m_mid, 16, false), Nil)
-    let arith_ty = T.TyNominal(ID.NominalId(m_mid, 17, false), Nil)
-    let fail_row = T.EffectRowTy(Cons(T.EffectInstanceTy(ID.EffectId(m_mid, 1), Nil), Nil), None)
-    let tail = Cons(
-        (ID.BinderId(m_mid, 6), T.mono_scheme(T.ty_fun_pure((i32_pair, i32_t)))),
-        Cons(
-        (ID.BinderId(m_mid, 7), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row, Q.empty_authority ()))),
-        Cons(
-        (ID.BinderId(m_mid, 8), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row, Q.empty_authority ()))),
-        Cons(
-        (ID.BinderId(m_mid, 9), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row, Q.empty_authority ()))),
-        Cons((ID.BinderId(m_mid, 10), T.mono_scheme(T.ty_fun_pure((T.TyFun(unit_t, i32_t, fail_row, Q.empty_authority ()), arith_ty)))), append((U32.schemes (), append((MS.schemes (), MS.foreign_schemes ())))))
-        )
-        )
-        )
-    )
-    Cons(
-        (ID.BinderId(m_mid, 1), T.mono_scheme(T.ty_fun_pure((int_t, conv_ty)))),
-        Cons(
-        (ID.BinderId(m_mid, 2), T.mono_scheme(T.ty_fun_pure((i32_t, int_t)))),
-        Cons(
-        (ID.BinderId(m_mid, 3), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))),
-        Cons(
-        (ID.BinderId(m_mid, 4), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))),
-        Cons((ID.BinderId(m_mid, 5), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))), tail)
-        )
-        )
-        )
-    )
-}
+/// Canonical constructor signatures shared by the independent validator and evaluator.
+pub builtin_ctor_sigs : Unit -> List<C.CoreCtorSig>
+builtin_ctor_sigs () = append((builtin_core_ctors (), MS.machine_ctor_sigs ()))
 
 builtin_core_binds : Unit -> List<(ID.BinderId, T.Scheme)>
 builtin_core_binds () = {
@@ -1064,7 +1136,7 @@ builtin_core_binds () = {
         (ID.BinderId(str_mid, 2), T.mono_scheme(T.ty_fun_pure((bytes_t, dec_ty)))),
         Cons(
         (ID.BinderId(str_mid, 3), T.mono_scheme(T.ty_fun_pure((str_t, int_t)))),
-        Cons((ID.BinderId(str_mid, 4), T.mono_scheme(T.ty_fun_pure((str_pair, bool_t)))), machine_core_binds ())
+        Cons((ID.BinderId(str_mid, 4), T.mono_scheme(T.ty_fun_pure((str_pair, bool_t)))), append((MS.machine_schemes (), MS.foreign_schemes ())))
         )
         )
     )
@@ -1118,8 +1190,8 @@ builtin_nominal_exports : List<ID.NominalExport> -> List<U.NominalSupport>
 builtin_nominal_exports exports = match exports {
     Nil => Nil
     Cons(export, rest) => {
-        let ID.NominalExport(_, nid, _, params, _, _, _) = export
-        Cons(U.NominalSupport(nid, params, Nil, Q.UUnrestricted), builtin_nominal_exports(rest))
+        let ID.NominalExport(_, nid, _, params, _, category, _) = export
+        Cons(U.NominalSupport(nid, params, Nil, Q.UUnrestricted, category), builtin_nominal_exports(rest))
     }
 }
 
@@ -1132,13 +1204,16 @@ builtin_nominal_templates summaries = match summaries {
     }
 }
 
-linked_registry_subst : List<C.CoreNominalMeta> -> U.Subst
-linked_registry_subst metadata = {
+linked_registry_subst : (List<C.CoreNominalMeta>, C.CoreIndexMetadata) -> U.Subst
+linked_registry_subst (metadata, indices) = {
     let source = CQ.nominal_support_templates(metadata)
     let core_summaries = Cons(ID.builtin_integer_summary (), Cons(ID.builtin_bytes_summary (), Cons(ID.builtin_string_summary (), Nil)))
     let extra_summaries = Cons(ID.builtin_foreign_summary (), Cons(ID.builtin_machine_summary (), Cons(ID.builtin_syntax_summary (), Nil)))
     let builtin = builtin_nominal_templates(append((core_summaries, extra_summaries)))
-    U.with_nominal_support((U.empty_subst (), append((source, builtin))))
+    let C.CoreIndexMetadata(vars, schemes) = indices
+    let indexed = U.add_index_restrictions((U.empty_subst (), vars))
+    let local = U.with_local_index_schemes((indexed, schemes))
+    U.with_nominal_support((local, append((source, builtin))))
 }
 
 nominal_owner_known : (U.Subst, ID.NominalId) -> Bool
@@ -1152,16 +1227,170 @@ nominal_owner_known (sub, nid) = {
 
 registered_type : (U.Subst, T.Ty) -> Bool
 registered_type (sub, ty) = match ty {
-    T.TyNominal(nid, args) => match nominal_owner_known((sub, nid)) {
-        true => registered_types((sub, args))
-        false => false
+    T.TyNominal(nid, args) => match U.nominal_category((sub, nid)) {
+        Some(ID.EventNominal) => false
+        Some(ID.UnitNominal) => false
+        _ => match nominal_owner_known((sub, nid)) {
+            true => registered_nominal_arguments((sub, U.nominal_parameters((sub, nid)), args))
+            false => false
+        }
     }
     T.TyApp(head, args) => registered_types((sub, Cons(head, args)))
-    T.TyTuple(items) => registered_types((sub, items))
-    T.TyQualified(inner, _, _) => registered_type((sub, inner))
-    T.TyEvidence(_, args, _, body) => registered_types((sub, Cons(body, args)))
+    T.TyTuple(items) => registered_value_types((sub, items))
+    T.TyQualified(inner, _, _) => registered_value_type((sub, inner))
+    T.TyEvidence(_, args, params, body) => match U.core_index_key_valid((sub, args)) {
+        true => match registered_types((sub, args)) {
+            true => registered_value_type((U.require_method_indices((U.extend_rigid_kinds((sub, params)), params)), body))
+            false => false
+        }
+        false => false
+    }
     T.TyFun(dom, cod, row, _) => registered_fn_type((sub, dom, cod, row))
+    T.TyTrace(atoms) => registered_trace((sub, atoms))
+    T.TyDimension(terms) => match U.dimension_canonical(terms) {
+        true => registered_dimension((sub, terms))
+        false => false
+    }
     _ => true
+}
+
+// Type arguments may be fixed index terms; executable value positions require Type.
+registered_value_type : (U.Subst, T.Ty) -> Bool
+registered_value_type (sub, ty) = match ty {
+    T.TyTrace(_) => false
+    T.TyDimension(_) => false
+    T.TyVar(tv) => check_rigid_index_kind((sub, tv, ID.RKindType))
+    T.TyNominal(nid, args) => match I.equal((length(U.nominal_parameters((sub, nid))), length(args))) {
+        true => registered_type((sub, ty))
+        false => false
+    }
+    T.TyApp(head, args) => match application_has_value_kind((sub, head, args)) {
+        true => registered_type((sub, ty))
+        false => false
+    }
+    _ => registered_type((sub, ty))
+}
+
+registered_value_types : (U.Subst, List<T.Ty>) -> Bool
+registered_value_types (sub, types) = match types {
+    Nil => true
+    Cons(ty, rest) => match registered_value_type((sub, ty)) {
+        true => registered_value_types((sub, rest))
+        false => false
+    }
+}
+
+registered_at_parameter_kind : (U.Subst, ID.ResolvedKind, T.Ty) -> Bool
+registered_at_parameter_kind (sub, kind, ty) = match kind {
+    ID.RKindType => registered_value_type((sub, ty))
+    _ => registered_type((sub, ty))
+}
+
+application_has_value_kind : (U.Subst, T.Ty, List<T.Ty>) -> Bool
+application_has_value_kind (sub, head, args) = match head {
+    T.TyVar(tv) => match U.rigid_kind((sub, tv)) {
+        Some(kind) => application_kind_valid((sub, kind, args))
+        None => true
+    }
+    T.TyTrace(_) => false
+    T.TyDimension(_) => false
+    _ => true
+}
+
+application_kind_valid : (U.Subst, ID.ResolvedKind, List<T.Ty>) -> Bool
+application_kind_valid (sub, kind, args) = match args {
+    Nil => ID.kind_equal((kind, ID.RKindType))
+    Cons(arg, rest) => match kind {
+        ID.RKindArrow(domain, codomain) => match (indexed_argument_kind((sub, domain, arg)), registered_at_parameter_kind((sub, domain, arg))) {
+            (true, true) => application_kind_valid((sub, codomain, rest))
+            _ => false
+        }
+        _ => false
+    }
+}
+
+registered_nominal_arguments : (U.Subst, List<ID.TypeVarRecord>, List<T.Ty>) -> Bool
+registered_nominal_arguments (sub, params, args) = match args {
+    Nil => true
+    Cons(ty, more) => match params {
+        Nil => false
+        Cons(param, rest) => {
+            let ID.TypeVarRecord(tv, _, kind, _) = param
+            let valid_kind = indexed_argument_kind((sub, kind, ty))
+            let registered = registered_at_parameter_kind((sub, kind, ty))
+            match (valid_kind, registered, U.core_index_argument_valid((sub, tv, ty))) {
+                (true, true, true) => registered_nominal_arguments((sub, rest, more))
+                _ => false
+            }
+        }
+    }
+}
+
+indexed_argument_kind : (U.Subst, ID.ResolvedKind, T.Ty) -> Bool
+indexed_argument_kind (sub, kind, ty) = match ty {
+    T.TyVar(tv) => check_rigid_index_kind((sub, tv, kind))
+    T.TyTrace(_) => ID.kind_equal((kind, ID.RKindIndex))
+    T.TyDimension(_) => ID.kind_equal((kind, ID.RKindDimension))
+    _ => match kind {
+        ID.RKindIndex => false
+        ID.RKindDimension => false
+        _ => true
+    }
+}
+
+is_fixed_index_kind : ID.ResolvedKind -> Bool
+is_fixed_index_kind kind = match kind {
+    ID.RKindIndex => true
+    ID.RKindDimension => true
+    _ => false
+}
+
+check_rigid_index_kind : (U.Subst, ID.TypeVariableId, ID.ResolvedKind) -> Bool
+check_rigid_index_kind (sub, tv, expected) = match U.rigid_kind((sub, tv)) {
+    None => match is_fixed_index_kind(expected) {
+        true => false
+        false => true
+    }
+    Some(actual) => match (is_fixed_index_kind(actual), is_fixed_index_kind(expected)) {
+        (false, false) => true
+        _ => ID.kind_equal((expected, actual))
+    }
+}
+
+registered_trace : (U.Subst, List<T.TraceAtom>) -> Bool
+registered_trace (sub, atoms) = match atoms {
+    Nil => true
+    Cons(T.TraceEvent(id), rest) => match U.nominal_category((sub, id)) {
+        Some(ID.EventNominal) => registered_trace((sub, rest))
+        _ => false
+    }
+    Cons(T.TraceVariable(tv), rest) => match check_rigid_index_kind((sub, tv, ID.RKindIndex)) {
+        true => registered_trace((sub, rest))
+        false => false
+    }
+    Cons(T.TraceMeta(_), _) => false
+}
+
+registered_dimension : (U.Subst, List<(T.DimensionAtom, Int)>) -> Bool
+registered_dimension (sub, terms) = match terms {
+    Nil => true
+    Cons((atom, exponent), rest) => match I.equal((exponent, 0)) {
+        true => false
+        false => match dimension_atom_registered((sub, atom)) {
+            true => registered_dimension((sub, rest))
+            false => false
+        }
+    }
+}
+
+dimension_atom_registered : (U.Subst, T.DimensionAtom) -> Bool
+dimension_atom_registered (sub, atom) = match atom {
+    T.DimensionMeta(_) => false
+    T.DimensionVariable(tv) => check_rigid_index_kind((sub, tv, ID.RKindDimension))
+    T.DimensionUnit(id) => match U.nominal_category((sub, id)) {
+        Some(ID.UnitNominal) => true
+        _ => false
+    }
 }
 
 registered_types : (U.Subst, List<T.Ty>) -> Bool
@@ -1176,7 +1405,7 @@ registered_types (sub, types) = match types {
 registered_fn_type : (U.Subst, T.Ty, T.Ty, T.EffectRowTy) -> Bool
 registered_fn_type (sub, dom, cod, row) = {
     let T.EffectRowTy(instances, _) = row
-    match registered_types((sub, Cons(dom, Cons(cod, Nil)))) {
+    match registered_value_types((sub, Cons(dom, Cons(cod, Nil)))) {
         true => registered_instances((sub, instances))
         false => false
     }
@@ -1187,7 +1416,11 @@ registered_instances (sub, instances) = match instances {
     Nil => true
     Cons(inst, rest) => {
         let T.EffectInstanceTy(_, args) = inst
-        match registered_types((sub, args)) {
+        let valid = match U.core_index_key_valid((sub, args)) {
+            true => registered_types((sub, args))
+            false => false
+        }
+        match valid {
             true => registered_instances((sub, rest))
             false => false
         }
@@ -1197,7 +1430,7 @@ registered_instances (sub, instances) = match instances {
 check_registered_type : (ValEnv, T.Ty, ByteSpan, List<CoreValidationError>) -> List<CoreValidationError>
 check_registered_type (env, ty, sp, errs) = {
     let ValEnv(_, _, _, _, _, _, sub) = env
-    match registered_type((sub, ty)) {
+    match registered_value_type((sub, ty)) {
         true => errs
         false => Cons(CoreValidationError("core.validation.registry", sp, "Type references a nominal absent from the linked registry"), errs)
     }
@@ -1210,7 +1443,7 @@ nominal_metadata_find : (ID.NominalId, List<C.CoreNominalMeta>) -> Option<C.Core
 nominal_metadata_find (nid, metadata) = match metadata {
     Nil => None
     Cons(m, rest) => {
-        let C.CoreNominalMeta(other, _, _, _, _) = m
+        let C.CoreNominalMeta(other, _, _, _, _, _) = m
         match ID.nominal_id_equal((nid, other)) {
             true => Some(m)
             false => nominal_metadata_find((nid, rest))
@@ -1286,7 +1519,18 @@ payload_permissions_valid (metadata, usage, fields) = match fields {
 
 nominal_declaration_valid : (List<C.CoreNominalMeta>, C.CoreNominalMeta, List<C.CoreCtorSig>) -> Bool
 nominal_declaration_valid (all, m, ctors) = {
-    let C.CoreNominalMeta(nid, usage, params, fields, rep) = m
+    let C.CoreNominalMeta(nid, usage, params, fields, rep, category) = m
+    match category {
+        ID.OrdinaryNominal => ordinary_nominal_declaration_valid((all, nid, usage, params, fields, rep, ctors))
+        _ => match (usage, params, fields, rep) {
+            (Q.UUnrestricted, Nil, Nil, None) => match_nominal_ctors((nid, T.TyNominal(nid, Nil), Nil, ctors, true))
+            _ => false
+        }
+    }
+}
+
+ordinary_nominal_declaration_valid : (List<C.CoreNominalMeta>, ID.NominalId, Q.ValueUsage, List<ID.TypeVarRecord>, List<T.Ty>, Option<T.Ty>, List<C.CoreCtorSig>) -> Bool
+ordinary_nominal_declaration_valid (all, nid, usage, params, fields, rep, ctors) = {
     let result = T.TyNominal(nid, nominal_parameter_types(params))
     match rep {
         None => match payload_permissions_valid((all, usage, fields)) {
@@ -1309,19 +1553,20 @@ foreign_nominal_valid (all, nid, usage, fields, rep, result, ctors) = match fiel
     }
 }
 
-validate_nominal_declarations : (List<C.CoreNominalMeta>, List<C.CoreNominalMeta>, List<C.CoreCtorSig>, List<CoreValidationError>) -> List<CoreValidationError>
-validate_nominal_declarations (all, metadata, ctors, errs) = match metadata {
+validate_nominal_declarations : (U.Subst, List<C.CoreNominalMeta>, List<C.CoreNominalMeta>, List<C.CoreCtorSig>, List<CoreValidationError>) -> List<CoreValidationError>
+validate_nominal_declarations (sub, all, metadata, ctors, errs) = match metadata {
     Nil => errs
     Cons(m, rest) => {
-        let C.CoreNominalMeta(nid, _, _, _, _) = m
+        let C.CoreNominalMeta(nid, _, params, fields, _, _) = m
+        let fields_valid = registered_value_types((U.extend_rigid_kinds((sub, params)), fields))
         let next = match nominal_metadata_find((nid, rest)) {
             Some(_) => nominal_registry_error(errs)
-            None => match nominal_declaration_valid((all, m, ctors)) {
-                true => errs
-                false => nominal_registry_error(errs)
+            None => match (fields_valid, nominal_declaration_valid((all, m, ctors))) {
+                (true, true) => errs
+                _ => nominal_registry_error(errs)
             }
         }
-        validate_nominal_declarations((all, rest, ctors, next))
+        validate_nominal_declarations((sub, all, rest, ctors, next))
     }
 }
 
@@ -1341,13 +1586,13 @@ validate_ctor_nominal_owners (metadata, ctors, errs) = match ctors {
 /// Independently validates a linked Core program (AD-0007).
 pub validate_program : (C.CoreProgram, Bool) -> ValidationOutcome
 validate_program (prog, deny_assumed) = {
-    let C.CoreProgram(dialect, ctors, globals, uses_assume, symbols, nominal_meta) = prog
-    let all_ctors = append((ctors, append((builtin_core_ctors (), machine_core_ctors ()))))
+    let C.CoreProgram(dialect, ctors, globals, uses_assume, symbols, nominal_meta, indices) = prog
+    let all_ctors = append((ctors, builtin_ctor_sigs ()))
     let binds = append((collect_global_binds((globals, Nil)), builtin_core_binds ()))
     let methods = collect_global_methods((globals, Nil))
-    let registry_sub = linked_registry_subst(nominal_meta)
+    let registry_sub = linked_registry_subst((nominal_meta, indices))
     let env = ValEnv(dialect, deny_assumed, all_ctors, binds, methods, symbols, registry_sub)
-    let registry_errs = validate_ctor_nominal_owners((nominal_meta, ctors, validate_nominal_declarations((nominal_meta, nominal_meta, ctors, Nil))))
+    let registry_errs = validate_ctor_nominal_owners((nominal_meta, ctors, validate_nominal_declarations((registry_sub, nominal_meta, nominal_meta, ctors, Nil))))
     let errs0 = validate_foreign_symbols((CQ.foreign_address_ids(nominal_meta), symbols, Nil, registry_errs))
     let errs1 = qual_errors_to_val((CQ.check_program_qualified(prog), reverse(validate_globals((env, globals, errs0)))))
     let errs = match (deny_assumed, uses_assume, has_assumed_error(errs1)) {
@@ -1365,10 +1610,10 @@ validate_program (prog, deny_assumed) = {
 validate_entry_call : (ValidatedCore, ID.BinderId, T.Ty, T.EffectRowTy, ByteSpan) -> Result<List<CoreValidationError>, C.CoreExpr>
 validate_entry_call (vc, bid, result_ty, row, sp) = {
     let ValidatedCore(program) = vc
-    let C.CoreProgram(dialect, ctors, globals, _, symbols, nominal_meta) = program
-    let all_ctors = append((ctors, append((builtin_core_ctors (), machine_core_ctors ()))))
+    let C.CoreProgram(dialect, ctors, globals, _, symbols, nominal_meta, indices) = program
+    let all_ctors = append((ctors, builtin_ctor_sigs ()))
     let binds = append((collect_global_binds((globals, Nil)), builtin_core_binds ()))
-    let registry_sub = linked_registry_subst(nominal_meta)
+    let registry_sub = linked_registry_subst((nominal_meta, indices))
     let env = ValEnv(dialect, false, all_ctors, binds, collect_global_methods((globals, Nil)), symbols, registry_sub)
     let prov = C.CoreProvenance(sp, C.OriginSynthetic)
     let unit_ty = T.ty_unit ()
@@ -1407,7 +1652,7 @@ find_linked_main (globals, mid) = match globals {
 pub validate_module_entry : (ValidatedCore, ID.ModuleId) -> Result<List<CoreValidationError>, C.CoreExpr>
 validate_module_entry (vc, mid) = {
     let ValidatedCore(program) = vc
-    let C.CoreProgram(_, _, globals, _, _, _) = program
+    let C.CoreProgram(_, _, globals, _, _, _, _) = program
     match find_linked_main((globals, mid)) {
         None => Err(Cons(CoreValidationError("core.missing-entry", ByteSpan(0, 0), "The admitted main binder is absent"), Nil))
         Some(g) => validate_linked_main((vc, g))

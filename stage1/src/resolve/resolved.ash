@@ -68,6 +68,10 @@ pub type TraceAtom =
     TraceEvent(ID.NominalId)
     | TraceVariable(ID.TypeVariableId)
 
+pub type DimensionAtom =
+    DimensionUnit(ID.NominalId)
+    | DimensionVariable(ID.TypeVariableId)
+
 /// Resolved surface type (with named type applications folded left into unary `RTypeApp`).
 pub type ResolvedType =
     RTypeHead(ResolvedTypeRef, ByteSpan)
@@ -79,6 +83,7 @@ pub type ResolvedType =
     | RTypeSupport(List<ResolvedSupportBound>, ResolvedType, ByteSpan)
     | RTypeAuthority(List<ResolvedAuthorityStep>, ResolvedType, ByteSpan)
     | RTypeTrace(List<TraceAtom>, ByteSpan)
+    | RTypeDimension(List<(DimensionAtom, Int)>, ByteSpan)
 
 /// Resolved pattern with stable binder and constructor identities.
 pub type ResolvedPattern =

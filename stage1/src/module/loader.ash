@@ -417,54 +417,15 @@ collect_decl_names (decls, nt) = match decls {
 }
 
 builtin_name_table : Unit -> FM.NameTable
-builtin_name_table () = {
-    let split_nid = ID.NominalId(ID.ModuleId(100), 1, false)
-    let app_nid = ID.NominalId(ID.ModuleId(101), 1, false)
-    let rd_nid = ID.NominalId(ID.ModuleId(101), 2, false)
-    let dec_nid = ID.NominalId(ID.ModuleId(102), 1, false)
-    let m_mid = ID.ModuleId(104)
-    let i32_nid = ID.NominalId(m_mid, 5, false)
-    let conv_nid = ID.NominalId(m_mid, 16, false)
-    let arith_nid = ID.NominalId(m_mid, 17, false)
-    let m_noms = Cons((i32_nid, "I32", false), Cons((conv_nid, "I32Conversion", false), Cons((arith_nid, "I32Arithmetic", false), Nil)))
-    let noms = Cons((split_nid, "SplitResult", false), Cons((app_nid, "AppendResult", false), Cons((rd_nid, "ReadResult", false), Cons((dec_nid, "DecodeResult", false), m_noms))))
-    let m_ctors = Cons(
-        (ID.ConstructorId(conv_nid, 0), "I32Converted", false),
-        Cons(
-        (ID.ConstructorId(conv_nid, 1), "I32OutOfRange", false),
-        Cons(
-        (ID.ConstructorId(arith_nid, 0), "I32Value", false),
-        Cons(
-        (ID.ConstructorId(arith_nid, 1), "I32ZeroDivisor", false),
-        Cons((ID.ConstructorId(arith_nid, 2), "I32Unrepresentable", false), Nil)
-        )
-        )
-        )
-    )
-    let ctors = Cons(
-        (ID.ConstructorId(split_nid, 0), "Parts", false),
-        Cons(
-        (ID.ConstructorId(split_nid, 1), "Negative", false),
-        Cons(
-        (ID.ConstructorId(app_nid, 0), "BytesAppended", false),
-        Cons(
-        (ID.ConstructorId(app_nid, 1), "InvalidByte", false),
-        Cons(
-        (ID.ConstructorId(rd_nid, 0), "ByteAt", false),
-        Cons(
-        (ID.ConstructorId(rd_nid, 1), "InvalidIndex", false),
-        Cons(
-        (ID.ConstructorId(dec_nid, 0), "Decoded", false),
-        Cons((ID.ConstructorId(dec_nid, 1), "InvalidUtf8", false), m_ctors)
-        )
-        )
-        )
-        )
-        )
-        )
-    )
-    let (u32_noms, u32_ctors, _) = ID.u32_exports ()
-    FM.NameTable(append((noms, display_nominal_exports(u32_noms))), append((ctors, display_constructor_exports(u32_ctors))))
+builtin_name_table () = builtin_summary_names(ID.builtin_summaries ())
+
+builtin_summary_names : List<ID.ModuleSummary> -> FM.NameTable
+builtin_summary_names summaries = match summaries {
+    Nil => FM.empty_name_table ()
+    Cons(ID.ModuleSummary(_, _, noms, ctors, _, _, _, _, _, _), rest) => {
+        let FM.NameTable(more_noms, more_ctors) = builtin_summary_names(rest)
+        FM.NameTable(append((display_nominal_exports(noms), more_noms)), append((display_constructor_exports(ctors), more_ctors)))
+    }
 }
 
 display_nominal_exports : List<ID.NominalExport> -> List<(ID.NominalId, String, Bool)>
@@ -536,7 +497,7 @@ admit_checked_source (path, decls, surface, exp, names, context, deps, matcher, 
 publish_checked_syntax : (H.CanonicalModulePath, String, ID.ModuleId, A.SurfaceModule, E.CheckedModuleExport, FM.NameTable, List<E.CheckedModuleExport>, SE.MatcherEnv, DefinitionView) -> CompileOneOutcome
 publish_checked_syntax (module_path, file, mid, surface, exp, names, deps, matcher, view) = {
     let A.SurfaceModule(_, decls, _) = surface
-    let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, fragment) = exp
+    let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, fragment, _) = exp
     let fragments = MC.extract_fragments(deps)
     match SC.admit((module_path, file, mid, decls, fragment, fragments, matcher, view)) {
         SC.SyntaxChecked(published_syntax) => CompileOneOk(exp, names, published_syntax)
@@ -548,8 +509,8 @@ checked_foreign_symbols : List<E.CheckedModuleExport> -> List<C.CoreForeignSymbo
 checked_foreign_symbols exports = match exports {
     Nil => Nil
     Cons(exp, rest) => {
-        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag) = exp
-        let C.CoreModuleFragment(_, _, _, _, _, symbols, _) = frag
+        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag, _) = exp
+        let C.CoreModuleFragment(_, _, _, _, _, symbols, _, _) = frag
         append((symbols, checked_foreign_symbols(rest)))
     }
 }
@@ -728,7 +689,7 @@ find_entry_module_id : (String, List<E.CheckedModuleExport>) -> ID.ModuleId
 find_entry_module_id (entry_path, exports) = match exports {
     Nil => ID.ModuleId(1)
     Cons(exp, rest) => {
-        let E.CheckedModuleExport(mid, sum, _, _, _, _, _, _, _, _) = exp
+        let E.CheckedModuleExport(mid, sum, _, _, _, _, _, _, _, _, _) = exp
         let ID.ModuleSummary(_, spath, _, _, _, _, _, _, _, _) = sum
         match H.canonical_path_equal((spath, H.EntryModule(entry_path))) {
             true => mid

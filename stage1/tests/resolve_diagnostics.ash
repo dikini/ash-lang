@@ -49,7 +49,7 @@ mk_dep () = {
     let m2 = ID.ModuleId(2)
     let tid = ID.NominalId(m2, 1, false)
     let tc = ID.ConstructorExport("Secret", ID.ConstructorId(tid, 0), tid, false, z)
-    let tn = ID.NominalExport("Secret", tid, true, Nil, Cons(tc, Nil), false, z)
+    let tn = ID.NominalExport("Secret", tid, true, Nil, Cons(tc, Nil), ID.OrdinaryNominal, z)
     let g = ID.GlobalExport("foo", ID.BinderId(m2, 1), z)
     Cons(ID.ModuleSummary(m2, RootedModule("", Cons("dep", Nil)), Cons(tn, Nil), Cons(tc, Nil), Nil, Nil, Nil, Cons(g, Nil), Nil, Nil), Nil)
 }

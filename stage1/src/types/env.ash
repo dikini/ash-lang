@@ -10,7 +10,6 @@ import @stage1.resolve.resolved as R
 import @stage1.types.ty as T
 import @stage1.types.qual as Q
 import @stage1.types.compiler_syntax as Syntax
-import @stage1.types.machine_u32 as U32
 import @stage1.types.machine_scalars as MS
 import @stage1.types.unify as U
 import @stage1.core.core as C
@@ -60,7 +59,8 @@ pub type CheckedModuleExport = CheckedModuleExport(
     List<ImplInfo>,
     List<EffectOpInfo>,
     List<(ID.BinderId, T.Scheme)>,
-    C.CoreModuleFragment
+    C.CoreModuleFragment,
+    List<ID.TypeVariableId>
 )
 
 /// An installed slot and its checked key, handler type and runtime binder.
@@ -210,7 +210,8 @@ record_wanted (st, env, target, cs) = {
     let (token, st1) = fresh_synth_binder(st)
     let CheckState(mid, sub, nm, nb, ws, ds, ua, ue) = st1
     let occurrence = WantedOccurrence(token, target, cs, env_lexical_sources(env))
-    (token, CheckState(mid, sub, nm, nb, Cons(occurrence, ws), ds, ua, ue))
+    let checked = U.require_constraint_indices((sub, cs))
+    (token, CheckState(mid, checked, nm, nb, Cons(occurrence, ws), ds, ua, ue))
 }
 
 pub mark_assumed : CheckState -> CheckState
@@ -238,21 +239,35 @@ state_next_meta (CheckState(_, _, nm, _, _, _, _, _)) = nm
 pub checked_resolved_ty : (CheckState, R.ResolvedType, ByteSpan) -> (T.Ty, CheckState)
 checked_resolved_ty (st, rty, sp) = {
     let ty = U.resolved_to_ty(rty)
+    let checked = match U.charge_index_types((state_subst(st), Cons(ty, Nil))) {
+        Some(charged) => set_subst((st, U.record_type_indices((charged, ty, sp))))
+        None => add_diag((st, U.index_resource_diag(sp)))
+    }
     match U.valid_resolved_support((state_subst(st), rty)) {
-        true => (ty, st)
-        false => (ty, add_diag((st, T.diag_simple(("type.value-usage", sp, "Written support bound omits intrinsic retained support")))))
+        true => (ty, checked)
+        false => (ty, add_diag((checked, T.diag_simple(("type.value-usage", sp, "Written support bound omits intrinsic retained support")))))
     }
 }
 
 pub require_formal_usage : (CheckState, List<ID.TypeVarRecord>, ByteSpan) -> CheckState
-require_formal_usage (st, tvs, sp) = set_subst((st, U.require_unrestricted_formals((state_subst(st), tvs, state_next_meta(st), sp))))
+require_formal_usage (st, tvs, sp) = {
+    let sub = U.require_unrestricted_formals((state_subst(st), tvs, state_next_meta(st), sp))
+    set_subst((st, U.require_formal_indices((sub, tvs, state_next_meta(st), sp))))
+}
+
+pub require_index_free : (CheckState, List<T.Ty>, ByteSpan) -> CheckState
+require_index_free (st, args, sp) = set_subst((st, U.require_index_free((state_subst(st), args, sp))))
+
+pub require_method_indices : (CheckState, List<ID.TypeVarRecord>) -> CheckState
+require_method_indices (st, params) = set_subst((st, U.require_method_indices((state_subst(st), params))))
 
 pub instantiate_checked_scheme : (CheckState, T.Scheme, ByteSpan) -> (T.Ty, List<T.ConstraintTy>, CheckState)
 instantiate_checked_scheme (st, sch, sp) = {
     let T.Scheme(tvs, _, _) = sch
     let (ty, constraints, next) = U.instantiate_scheme((sch, state_next_meta(st)))
     let checked = require_formal_usage((st, tvs, sp))
-    (ty, constraints, set_next_meta((checked, next)))
+    let sub = U.record_type_indices((U.require_constraint_indices((state_subst(checked), constraints)), ty, sp))
+    (ty, constraints, set_next_meta((set_subst((checked, sub)), next)))
 }
 
 add_instantiation_diags : (CheckState, List<ByteSpan>) -> CheckState
@@ -269,12 +284,56 @@ check_instantiation_usage st = add_instantiation_diags((st, U.restricted_instant
 pub unify_or_diag : (CheckState, T.Ty, T.Ty, ByteSpan, String) -> CheckState
 unify_or_diag (st, expected, found, sp, help) = {
     let sub = state_subst(st)
-    match U.unify((sub, expected, found)) {
+    match U.unify_at((sub, expected, found, sp)) {
         U.UnifyOk(sub2) => set_subst((st, sub2))
         U.UnifyMismatch(_, _) => add_diag((st, T.diag_mismatch(("type.mismatch", sp, U.apply_subst_ty((sub, expected)), U.apply_subst_ty((sub, found)), help))))
         U.UnifyOccurs(_, tb) => add_diag((st, T.diag_mismatch(("type.occurs-check", sp, expected, tb, "Recursive infinite type is not permitted"))))
+        U.UnifyIndexResource => add_diag((st, U.index_resource_diag(sp)))
         U.UnifyRowMismatch(_, _) => add_diag((st, T.diag_mismatch(("type.effect-row-mismatch", sp, expected, found, "Effect rows are incompatible"))))
     }
+}
+
+pub discharge_indices : CheckState -> CheckState
+discharge_indices st = {
+    let (sub, diags) = U.discharge_indices(state_subst(st))
+    add_index_diags((set_subst((st, sub)), diags))
+}
+
+add_index_diags : (CheckState, List<T.TypeDiagnostic>) -> CheckState
+add_index_diags (st, diags) = match diags {
+    Nil => st
+    Cons(diag, rest) => add_index_diags((add_diag((st, diag)), rest))
+}
+
+pub close_index_restrictions : CheckState -> (CheckState, List<ID.TypeVariableId>)
+close_index_restrictions st = {
+    let (vars, diags) = U.close_index_restrictions(state_subst(st))
+    (add_index_diags((st, diags)), vars)
+}
+
+pub generalize_local_indices : (CheckState, TypeEnv, ID.BinderId, T.Ty, Int, ByteSpan) -> (T.Ty, Option<T.Scheme>, CheckState)
+generalize_local_indices (st, env, bid, ty, first, sp) = {
+    let CheckState(mid, sub, _, _, _, _, _, _) = st
+    let (givens, current) = env_evidence_scope(env)
+    let constraints = match current {
+        None => givens
+        Some(key) => Cons(key, givens)
+    }
+    let ambient = T.Scheme(Nil, append((constraints, lexical_constraint_types(env_lexical_sources(env)))), T.TyFun(T.ty_unit (), T.ty_unit (), env_row(env), Q.empty_authority ()))
+    let bindings = Cons((ID.BinderId(mid, 0), ambient), env_bindings(env))
+    let (frozen, scheme, diags) = U.generalize_index_lambda((sub, ty, bindings, first, mid, sp))
+    let T.Scheme(params, _, body) = scheme
+    let checked = add_index_diags((set_subst((st, frozen)), diags))
+    match params {
+        Nil => (body, None, checked)
+        Cons(_, _) => (body, Some(scheme), set_subst((checked, U.record_local_index_scheme((frozen, bid, scheme)))))
+    }
+}
+
+lexical_constraint_types : List<LexicalSource> -> List<T.ConstraintTy>
+lexical_constraint_types sources = match sources {
+    Nil => Nil
+    Cons(LexicalSource(_, key, _), rest) => Cons(key, lexical_constraint_types(rest))
 }
 
 /// Adds a callee label to an argument's own type mismatch.
@@ -789,7 +848,7 @@ install_exports (env, exports, syntax_owners) = match exports {
 
 install_one_export : (TypeEnv, CheckedModuleExport, List<ID.ModuleId>) -> TypeEnv
 install_one_export (env, exp, syntax_owners) = {
-    let CheckedModuleExport(owner, _, ns, ctors, ms, rules, _, ops, bs, _) = exp
+    let CheckedModuleExport(owner, _, ns, ctors, ms, rules, _, ops, bs, _, _) = exp
     let (cs, definition) = ctors
     let selected = match definition {
         Some(typing) => select_definition_typing((owner, syntax_owners, typing))
@@ -826,7 +885,7 @@ find_exported_impl : (ID.ImplId, List<CheckedModuleExport>) -> Option<ImplInfo>
 find_exported_impl (id, exports) = match exports {
     Nil => None
     Cons(exp, rest) => {
-        let CheckedModuleExport(_, _, _, _, _, _, imps, _, _, _) = exp
+        let CheckedModuleExport(_, _, _, _, _, _, imps, _, _, _, _) = exp
         match lookup_impl_info_list((id, imps)) {
             None => find_exported_impl((id, rest))
             found => found
@@ -907,41 +966,26 @@ with_builtin_env env = {
     let b11 = env_bind((b10, ID.BinderId(str_mid, 2), T.mono_scheme(T.ty_fun_pure((bytes_t, dec_ty)))))
     let b12 = env_bind((b11, ID.BinderId(str_mid, 3), T.mono_scheme(T.ty_fun_pure((str_t, int_t)))))
     let b13 = env_bind((b12, ID.BinderId(str_mid, 4), T.mono_scheme(T.ty_fun_pure((str_pair, bool_t)))))
-    with_extra_scalars_env(with_machine_u32_env(with_machine_i32_env(b13)))
+    with_machine_env(b13)
 }
 
-install_opaque_nominals : (TypeEnv, List<ID.NominalId>) -> TypeEnv
-install_opaque_nominals (env, nids) = match nids {
-    Nil => env
-    Cons(nid, rest) => install_opaque_nominals((env_add_nominal((env, NominalInfo(nid, false, Nil, Nil))), rest))
-}
-
-with_extra_scalars_env : TypeEnv -> TypeEnv
-with_extra_scalars_env env = {
-    let (extra_noms, _, _) = ID.extra_scalar_exports ()
+with_machine_env : TypeEnv -> TypeEnv
+with_machine_env env = {
+    let ID.ModuleSummary(_, _, nominals, _, _, _, _, _, _, _) = ID.builtin_machine_summary ()
     let e1 = env_add_nominal((env, NominalInfo(MS.foreign_address_nominal (), false, Nil, Nil)))
-    let e2 = install_opaque_nominals((e1, MS.opaque_machine_nominals ()))
-    let e3 = install_u32_nominals((e2, extra_noms))
-    let e4 = install_u32_ctors((e3, MS.ctor_sigs ()))
-    let e5 = install_u32_schemes((e4, MS.foreign_schemes ()))
-    install_u32_schemes((e5, MS.schemes ()))
+    let e2 = install_machine_nominals((e1, nominals))
+    let e3 = install_builtin_ctors((e2, MS.machine_ctor_sigs ()))
+    let e4 = install_builtin_schemes((e3, MS.foreign_schemes ()))
+    install_builtin_schemes((e4, MS.machine_schemes ()))
 }
 
-with_machine_u32_env : TypeEnv -> TypeEnv
-with_machine_u32_env env = {
-    let (nominals, _, _) = ID.u32_exports ()
-    let with_nominals = install_u32_nominals((env, nominals))
-    let with_ctors = install_u32_ctors((with_nominals, U32.ctor_sigs ()))
-    install_u32_schemes((with_ctors, U32.schemes ()))
-}
-
-install_u32_nominals : (TypeEnv, List<ID.NominalExport>) -> TypeEnv
-install_u32_nominals (env, nominals) = match nominals {
+install_machine_nominals : (TypeEnv, List<ID.NominalExport>) -> TypeEnv
+install_machine_nominals (env, nominals) = match nominals {
     Nil => env
     Cons(export, rest) => {
         let ID.NominalExport(_, id, _, params, ctors, _, _) = export
         let next = env_add_nominal((env, NominalInfo(id, false, params, exported_ctor_ids(ctors))))
-        install_u32_nominals((next, rest))
+        install_machine_nominals((next, rest))
     }
 }
 
@@ -954,58 +998,20 @@ exported_ctor_ids ctors = match ctors {
     }
 }
 
-install_u32_ctors : (TypeEnv, List<C.CoreCtorSig>) -> TypeEnv
-install_u32_ctors (env, ctors) = match ctors {
+install_builtin_ctors : (TypeEnv, List<C.CoreCtorSig>) -> TypeEnv
+install_builtin_ctors (env, ctors) = match ctors {
     Nil => env
     Cons(sig, rest) => {
         let C.CoreCtorSig(id, owner, payload, result) = sig
         let next = env_add_ctor((env, CtorInfo(id, owner, Nil, payload, result)))
-        install_u32_ctors((next, rest))
+        install_builtin_ctors((next, rest))
     }
 }
 
-install_u32_schemes : (TypeEnv, List<(ID.BinderId, T.Scheme)>) -> TypeEnv
-install_u32_schemes (env, binds) = match binds {
+install_builtin_schemes : (TypeEnv, List<(ID.BinderId, T.Scheme)>) -> TypeEnv
+install_builtin_schemes (env, binds) = match binds {
     Nil => env
-    Cons((id, scheme), rest) => install_u32_schemes((env_bind((env, id, scheme)), rest))
-}
-
-with_machine_i32_env : TypeEnv -> TypeEnv
-with_machine_i32_env env = {
-    let int_t = T.ty_int ()
-    let unit_t = T.ty_unit ()
-    let mid = ID.ModuleId(104)
-    let i32_nid = ID.NominalId(mid, 5, false)
-    let i32_t = T.TyNominal(i32_nid, Nil)
-    let i32_pair = T.TyTuple(Cons(i32_t, Cons(i32_t, Nil)))
-    let conv_nid = ID.NominalId(mid, 16, false)
-    let conv_ty = T.TyNominal(conv_nid, Nil)
-    let conv_ok = ID.ConstructorId(conv_nid, 0)
-    let conv_err = ID.ConstructorId(conv_nid, 1)
-    let arith_nid = ID.NominalId(mid, 17, false)
-    let arith_ty = T.TyNominal(arith_nid, Nil)
-    let arith_ok = ID.ConstructorId(arith_nid, 0)
-    let arith_zdiv = ID.ConstructorId(arith_nid, 1)
-    let arith_unrep = ID.ConstructorId(arith_nid, 2)
-    let fail_row = T.EffectRowTy(Cons(T.EffectInstanceTy(ID.EffectId(mid, 1), Nil), Nil), None)
-    let e1 = env_add_nominal((env, NominalInfo(i32_nid, false, Nil, Nil)))
-    let e2 = env_add_nominal((e1, NominalInfo(conv_nid, false, Nil, Cons(conv_ok, Cons(conv_err, Nil)))))
-    let e3 = env_add_ctor((e2, CtorInfo(conv_ok, conv_nid, Nil, Some(i32_t), conv_ty)))
-    let e4 = env_add_ctor((e3, CtorInfo(conv_err, conv_nid, Nil, None, conv_ty)))
-    let e5 = env_add_nominal((e4, NominalInfo(arith_nid, false, Nil, Cons(arith_ok, Cons(arith_zdiv, Cons(arith_unrep, Nil))))))
-    let e6 = env_add_ctor((e5, CtorInfo(arith_ok, arith_nid, Nil, Some(i32_t), arith_ty)))
-    let e7 = env_add_ctor((e6, CtorInfo(arith_zdiv, arith_nid, Nil, None, arith_ty)))
-    let e8 = env_add_ctor((e7, CtorInfo(arith_unrep, arith_nid, Nil, None, arith_ty)))
-    let b1 = env_bind((e8, ID.BinderId(mid, 1), T.mono_scheme(T.ty_fun_pure((int_t, conv_ty)))))
-    let b2 = env_bind((b1, ID.BinderId(mid, 2), T.mono_scheme(T.ty_fun_pure((i32_t, int_t)))))
-    let b3 = env_bind((b2, ID.BinderId(mid, 3), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))))
-    let b4 = env_bind((b3, ID.BinderId(mid, 4), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))))
-    let b5 = env_bind((b4, ID.BinderId(mid, 5), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))))
-    let b6 = env_bind((b5, ID.BinderId(mid, 6), T.mono_scheme(T.ty_fun_pure((i32_pair, i32_t)))))
-    let b7 = env_bind((b6, ID.BinderId(mid, 7), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row, Q.empty_authority ()))))
-    let b8 = env_bind((b7, ID.BinderId(mid, 8), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row, Q.empty_authority ()))))
-    let b9 = env_bind((b8, ID.BinderId(mid, 9), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row, Q.empty_authority ()))))
-    env_bind((b9, ID.BinderId(mid, 10), T.mono_scheme(T.ty_fun_pure((T.TyFun(unit_t, i32_t, fail_row, Q.empty_authority ()), arith_ty)))))
+    Cons((id, scheme), rest) => install_builtin_schemes((env_bind((env, id, scheme)), rest))
 }
 
 /// Records the matched value as the source for a generated pattern mismatch.

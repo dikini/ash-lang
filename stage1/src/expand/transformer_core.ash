@@ -179,9 +179,9 @@ retain (globals, seen, acc, assumes) = match globals {
 /// Restrict executable globals, retaining their original link and initialization order.
 /// Constructor metadata is shared by the graph and has no initialization step.
 pub select : (C.CoreProgram, ID.BinderId) -> C.CoreProgram
-select (C.CoreProgram(dialect, ctors, globals, _, foreign, nominal_meta), root) = {
+select (C.CoreProgram(dialect, ctors, globals, _, foreign, nominal_meta, indices), root) = {
     let index = index_globals((globals, Index(empty_index (), empty_index ())))
     let reached = walk((Cons(VisitBinder(root), Nil), index, empty_index ()))
     let (selected, assumes) = retain((globals, reached, Nil, false))
-    C.CoreProgram(dialect, ctors, selected, assumes, foreign, nominal_meta)
+    C.CoreProgram(dialect, ctors, selected, assumes, foreign, nominal_meta, indices)
 }

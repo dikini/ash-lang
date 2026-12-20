@@ -97,7 +97,7 @@ check_case seed = {
     let prov = C.CoreProvenance(ByteSpan(0, 4), C.OriginEquationalClause)
     let (body, s1, _) = gen_int_expr((mid, seed, 2, 10))
     let g = C.CoreGlobal(ID.BinderId(mid, 1), "main", T.mono_scheme(T.ty_int ()), body, false, prov)
-    let prog = C.CoreProgram(C.DialectPure, Nil, Cons(g, Nil), false, Nil, Nil)
+    let prog = C.CoreProgram(C.DialectPure, Nil, Cons(g, Nil), false, Nil, Nil, C.empty_index_metadata ())
     let simp = TR.simplify_core_identities(prog)
     let r0 = eval_prog_val(prog)
     let r1 = eval_prog_val(prog)
@@ -107,7 +107,7 @@ check_case seed = {
     (both((det, pres)), s1)
 }
 
-run_trials : (Int, Int) -> Bool
+pub run_trials : (Int, Int) -> Bool
 run_trials (remaining, seed) = match I.equal((remaining, 0)) {
     true => true
     false => {
@@ -119,8 +119,17 @@ run_trials (remaining, seed) = match I.equal((remaining, 0)) {
     }
 }
 
+pub advance_trials : (Int, Int) -> Int
+advance_trials (remaining, seed) = match I.equal((remaining, 0)) {
+    true => seed
+    false => {
+        let (_, s1, _) = gen_int_expr((ID.ModuleId(1), seed, 2, 10))
+        advance_trials((sub_int((remaining, 1)), next_seed(s1)))
+    }
+}
+
 main : Unit -> Bool
 main () = {
     let law_ok = both((EV.outcome_tag_equal((EV.TagOk, EV.TagOk)), EF.mode_equal((EF.flip_mode(EF.flip_mode(EF.ModeEval)), EF.ModeEval))))
-    both((law_ok, run_trials((12, 23))))
+    both((law_ok, run_trials((3, 23))))
 }

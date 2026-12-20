@@ -11,6 +11,7 @@ import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.eval.value as V
+import @stage1.eval.machine_ops as MO
 import @stage1.expand.host as SH
 
 /// Outcome of applying one builtin or infix primitive.
@@ -18,6 +19,7 @@ pub type PrimOutcome =
     PrimOk(V.RuntimeValue)
     | PrimErr(V.RuntimeFailure)
     | PrimI32Overflow(ByteSpan)
+    | PrimI32ZeroDivisor(ByteSpan)
     | PrimInvokeThunk(V.RuntimeValue, ByteSpan)
 
 /// Syntax operations are present only in a compile-time evaluator environment.
@@ -65,7 +67,7 @@ machine_env_entries () = {
         (ID.BinderId(mm, 8), V.VBuiltin(V.BMachineI32CheckedSub)),
         Cons(
         (ID.BinderId(mm, 9), V.VBuiltin(V.BMachineI32CheckedMul)),
-        Cons((ID.BinderId(mm, 10), V.VBuiltin(V.BMachineI32Handle)), u32_env_entries ())
+        Cons((ID.BinderId(mm, 10), V.VBuiltin(V.BMachineI32Handle)), append((u32_env_entries (), additional_machine_entries(ID.additional_machine_operations ()))))
         )
         )
         )
@@ -616,6 +618,7 @@ apply_builtin (op, arg, sp) = match op {
     V.BForeignNull => apply_foreign_builtin((op, arg, sp))
     V.BForeignIsNull => apply_foreign_builtin((op, arg, sp))
     V.BForeignEqual => apply_foreign_builtin((op, arg, sp))
+    V.BMachineOperation(tag, result, kind) => apply_additional_machine((tag, result, kind, arg, sp))
     V.BMachineScalarFromInt(tag, conv_ord) => apply_scalar_from_int((tag, conv_ord, arg, sp))
     V.BMachineScalarToInt(tag) => apply_scalar_to_int((tag, arg, sp))
     _ => apply_machine_builtin((op, arg, sp))
@@ -657,7 +660,14 @@ scalar_bounds_wide tag = match (I.equal((tag, 7)), I.equal((tag, 9)), I.equal((t
 }
 
 scalar_bounds : Int -> (Int, Int)
-scalar_bounds tag = match I.equal((tag, 13)) {
+scalar_bounds tag = match (I.equal((tag, 11)), I.equal((tag, 12))) {
+    (true, _) => (0, 4294967295)
+    (_, true) => (0, 18446744073709551615)
+    _ => integer_scalar_bounds(tag)
+}
+
+integer_scalar_bounds : Int -> (Int, Int)
+integer_scalar_bounds tag = match I.equal((tag, 13)) {
     true => scalar_bounds_low(1)
     false => match compare_int((tag, 5)) {
         Lt => scalar_bounds_low(tag)
@@ -694,4 +704,22 @@ apply_scalar_to_int (tag, arg, sp) = match arg {
         false => PrimErr(V.RuntimeFailure("runtime.type-mismatch", sp, "scalar_to_int tag mismatch"))
     }
     _ => PrimErr(V.RuntimeFailure("runtime.type-mismatch", sp, "scalar_to_int expects machine scalar"))
+}
+
+additional_machine_entries : List<ID.MachineOperation> -> List<(ID.BinderId, V.RuntimeValue)>
+additional_machine_entries operations = match operations {
+    Nil => Nil
+    Cons(ID.MachineOperation(ord, _, scalar, result, kind), rest) => Cons((ID.BinderId(ID.ModuleId(104), ord), V.VBuiltin(V.BMachineOperation(scalar, result, kind))), additional_machine_entries(rest))
+}
+
+apply_additional_machine : (Int, Int, ID.MachineOperationKind, V.RuntimeValue, ByteSpan) -> PrimOutcome
+apply_additional_machine (tag, result, kind, arg, sp) = match kind {
+    ID.MachineFromBits => apply_scalar_from_int((tag, result, arg, sp))
+    ID.MachineToBits => apply_scalar_to_int((tag, arg, sp))
+    _ => match MO.apply((tag, result, kind, arg, sp)) {
+        MO.MachineOk(v) => PrimOk(v)
+        MO.MachineError(error) => PrimErr(error)
+        MO.MachineOverflow(span) => PrimI32Overflow(span)
+        MO.MachineZeroDivisor(span) => PrimI32ZeroDivisor(span)
+    }
 }

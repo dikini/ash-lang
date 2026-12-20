@@ -8,7 +8,7 @@ use ash::{
     driver::{PipelineFailure, RunConfiguration, run_path},
     elaborate::check_module,
     interface::INTERFACE_CONSTRAINT_WORK_LIMIT,
-    module::{LoadedModule, ModuleGraph, ModuleRoots, load_module_graph},
+    module::{LoadedModule, MODULE_EDGE_LIMIT, ModuleGraph, ModuleRoots, load_module_graph},
     resolve::{DependencyExports, ResolveModuleError, ResolveReason, resolve_module},
     resolved::{Binder, CheckedModule, ResolvedDefinition, ResolvedDefinitionKind, ResolvedModule},
     types::TYPE_WORK_LIMIT,
@@ -536,7 +536,10 @@ fn repeated_summary_imports_share_one_graph_type_work_budget() {
 
 #[test]
 fn repeated_targeted_nominal_metadata_shares_one_graph_constraint_budget() {
-    const CONSTRUCTOR_COUNT: usize = 1_024;
+    // Keep the import count within the separate graph edge budget while scaling
+    // the nominal metadata cost with the interface constraint budget.
+    const CONSTRUCTOR_COUNT: usize =
+        (INTERFACE_CONSTRAINT_WORK_LIMIT / MODULE_EDGE_LIMIT + 1).next_power_of_two();
     // Each imported route charges at least one work unit per constructor.
     const ALIAS_COUNT: usize = INTERFACE_CONSTRAINT_WORK_LIMIT / CONSTRUCTOR_COUNT + 1;
 

@@ -1,7 +1,7 @@
 //! Seeded pure-Ash property tests for structural type equality, unification soundness, idempotence, and row permutation invariance.
 import @builtin.integer as I
 import @std.core.option (None, Some)
-import @std.core.ord (Ordering, Lt, compare_int, sub_int)
+import @std.core.ord (Ordering, Lt, compare_int, sub_int, negate_int)
 import @std.data.list (List, Nil, Cons, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
@@ -187,8 +187,8 @@ check_projection_props seed = {
     let field_param = ID.TypeVarRecord(field_tv, "B", ID.RKindType, ByteSpan(0, 0))
     let actual_param = ID.TypeVarRecord(actual_tv, "A", ID.RKindType, ByteSpan(0, 0))
     let payload = T.mk_qualified((T.ty_unit (), Q.UUnrestricted, Cons(Q.SupScope(Q.ScopeVar(scope_tv)), Nil)))
-    let view = U.NominalSupport(view_id, Cons(scope_param, Nil), Cons(payload, Nil), Q.UUnrestricted)
-    let box = U.NominalSupport(box_id, Cons(field_param, Nil), Cons(T.TyVar(field_tv), Nil), Q.UUnrestricted)
+    let view = U.NominalSupport(view_id, Cons(scope_param, Nil), Cons(payload, Nil), Q.UUnrestricted, ID.OrdinaryNominal)
+    let box = U.NominalSupport(box_id, Cons(field_param, Nil), Cons(T.TyVar(field_tv), Nil), Q.UUnrestricted, ID.OrdinaryNominal)
     let declarations = Cons(view, Cons(box, Nil))
     let sub1 = U.with_nominal_support((U.empty_subst (), declarations))
     let sub2 = U.with_nominal_support((U.empty_subst (), reverse(declarations)))
@@ -221,7 +221,7 @@ check_restricted_actual () = {
     let tv = ID.TypeVariableId(owner, 1)
     let span = ByteSpan(2, 4)
     let params = Cons(ID.TypeVarRecord(tv, "A", ID.RKindType, span), Nil)
-    let declarations = Cons(U.NominalSupport(nominal, Nil, Nil, Q.ULinear), Nil)
+    let declarations = Cons(U.NominalSupport(nominal, Nil, Nil, Q.ULinear, ID.OrdinaryNominal), Nil)
     let sub = U.with_nominal_support((U.empty_subst (), declarations))
     let checked = U.require_unrestricted_formals((sub, params, 100, span))
     match U.unify((checked, T.TyMeta(100), T.TyNominal(nominal, Nil))) {
@@ -259,6 +259,105 @@ function_requires_pair (ty, pair) = match ty {
     _ => false
 }
 
+// The two factor positions are dual under division. The recursive property
+// below uses this operation to generate a factor and its inverse.
+type FactorDirection =
+    Numerator
+    | Denominator
+
+dual_direction : FactorDirection -> FactorDirection
+dual_direction position = match position {
+    Numerator => Denominator
+    Denominator => Numerator
+}
+
+law FactorDualInvolution(f : FactorDirection -> FactorDirection) = forall (a : FactorDirection). f(f(a)) = a
+prove factor_dual_involution = FactorDualInvolution(dual_direction)
+
+factor_power : (FactorDirection, Int) -> Int
+factor_power (position, n) = match position {
+    Numerator => n
+    Denominator => negate_int(n)
+}
+
+gen_factor_direction : Int -> FactorDirection
+gen_factor_direction seed = match I.equal((rem_k((seed, 2)), 0)) {
+    true => Numerator
+    false => Denominator
+}
+
+gen_dimensions : (Int, Int) -> List<(T.DimensionAtom, Int)>
+gen_dimensions (remaining, seed) = match I.equal((remaining, 0)) {
+    true => Nil
+    false => {
+        let atom = T.DimensionUnit(ID.NominalId(ID.ModuleId(1), rem_k((seed, 3)), false))
+        let direction = gen_factor_direction(seed)
+        let count = I.add((1, rem_k((seed, 4))))
+        let tail = gen_dimensions((sub_int((remaining, 1)), next_seed(seed)))
+        Cons((atom, factor_power((direction, count))), Cons((atom, factor_power((dual_direction(direction), count))), tail))
+    }
+}
+
+check_dimension_props : Int -> Bool
+check_dimension_props seed = {
+    let a = T.DimensionUnit(ID.NominalId(ID.ModuleId(1), 4, false))
+    let b = T.DimensionUnit(ID.NominalId(ID.ModuleId(1), 5, false))
+    let base = Cons((a, 2), Cons((b, 1), gen_dimensions((4, seed))))
+    let sub = U.empty_subst ()
+    let normal = U.apply_subst_ty((sub, T.TyDimension(base)))
+    let permuted = U.apply_subst_ty((sub, T.TyDimension(reverse(base))))
+    let expected = T.TyDimension(Cons((a, 2), Cons((b, 1), Nil)))
+    let equal = U.ty_equal((normal, expected))
+    let idempotent = U.ty_equal((normal, U.apply_subst_ty((sub, normal))))
+    both((equal, both((idempotent, U.ty_equal((normal, permuted))))))
+}
+
+check_deferred_dimension : Unit -> Bool
+check_deferred_dimension () = {
+    let a = T.DimensionUnit(ID.NominalId(ID.ModuleId(1), 1, false))
+    let closed = T.TyDimension(Cons((a, 2), Nil))
+    let source = T.TyDimension(Cons((T.DimensionMeta(1), 1), Cons((T.DimensionMeta(2), 1), Nil)))
+    let sp = ByteSpan(3, 5)
+    let sub = U.empty_subst ()
+    match U.unify_at((sub, source, closed, sp)) {
+        U.UnifyOk(pending) => solve_deferred_dimension((pending, source, closed, a, sp))
+        _ => false
+    }
+}
+
+solve_deferred_dimension : (U.Subst, T.Ty, T.Ty, T.DimensionAtom, ByteSpan) -> Bool
+solve_deferred_dimension (sub, source, closed, a, sp) = {
+    let unit = T.TyDimension(Cons((a, 1), Nil))
+    match U.unify_at((sub, T.TyMeta(1), unit, sp)) {
+        U.UnifyOk(known) => {
+            let (solved, diags) = U.discharge_indices(known)
+            match diags {
+                Nil => U.ty_equal((U.apply_subst_ty((solved, source)), closed))
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+repeated_dimension_terms : Int -> List<(T.DimensionAtom, Int)>
+repeated_dimension_terms n = match I.equal((n, 0)) {
+    true => Nil
+    false => Cons((T.DimensionUnit(ID.NominalId(ID.ModuleId(1), n, false)), 1), repeated_dimension_terms(sub_int((n, 1))))
+}
+
+check_cumulative_index_work : Unit -> Bool
+check_cumulative_index_work () = {
+    let tys = Cons(T.TyDimension(repeated_dimension_terms(400)), Nil)
+    match U.charge_index_types((U.empty_subst(()), tys)) {
+        None => false
+        Some(charged) => match U.charge_index_types((charged, tys)) {
+            Some(_) => false
+            None => true
+        }
+    }
+}
+
 run_trials : (Int, Int) -> Bool
 run_trials (remaining, seed) = match I.equal((remaining, 0)) {
     true => true
@@ -268,7 +367,8 @@ run_trials (remaining, seed) = match I.equal((remaining, 0)) {
         let ok_ty = check_pair_props((a, b))
         let ok_row = check_row_props(s2)
         let ok_projection = check_projection_props(seed)
-        match both((both((ok_ty, ok_row)), ok_projection)) {
+        let ok_dimension = check_dimension_props(seed)
+        match both((both((ok_ty, ok_row)), both((ok_projection, ok_dimension)))) {
             true => run_trials((sub_int((remaining, 1)), next_seed(s2)))
             false => false
         }
@@ -276,4 +376,4 @@ run_trials (remaining, seed) = match I.equal((remaining, 0)) {
 }
 
 main : Unit -> Bool
-main () = both((both((run_trials((24, 42)), check_restricted_actual ())), check_authority_apartness ()))
+main () = both((both((run_trials((24, 42)), check_restricted_actual ())), both((check_authority_apartness (), both((check_deferred_dimension (), check_cumulative_index_work ()))))))

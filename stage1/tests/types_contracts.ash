@@ -61,7 +61,7 @@ denied_under_strict : String -> Bool
 denied_under_strict src = match check_src(src) {
     MC.CheckFailed(_) => false
     MC.Checked(exp) => {
-        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag) = exp
+        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag, _) = exp
         let allowed = match L.link_and_validate((Cons(frag, Nil), false)) {
             V.Validated(_) => true
             V.ValidationFailed(_) => false

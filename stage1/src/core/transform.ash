@@ -98,7 +98,7 @@ map_expr_identity e = map_expr_children((map_expr_identity, e))
 
 /// Identity traversal over a complete Core program (AD-0007).
 pub map_core_identity : C.CoreProgram -> C.CoreProgram
-map_core_identity (C.CoreProgram(d, ctors, globals, ua, foreign, nominal_meta)) = C.CoreProgram(d, ctors, map_globals((map_expr_identity, globals)), ua, foreign, nominal_meta)
+map_core_identity (C.CoreProgram(d, ctors, globals, ua, foreign, nominal_meta, indices)) = C.CoreProgram(d, ctors, map_globals((map_expr_identity, globals)), ua, foreign, nominal_meta, indices)
 
 // Required effects reconstructed from ordinary typed Core execution.
 
@@ -230,9 +230,9 @@ pub simplify_expr_identities : C.CoreExpr -> C.CoreExpr
 simplify_expr_identities e = {
     let e2 = map_expr_children((simplify_expr_identities, e))
     match e2 {
-        C.CExprLet(pat, rhs, body, _, _) => match same_opt_bid((pat_as_var_bid(pat), expr_as_var_bid(body))) {
-            true => rhs
-            false => e2
+        C.CExprLet(pat, rhs, body, _, _) => match (same_opt_bid((pat_as_var_bid(pat), expr_as_var_bid(body))), U.ty_equal((C.core_pat_ty(pat), C.core_expr_ty(body)))) {
+            (true, true) => rhs
+            _ => e2
         }
         C.CExprApp(callee, arg, _, _) => match is_identity_lambda_expr(callee) {
             true => arg
@@ -244,4 +244,4 @@ simplify_expr_identities e = {
 
 /// Local Core transform preserving validation and causal provenance (AD-0007).
 pub simplify_core_identities : C.CoreProgram -> C.CoreProgram
-simplify_core_identities (C.CoreProgram(d, ctors, globals, ua, foreign, nominal_meta)) = C.CoreProgram(d, ctors, map_globals((simplify_expr_identities, globals)), ua, foreign, nominal_meta)
+simplify_core_identities (C.CoreProgram(d, ctors, globals, ua, foreign, nominal_meta, indices)) = C.CoreProgram(d, ctors, map_globals((simplify_expr_identities, globals)), ua, foreign, nominal_meta, indices)

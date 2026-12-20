@@ -26,22 +26,29 @@ or_bool : (Bool, Bool) -> Bool
 or_bool (false, false) = false
 or_bool _ = true
 
-link_loop : (List<C.CoreModuleFragment>, C.CoreDialect, List<C.CoreCtorSig>, List<C.CoreGlobal>, Bool, List<C.CoreForeignSymbol>, List<C.CoreNominalMeta>) -> C.CoreProgram
-link_loop (frags, dialect, ctors, globals, uses_assume, foreign, nominal_meta) = match frags {
-    Nil => C.CoreProgram(dialect, ctors, globals, uses_assume, foreign, nominal_meta)
+join_indices : (C.CoreIndexMetadata, C.CoreIndexMetadata) -> C.CoreIndexMetadata
+join_indices (left, right) = {
+    let C.CoreIndexMetadata(lv, ls) = left
+    let C.CoreIndexMetadata(rv, rs) = right
+    C.CoreIndexMetadata(append((lv, rv)), append((ls, rs)))
+}
+
+link_loop : (List<C.CoreModuleFragment>, C.CoreDialect, List<C.CoreCtorSig>, List<C.CoreGlobal>, Bool, List<C.CoreForeignSymbol>, List<C.CoreNominalMeta>, C.CoreIndexMetadata) -> C.CoreProgram
+link_loop (frags, dialect, ctors, globals, uses_assume, foreign, nominal_meta, indices) = match frags {
+    Nil => C.CoreProgram(dialect, ctors, globals, uses_assume, foreign, nominal_meta, indices)
     Cons(frag, rest) => {
-        let C.CoreModuleFragment(_, fd, fcs, fgs, fua, fsymbols, fragment_meta) = frag
+        let C.CoreModuleFragment(_, fd, fcs, fgs, fua, fsymbols, fragment_meta, fragment_indices) = frag
         let d2 = join_dialect((dialect, fd))
         let ctors2 = append((ctors, fcs))
         let globals2 = append((globals, fgs))
         let ua2 = or_bool((uses_assume, fua))
-        link_loop((rest, d2, ctors2, globals2, ua2, append((foreign, fsymbols)), append((nominal_meta, fragment_meta))))
+        link_loop((rest, d2, ctors2, globals2, ua2, append((foreign, fsymbols)), append((nominal_meta, fragment_meta)), join_indices((indices, fragment_indices))))
     }
 }
 
 /// Links dependency-ordered lowered Core fragments into one Core program without re-checking source bodies.
 pub link_fragments : List<C.CoreModuleFragment> -> C.CoreProgram
-link_fragments frags = link_loop((frags, C.DialectPure, Nil, Nil, false, Nil, Nil))
+link_fragments frags = link_loop((frags, C.DialectPure, Nil, Nil, false, Nil, Nil, C.empty_index_metadata ()))
 
 /// Links checked Core fragments and runs the independent Core validator once (AD-0007).
 pub link_and_validate : (List<C.CoreModuleFragment>, Bool) -> V.ValidationOutcome

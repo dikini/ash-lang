@@ -1,8 +1,11 @@
 /* Standalone C11 runtime for Stage-1 Ash LLVM IR executables (TASK-0116, AD-0018). */
+#define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <locale.h>
+#include <math.h>
 #include <setjmp.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -52,7 +55,8 @@ struct AshVal {
     union {
         int64_t i64;
         uint64_t u64;
-        double f64;
+        struct { uint64_t lo, hi; } wide_int;
+        struct { const uint32_t *data; size_t count; } big_int;
         void *ptr;
         struct {
             const uint8_t *data;
@@ -560,10 +564,277 @@ AshVal *ash_rt_int(int64_t n) {
     return v;
 }
 
-AshVal *ash_rt_float(double d) {
-    AshVal *v = ash_alloc_val(ASH_FLOAT);
-    v->u.f64 = d;
+/* Small and signed-wide integers are inline. Larger values use immutable
+ * little-endian uint32_t limbs with their sign encoded by the subtag. */
+typedef __int128 AshWide;
+typedef unsigned __int128 AshUWide;
+#define ASH_INT_BIG_POS 2u
+#define ASH_INT_BIG_NEG 3u
+#define ASH_WIDE_BOUND ((AshUWide)1 << 127)
+
+static bool ash_int_is_big(const AshVal *v) {
+    return v->sub >= ASH_INT_BIG_POS;
+}
+
+static AshWide ash_int_inline(const AshVal *v) {
+    if (v->sub == 0) return v->u.i64;
+    return (AshWide)(((AshUWide)v->u.wide_int.hi << 64) | v->u.wide_int.lo);
+}
+
+/* Range checks for machine scalars and byte indexes need only distinguish
+ * inline values from out-of-range magnitudes. Never use this for arithmetic. */
+static AshWide ash_int_for_range(const AshVal *v) {
+    if (!ash_int_is_big(v)) return ash_int_inline(v);
+    return v->sub == ASH_INT_BIG_NEG ? (AshWide)ASH_WIDE_BOUND : (AshWide)(ASH_WIDE_BOUND - 1);
+}
+
+static AshVal *ash_int_wide(AshWide n) {
+    if (n >= INT64_MIN && n <= INT64_MAX) return ash_rt_int((int64_t)n);
+    AshVal *v = ash_alloc_val(ASH_INT);
+    v->sub = 1;
+    v->u.wide_int.lo = (uint64_t)n;
+    v->u.wide_int.hi = (uint64_t)((AshUWide)n >> 64);
     return v;
+}
+
+typedef struct {
+    const uint32_t *data;
+    size_t count;
+    bool negative;
+    uint32_t small[4];
+} AshIntDigits;
+
+static size_t ash_digits_trim(const uint32_t *data, size_t count) {
+    while (count && data[count - 1] == 0) --count;
+    return count;
+}
+
+static void ash_int_digits(const AshVal *v, AshIntDigits *out) {
+    if (ash_int_is_big(v)) {
+        out->data = v->u.big_int.data;
+        out->count = v->u.big_int.count;
+        out->negative = v->sub == ASH_INT_BIG_NEG;
+        return;
+    }
+    AshWide value = ash_int_inline(v);
+    AshUWide magnitude = (AshUWide)value;
+    out->negative = value < 0;
+    if (out->negative) magnitude = 0 - magnitude;
+    for (size_t i = 0; i < 4; ++i) {
+        out->small[i] = (uint32_t)magnitude;
+        magnitude >>= 32;
+    }
+    out->data = out->small;
+    out->count = ash_digits_trim(out->small, 4);
+}
+
+static uint32_t *ash_int_scratch(size_t count) {
+    uint32_t *data = calloc(count ? count : 1, sizeof *data);
+    if (data == NULL) {
+        fprintf(stderr, "ash1_rt: out of memory allocating integer limbs\n");
+        exit(1);
+    }
+    return data;
+}
+
+static AshVal *ash_int_publish(const uint32_t *data, size_t count, bool negative) {
+    count = ash_digits_trim(data, count);
+    if (count <= 4) {
+        AshUWide magnitude = 0;
+        for (size_t i = count; i > 0; --i) magnitude = (magnitude << 32) | data[i - 1];
+        if (magnitude < ASH_WIDE_BOUND || (negative && magnitude == ASH_WIDE_BOUND)) {
+            return ash_int_wide((AshWide)(negative ? 0 - magnitude : magnitude));
+        }
+    }
+    uint32_t *copy = ash_arena_alloc(count * sizeof *copy);
+    memcpy(copy, data, count * sizeof *copy);
+    AshVal *v = ash_alloc_val(ASH_INT);
+    v->sub = negative ? ASH_INT_BIG_NEG : ASH_INT_BIG_POS;
+    v->u.big_int.data = copy;
+    v->u.big_int.count = count;
+    return v;
+}
+
+static int ash_digits_compare(const uint32_t *a, size_t an, const uint32_t *b, size_t bn) {
+    if (an != bn) return an < bn ? -1 : 1;
+    for (size_t i = an; i > 0; --i) {
+        if (a[i - 1] != b[i - 1]) return a[i - 1] < b[i - 1] ? -1 : 1;
+    }
+    return 0;
+}
+
+static uint64_t ash_digit_at(const AshIntDigits *a, size_t i) {
+    return i < a->count ? a->data[i] : 0;
+}
+
+/* Adapt the Stage-0 sign/magnitude operations to Stage-1's immutable arena. */
+static AshVal *ash_int_add(AshVal *a, AshVal *b) {
+    AshWide sum;
+    if (!ash_int_is_big(a) && !ash_int_is_big(b) &&
+        !__builtin_add_overflow(ash_int_inline(a), ash_int_inline(b), &sum)) {
+        return ash_int_wide(sum);
+    }
+    AshIntDigits x, y;
+    ash_int_digits(a, &x);
+    ash_int_digits(b, &y);
+    size_t count = x.count > y.count ? x.count : y.count;
+    uint32_t *out = ash_int_scratch(count + 1);
+    bool negative = x.negative;
+    if (x.negative == y.negative) {
+        uint64_t carry = 0;
+        for (size_t i = 0; i < count; ++i) {
+            uint64_t total = ash_digit_at(&x, i) + ash_digit_at(&y, i) + carry;
+            out[i] = (uint32_t)total;
+            carry = total >> 32;
+        }
+        out[count++] = (uint32_t)carry;
+    } else {
+        const AshIntDigits *larger = &x, *smaller = &y;
+        if (ash_digits_compare(x.data, x.count, y.data, y.count) < 0) {
+            larger = &y;
+            smaller = &x;
+        }
+        negative = larger->negative;
+        uint64_t borrow = 0;
+        for (size_t i = 0; i < count; ++i) {
+            uint64_t minuend = ash_digit_at(larger, i);
+            uint64_t subtrahend = ash_digit_at(smaller, i) + borrow;
+            out[i] = (uint32_t)(minuend - subtrahend);
+            borrow = minuend < subtrahend;
+        }
+    }
+    AshVal *result = ash_int_publish(out, count, negative);
+    free(out);
+    return result;
+}
+
+static AshVal *ash_int_mul(AshVal *a, AshVal *b) {
+    AshWide product;
+    if (!ash_int_is_big(a) && !ash_int_is_big(b) &&
+        !__builtin_mul_overflow(ash_int_inline(a), ash_int_inline(b), &product)) {
+        return ash_int_wide(product);
+    }
+    AshIntDigits x, y;
+    ash_int_digits(a, &x);
+    ash_int_digits(b, &y);
+    if (!x.count || !y.count) return ash_rt_int(0);
+    size_t count = x.count + y.count;
+    uint32_t *out = ash_int_scratch(count);
+    for (size_t i = 0; i < x.count; ++i) {
+        uint64_t carry = 0;
+        for (size_t j = 0; j < y.count; ++j) {
+            uint64_t total = (uint64_t)x.data[i] * y.data[j] + out[i + j] + carry;
+            out[i + j] = (uint32_t)total;
+            carry = total >> 32;
+        }
+        out[i + y.count] = (uint32_t)carry;
+    }
+    AshVal *result = ash_int_publish(out, count, x.negative != y.negative);
+    free(out);
+    return result;
+}
+
+static bool ash_int_equal(const AshVal *a, const AshVal *b) {
+    if (!ash_int_is_big(a) && !ash_int_is_big(b)) return ash_int_inline(a) == ash_int_inline(b);
+    if (a->sub != b->sub || a->u.big_int.count != b->u.big_int.count) return false;
+    return ash_digits_compare(a->u.big_int.data, a->u.big_int.count,
+                              b->u.big_int.data, b->u.big_int.count) == 0;
+}
+
+static AshVal *ash_int_div(AshVal *a, AshVal *b) {
+    if (!ash_int_is_big(b) && ash_int_inline(b) == 0) {
+        fprintf(stderr, "ash1_rt: division by zero\n");
+        exit(1);
+    }
+    if (!ash_int_is_big(a) && !ash_int_is_big(b)) {
+        AshWide x = ash_int_inline(a), y = ash_int_inline(b);
+        if ((AshUWide)x != ASH_WIDE_BOUND || y != -1) return ash_int_wide(x / y);
+    }
+    AshIntDigits x, y;
+    ash_int_digits(a, &x);
+    ash_int_digits(b, &y);
+    if (ash_digits_compare(x.data, x.count, y.data, y.count) < 0) return ash_rt_int(0);
+    uint32_t *quotient = ash_int_scratch(x.count);
+    uint32_t *remainder = ash_int_scratch(y.count + 1);
+    size_t remainder_count = 0;
+    /* Binary long division, consuming the numerator's limbs most-significant first. */
+    for (size_t i = x.count; i > 0; --i) {
+        for (unsigned bit = 32; bit > 0; --bit) {
+            uint64_t carry = (x.data[i - 1] >> (bit - 1)) & 1u;
+            for (size_t j = 0; j < remainder_count; ++j) {
+                uint64_t value = ((uint64_t)remainder[j] << 1) | carry;
+                remainder[j] = (uint32_t)value;
+                carry = value >> 32;
+            }
+            if (carry) remainder[remainder_count++] = (uint32_t)carry;
+            if (ash_digits_compare(remainder, remainder_count, y.data, y.count) >= 0) {
+                uint64_t borrow = 0;
+                for (size_t j = 0; j < remainder_count; ++j) {
+                    uint64_t minuend = remainder[j];
+                    uint64_t subtrahend = ash_digit_at(&y, j) + borrow;
+                    remainder[j] = (uint32_t)(minuend - subtrahend);
+                    borrow = minuend < subtrahend;
+                }
+                remainder_count = ash_digits_trim(remainder, remainder_count);
+                quotient[i - 1] |= UINT32_C(1) << (bit - 1);
+            }
+        }
+    }
+    AshVal *result = ash_int_publish(quotient, x.count, x.negative != y.negative);
+    free(remainder);
+    free(quotient);
+    return result;
+}
+
+AshVal *ash_rt_int_decimal(const uint8_t *text, int64_t len) {
+    AshUWide acc = 0;
+    int64_t index = 0;
+    for (; index < len; ++index) {
+        unsigned digit = (unsigned)(text[index] - '0');
+        if (acc > (ASH_WIDE_BOUND - 1 - digit) / 10) break;
+        acc = acc * 10 + digit;
+    }
+    if (index == len) return ash_int_wide((AshWide)acc);
+    /* Decimal has fewer than four bits per digit. The prefix occupies at
+     * most four limbs and all remaining digits fit in this allocation. */
+    size_t capacity = (size_t)len / 8 + 1;
+    uint32_t *data = ash_int_scratch(capacity);
+    size_t count = 0;
+    while (acc) {
+        data[count++] = (uint32_t)acc;
+        acc >>= 32;
+    }
+    for (; index < len; ++index) {
+        uint64_t carry = (unsigned)(text[index] - '0');
+        for (size_t i = 0; i < count; ++i) {
+            uint64_t value = (uint64_t)data[i] * 10 + carry;
+            data[i] = (uint32_t)value;
+            carry = value >> 32;
+        }
+        if (carry) data[count++] = (uint32_t)carry;
+    }
+    AshVal *result = ash_int_publish(data, count, false);
+    free(data);
+    return result;
+}
+
+AshVal *ash_rt_float_bits(uint32_t kind, uint64_t bits) {
+    AshVal *v = ash_alloc_val(ASH_FLOAT);
+    v->sub = kind;
+    v->u.u64 = bits;
+    return v;
+}
+
+AshVal *ash_rt_box_f32(float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    return ash_rt_float_bits(11, bits);
+}
+
+AshVal *ash_rt_box_f64(double value) {
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    return ash_rt_float_bits(12, bits);
 }
 
 AshVal *ash_rt_string(const uint8_t *data, int64_t len) {
@@ -741,11 +1012,16 @@ int8_t ash_rt_unbox_i8(AshVal *v) {
 }
 
 double ash_rt_unbox_f64(AshVal *v) {
-    return v->u.f64;
+    double r;
+    memcpy(&r, &v->u.u64, sizeof r);
+    return r;
 }
 
 float ash_rt_unbox_f32(AshVal *v) {
-    return (float)v->u.f64;
+    uint32_t bits = (uint32_t)v->u.u64;
+    float r;
+    memcpy(&r, &bits, sizeof r);
+    return r;
 }
 
 AshVal *ash_rt_addr(void *p) {
@@ -808,9 +1084,9 @@ static bool ash_val_equal(AshVal *a, AshVal *b) {
         case ASH_BOOL:
             return a->sub == b->sub;
         case ASH_INT:
-            return a->u.i64 == b->u.i64;
+            return ash_int_equal(a, b);
         case ASH_FLOAT:
-            return a->u.f64 == b->u.f64;
+            return a->sub == b->sub && a->u.u64 == b->u.u64;
         case ASH_SCALAR:
             return a->sub == b->sub && a->u.u64 == b->u.u64;
         case ASH_ADDR:
@@ -852,51 +1128,59 @@ AshVal *ash_rt_infix_eq(AshVal *a, AshVal *b) {
 }
 
 AshVal *ash_rt_infix_add(AshVal *a, AshVal *b) {
-    return ash_rt_int((int64_t)((uint64_t)a->u.i64 + (uint64_t)b->u.i64));
+    return ash_int_add(a, b);
 }
 
 AshVal *ash_rt_infix_mul(AshVal *a, AshVal *b) {
-    return ash_rt_int((int64_t)((uint64_t)a->u.i64 * (uint64_t)b->u.i64));
+    return ash_int_mul(a, b);
 }
 
 AshVal *ash_rt_infix_div(AshVal *a, AshVal *b) {
-    if (b->u.i64 == 0) {
-        fprintf(stderr, "ash1_rt: division by zero\n");
-        exit(1);
-    }
-    if (a->u.i64 == INT64_MIN && b->u.i64 == -1) {
-        fprintf(stderr, "ash1_rt: signed division overflow\n");
-        exit(1);
-    }
-    return ash_rt_int(a->u.i64 / b->u.i64);
+    return ash_int_div(a, b);
 }
 
 /* --- @builtin.integer (ModuleId 100) --- */
 AshVal *ash_bi_100_1(AshVal *env, AshVal *arg) {
     (void)env;
-    int64_t n = arg->u.i64;
-    if (n < 0) {
-        return ash_rt_ctor0(ASH_CTOR_TAG(100, 1, 1));
+    AshVal *quotient;
+    uint32_t byte;
+    if (!ash_int_is_big(arg)) {
+        AshWide n = ash_int_inline(arg);
+        if (n < 0) return ash_rt_ctor0(ASH_CTOR_TAG(100, 1, 1));
+        quotient = ash_int_wide(n / 256);
+        byte = (uint32_t)(n % 256);
+    } else {
+        if (arg->sub == ASH_INT_BIG_NEG) return ash_rt_ctor0(ASH_CTOR_TAG(100, 1, 1));
+        AshIntDigits digits;
+        ash_int_digits(arg, &digits);
+        uint32_t *out = ash_int_scratch(digits.count);
+        for (size_t i = 0; i < digits.count; ++i) {
+            out[i] = digits.data[i] >> 8;
+            if (i + 1 < digits.count) out[i] |= digits.data[i + 1] << 24;
+        }
+        byte = digits.data[0] & 255u;
+        quotient = ash_int_publish(out, digits.count, false);
+        free(out);
     }
     AshVal *pair = ash_rt_tuple_new(2);
-    ash_rt_tuple_set(pair, 0, ash_rt_int(n / 256));
-    ash_rt_tuple_set(pair, 1, ash_rt_int(n % 256));
+    ash_rt_tuple_set(pair, 0, quotient);
+    ash_rt_tuple_set(pair, 1, ash_rt_int(byte));
     return ash_rt_ctor1(ASH_CTOR_TAG(100, 1, 0), pair);
 }
 
 AshVal *ash_bi_100_2(AshVal *env, AshVal *arg) {
     (void)env;
-    return ash_rt_int((int64_t)((uint64_t)arg->u.tuple.elems[0]->u.i64 + (uint64_t)arg->u.tuple.elems[1]->u.i64));
+    return ash_rt_infix_add(arg->u.tuple.elems[0], arg->u.tuple.elems[1]);
 }
 
 AshVal *ash_bi_100_3(AshVal *env, AshVal *arg) {
     (void)env;
-    return ash_rt_int((int64_t)((uint64_t)arg->u.tuple.elems[0]->u.i64 * (uint64_t)arg->u.tuple.elems[1]->u.i64));
+    return ash_rt_infix_mul(arg->u.tuple.elems[0], arg->u.tuple.elems[1]);
 }
 
 AshVal *ash_bi_100_4(AshVal *env, AshVal *arg) {
     (void)env;
-    return ash_rt_bool(arg->u.tuple.elems[0]->u.i64 == arg->u.tuple.elems[1]->u.i64 ? 1 : 0);
+    return ash_rt_bool(ash_int_equal(arg->u.tuple.elems[0], arg->u.tuple.elems[1]));
 }
 
 /* --- @builtin.bytes (ModuleId 101) --- */
@@ -919,7 +1203,7 @@ AshVal *ash_bi_101_3(AshVal *env, AshVal *arg) {
 AshVal *ash_bi_101_4(AshVal *env, AshVal *arg) {
     (void)env;
     AshVal *bs = arg->u.tuple.elems[0];
-    int64_t b = arg->u.tuple.elems[1]->u.i64;
+    AshWide b = ash_int_for_range(arg->u.tuple.elems[1]);
     if (b < 0 || b > 255) {
         return ash_rt_ctor0(ASH_CTOR_TAG(101, 1, 1));
     }
@@ -960,8 +1244,8 @@ AshVal *ash_bi_101_4(AshVal *env, AshVal *arg) {
 AshVal *ash_bi_101_5(AshVal *env, AshVal *arg) {
     (void)env;
     AshVal *bs = arg->u.tuple.elems[0];
-    int64_t idx = arg->u.tuple.elems[1]->u.i64;
-    if (idx < 0 || (size_t)idx >= bs->u.bytes.len) {
+    AshWide idx = ash_int_for_range(arg->u.tuple.elems[1]);
+    if (idx < 0 || (AshUWide)idx >= bs->u.bytes.len) {
         return ash_rt_ctor0(ASH_CTOR_TAG(101, 2, 1));
     }
     return ash_rt_ctor1(ASH_CTOR_TAG(101, 2, 0), ash_rt_int((int64_t)bs->u.bytes.data[(size_t)idx]));
@@ -1054,7 +1338,7 @@ static AshI32Handler *g_i32_handler = NULL;
 
 static void ash_raise_i32_overflow(void) {
     if (g_i32_handler != NULL) {
-        longjmp(g_i32_handler->env, 1);
+        longjmp(g_i32_handler->env, 2);
     }
     fprintf(stderr, "ash1_rt: unhandled checked I32 overflow\n");
     exit(1);
@@ -1062,11 +1346,11 @@ static void ash_raise_i32_overflow(void) {
 
 AshVal *ash_bi_104_1(AshVal *env, AshVal *arg) {
     (void)env;
-    int64_t n = arg->u.i64;
+    AshWide n = ash_int_for_range(arg);
     if (n < INT32_MIN || n > INT32_MAX) {
         return ash_rt_ctor0(ASH_CTOR_TAG(104, 16, 1));
     }
-    return ash_rt_ctor1(ASH_CTOR_TAG(104, 16, 0), ash_rt_scalar_i64(5, n));
+    return ash_rt_ctor1(ASH_CTOR_TAG(104, 16, 0), ash_rt_scalar_i64(5, (int64_t)n));
 }
 
 AshVal *ash_bi_104_2(AshVal *env, AshVal *arg) {
@@ -1103,7 +1387,7 @@ AshVal *ash_bi_104_5(AshVal *env, AshVal *arg) {
 
 AshVal *ash_bi_104_6(AshVal *env, AshVal *arg) {
     (void)env;
-    return ash_rt_bool(arg->u.tuple.elems[0]->u.i64 == arg->u.tuple.elems[1]->u.i64 ? 1 : 0);
+    return ash_rt_scalar_i64(5, arg->u.tuple.elems[0]->u.i64 == arg->u.tuple.elems[1]->u.i64);
 }
 
 AshVal *ash_bi_104_7(AshVal *env, AshVal *arg) {
@@ -1132,20 +1416,21 @@ AshVal *ash_bi_104_10(AshVal *env, AshVal *arg) {
     AshI32Handler h;
     h.prev = g_i32_handler;
     g_i32_handler = &h;
-    if (setjmp(h.env) == 0) {
+    int failure = setjmp(h.env);
+    if (failure == 0) {
         AshVal *res = ash_rt_apply(arg, &g_unit);
         g_i32_handler = h.prev;
         return ash_rt_ctor1(ASH_CTOR_TAG(104, 17, 0), res);
     } else {
         g_i32_handler = h.prev;
-        return ash_rt_ctor0(ASH_CTOR_TAG(104, 17, 2));
+        return ash_rt_ctor0(ASH_CTOR_TAG(104, 17, failure));
     }
 }
 
 /* U32 operations (11..23) */
 AshVal *ash_bi_104_11(AshVal *env, AshVal *arg) {
     (void)env;
-    int64_t n = arg->u.i64;
+    AshWide n = ash_int_for_range(arg);
     if (n < 0 || n > (int64_t)UINT32_MAX) {
         return ash_rt_ctor0(ASH_CTOR_TAG(104, 18, 1));
     }
@@ -1196,67 +1481,205 @@ AshVal *ash_bi_104_17(AshVal *env, AshVal *arg) {
 
 AshVal *ash_bi_104_18(AshVal *env, AshVal *arg) {
     (void)env;
-    return ash_rt_bool(arg->u.tuple.elems[0]->u.u64 == arg->u.tuple.elems[1]->u.u64 ? 1 : 0);
+    return ash_rt_scalar_i64(5, arg->u.tuple.elems[0]->u.u64 == arg->u.tuple.elems[1]->u.u64);
 }
 
 AshVal *ash_bi_104_19(AshVal *env, AshVal *arg) {
     (void)env;
-    return ash_rt_bool(arg->u.tuple.elems[0]->u.u64 != arg->u.tuple.elems[1]->u.u64 ? 1 : 0);
+    return ash_rt_scalar_i64(5, arg->u.tuple.elems[0]->u.u64 != arg->u.tuple.elems[1]->u.u64);
 }
 
 AshVal *ash_bi_104_20(AshVal *env, AshVal *arg) {
     (void)env;
-    return ash_rt_bool(arg->u.tuple.elems[0]->u.u64 < arg->u.tuple.elems[1]->u.u64 ? 1 : 0);
+    return ash_rt_scalar_i64(5, arg->u.tuple.elems[0]->u.u64 < arg->u.tuple.elems[1]->u.u64);
 }
 
 AshVal *ash_bi_104_21(AshVal *env, AshVal *arg) {
     (void)env;
-    return ash_rt_bool(arg->u.tuple.elems[0]->u.u64 <= arg->u.tuple.elems[1]->u.u64 ? 1 : 0);
+    return ash_rt_scalar_i64(5, arg->u.tuple.elems[0]->u.u64 <= arg->u.tuple.elems[1]->u.u64);
 }
 
 AshVal *ash_bi_104_22(AshVal *env, AshVal *arg) {
     (void)env;
-    return ash_rt_bool(arg->u.tuple.elems[0]->u.u64 > arg->u.tuple.elems[1]->u.u64 ? 1 : 0);
+    return ash_rt_scalar_i64(5, arg->u.tuple.elems[0]->u.u64 > arg->u.tuple.elems[1]->u.u64);
 }
 
 AshVal *ash_bi_104_23(AshVal *env, AshVal *arg) {
     (void)env;
-    return ash_rt_bool(arg->u.tuple.elems[0]->u.u64 >= arg->u.tuple.elems[1]->u.u64 ? 1 : 0);
+    return ash_rt_scalar_i64(5, arg->u.tuple.elems[0]->u.u64 >= arg->u.tuple.elems[1]->u.u64);
 }
 
 /* Extra scalar conversions (24..45) */
-static AshVal *ash_signed_from_int(int64_t n, int64_t lo, int64_t hi, uint32_t kind, int64_t conv_nom) {
+static AshVal *ash_signed_from_int(AshWide n, int64_t lo, int64_t hi, uint32_t kind, int64_t conv_nom) {
     if (n < lo || n > hi) return ash_rt_ctor0(ASH_CTOR_TAG(104, conv_nom, 1));
     return ash_rt_ctor1(ASH_CTOR_TAG(104, conv_nom, 0), ash_rt_scalar_i64(kind, n));
 }
 
-static AshVal *ash_unsigned_from_int(int64_t n, uint64_t hi, uint32_t kind, int64_t conv_nom) {
-    if (n < 0 || (uint64_t)n > hi) return ash_rt_ctor0(ASH_CTOR_TAG(104, conv_nom, 1));
+static AshVal *ash_unsigned_from_int(AshWide n, uint64_t hi, uint32_t kind, int64_t conv_nom) {
+    if (n < 0 || (AshUWide)n > hi) return ash_rt_ctor0(ASH_CTOR_TAG(104, conv_nom, 1));
     return ash_rt_ctor1(ASH_CTOR_TAG(104, conv_nom, 0), ash_rt_scalar_u64(kind, (uint64_t)n));
 }
 
-AshVal *ash_bi_104_24(AshVal *e, AshVal *a) { (void)e; return ash_signed_from_int(a->u.i64, INT8_MIN, INT8_MAX, 1, 20); }
+AshVal *ash_bi_104_24(AshVal *e, AshVal *a) { (void)e; return ash_signed_from_int(ash_int_for_range(a), INT8_MIN, INT8_MAX, 1, 20); }
 AshVal *ash_bi_104_25(AshVal *e, AshVal *a) { (void)e; return ash_rt_int(a->u.i64); }
-AshVal *ash_bi_104_26(AshVal *e, AshVal *a) { (void)e; return ash_unsigned_from_int(a->u.i64, UINT8_MAX, 2, 21); }
-AshVal *ash_bi_104_27(AshVal *e, AshVal *a) { (void)e; return ash_rt_int((int64_t)a->u.u64); }
-AshVal *ash_bi_104_28(AshVal *e, AshVal *a) { (void)e; return ash_signed_from_int(a->u.i64, INT16_MIN, INT16_MAX, 3, 22); }
+AshVal *ash_bi_104_26(AshVal *e, AshVal *a) { (void)e; return ash_unsigned_from_int(ash_int_for_range(a), UINT8_MAX, 2, 21); }
+AshVal *ash_bi_104_27(AshVal *e, AshVal *a) { (void)e; return ash_int_wide((AshWide)a->u.u64); }
+AshVal *ash_bi_104_28(AshVal *e, AshVal *a) { (void)e; return ash_signed_from_int(ash_int_for_range(a), INT16_MIN, INT16_MAX, 3, 22); }
 AshVal *ash_bi_104_29(AshVal *e, AshVal *a) { (void)e; return ash_rt_int(a->u.i64); }
-AshVal *ash_bi_104_30(AshVal *e, AshVal *a) { (void)e; return ash_unsigned_from_int(a->u.i64, UINT16_MAX, 4, 23); }
-AshVal *ash_bi_104_31(AshVal *e, AshVal *a) { (void)e; return ash_rt_int((int64_t)a->u.u64); }
-AshVal *ash_bi_104_32(AshVal *e, AshVal *a) { (void)e; return ash_signed_from_int(a->u.i64, INT64_MIN, INT64_MAX, 7, 24); }
+AshVal *ash_bi_104_30(AshVal *e, AshVal *a) { (void)e; return ash_unsigned_from_int(ash_int_for_range(a), UINT16_MAX, 4, 23); }
+AshVal *ash_bi_104_31(AshVal *e, AshVal *a) { (void)e; return ash_int_wide((AshWide)a->u.u64); }
+AshVal *ash_bi_104_32(AshVal *e, AshVal *a) { (void)e; return ash_signed_from_int(ash_int_for_range(a), INT64_MIN, INT64_MAX, 7, 24); }
 AshVal *ash_bi_104_33(AshVal *e, AshVal *a) { (void)e; return ash_rt_int(a->u.i64); }
-AshVal *ash_bi_104_34(AshVal *e, AshVal *a) { (void)e; return ash_unsigned_from_int(a->u.i64, UINT64_MAX, 8, 25); }
-AshVal *ash_bi_104_35(AshVal *e, AshVal *a) { (void)e; return ash_rt_int((int64_t)a->u.u64); }
-AshVal *ash_bi_104_36(AshVal *e, AshVal *a) { (void)e; return ash_signed_from_int(a->u.i64, INT64_MIN, INT64_MAX, 9, 26); }
+AshVal *ash_bi_104_34(AshVal *e, AshVal *a) { (void)e; return ash_unsigned_from_int(ash_int_for_range(a), UINT64_MAX, 8, 25); }
+AshVal *ash_bi_104_35(AshVal *e, AshVal *a) { (void)e; return ash_int_wide((AshWide)a->u.u64); }
+AshVal *ash_bi_104_36(AshVal *e, AshVal *a) { (void)e; return ash_signed_from_int(ash_int_for_range(a), INT64_MIN, INT64_MAX, 9, 26); }
 AshVal *ash_bi_104_37(AshVal *e, AshVal *a) { (void)e; return ash_rt_int(a->u.i64); }
-AshVal *ash_bi_104_38(AshVal *e, AshVal *a) { (void)e; return ash_unsigned_from_int(a->u.i64, UINT64_MAX, 10, 27); }
-AshVal *ash_bi_104_39(AshVal *e, AshVal *a) { (void)e; return ash_rt_int((int64_t)a->u.u64); }
-AshVal *ash_bi_104_40(AshVal *e, AshVal *a) { (void)e; return ash_signed_from_int(a->u.i64, INT8_MIN, INT8_MAX, 13, 28); }
+AshVal *ash_bi_104_38(AshVal *e, AshVal *a) { (void)e; return ash_unsigned_from_int(ash_int_for_range(a), UINT64_MAX, 10, 27); }
+AshVal *ash_bi_104_39(AshVal *e, AshVal *a) { (void)e; return ash_int_wide((AshWide)a->u.u64); }
+AshVal *ash_bi_104_40(AshVal *e, AshVal *a) { (void)e; return ash_signed_from_int(ash_int_for_range(a), INT8_MIN, INT8_MAX, 13, 28); }
 AshVal *ash_bi_104_41(AshVal *e, AshVal *a) { (void)e; return ash_rt_int(a->u.i64); }
-AshVal *ash_bi_104_42(AshVal *e, AshVal *a) { (void)e; return ash_signed_from_int(a->u.i64, INT64_MIN, INT64_MAX, 14, 29); }
+AshVal *ash_bi_104_42(AshVal *e, AshVal *a) { (void)e; return ash_signed_from_int(ash_int_for_range(a), INT64_MIN, INT64_MAX, 14, 29); }
 AshVal *ash_bi_104_43(AshVal *e, AshVal *a) { (void)e; return ash_rt_int(a->u.i64); }
-AshVal *ash_bi_104_44(AshVal *e, AshVal *a) { (void)e; return ash_unsigned_from_int(a->u.i64, UINT64_MAX, 15, 30); }
-AshVal *ash_bi_104_45(AshVal *e, AshVal *a) { (void)e; return ash_rt_int((int64_t)a->u.u64); }
+AshVal *ash_bi_104_44(AshVal *e, AshVal *a) { (void)e; return ash_unsigned_from_int(ash_int_for_range(a), UINT64_MAX, 15, 30); }
+AshVal *ash_bi_104_45(AshVal *e, AshVal *a) { (void)e; return ash_int_wide((AshWide)a->u.u64); }
+
+static AshVal *ash_machine_outcome(int nominal, int code, AshVal *payload) {
+    if (code != 0) return ash_rt_ctor0(ASH_CTOR_TAG(104, nominal, code));
+    return ash_rt_ctor1(ASH_CTOR_TAG(104, nominal, 0), payload);
+}
+
+static AshVal *ash_machine_signed(AshVal *arg, uint32_t kind, int nominal, int op, bool checked) {
+    AshWide a = arg->u.tuple.elems[0]->u.i64;
+    AshWide b = arg->u.tuple.elems[1]->u.i64;
+    AshWide low = kind == 5 ? INT32_MIN : INT64_MIN;
+    AshWide high = kind == 5 ? INT32_MAX : INT64_MAX;
+    AshWide r = 0;
+    int failure = 0;
+    switch (op) {
+        case 0: r = a + b; break;
+        case 1: r = a - b; break;
+        case 2: r = a * b; break;
+        case 3: case 4:
+            if (b == 0) failure = 1;
+            else if (a == low && b == -1) failure = 2;
+            else r = op == 3 ? a / b : a % b;
+            break;
+        case 5: return ash_rt_scalar_i64(5, a == b);
+        case 6: return ash_rt_scalar_i64(5, a != b);
+        case 7: return ash_rt_scalar_i64(5, a < b);
+        case 8: return ash_rt_scalar_i64(5, a <= b);
+        case 9: return ash_rt_scalar_i64(5, a > b);
+        case 10: return ash_rt_scalar_i64(5, a >= b);
+    }
+    if (r < low || r > high) failure = 2;
+    if (failure != 0 && checked) {
+        if (g_i32_handler != NULL) longjmp(g_i32_handler->env, failure);
+        fprintf(stderr, "ash1_rt: unhandled checked I32 failure\n");
+        exit(1);
+    }
+    if (failure != 0) return ash_machine_outcome(nominal, failure, NULL);
+    AshVal *v = ash_rt_scalar_i64(kind, (int64_t)r);
+    return checked ? v : ash_machine_outcome(nominal, 0, v);
+}
+
+static AshVal *ash_machine_unsigned(AshVal *arg, uint32_t kind, int nominal, int op) {
+    uint64_t a = arg->u.tuple.elems[0]->u.u64;
+    uint64_t b = arg->u.tuple.elems[1]->u.u64;
+    uint64_t r = 0;
+    switch (op) {
+        case 0: r = a + b; break;
+        case 1: r = a - b; break;
+        case 2: r = a * b; break;
+        case 3: case 4:
+            if (b == 0) return ash_machine_outcome(nominal, 1, NULL);
+            r = op == 3 ? a / b : a % b;
+            break;
+        case 5: return ash_rt_scalar_i64(5, a == b);
+        case 6: return ash_rt_scalar_i64(5, a != b);
+        case 7: return ash_rt_scalar_i64(5, a < b);
+        case 8: return ash_rt_scalar_i64(5, a <= b);
+        case 9: return ash_rt_scalar_i64(5, a > b);
+        case 10: return ash_rt_scalar_i64(5, a >= b);
+    }
+    return ash_machine_outcome(nominal, 0, ash_rt_scalar_u64(kind, r));
+}
+
+#define ASH_MACHINE_SIGNED(id, kind, nominal, op, checked) \
+    AshVal *ash_bi_104_##id(AshVal *e, AshVal *a) { (void)e; return ash_machine_signed(a, kind, nominal, op, checked); }
+#define ASH_MACHINE_UNSIGNED(id, kind, nominal, op) \
+    AshVal *ash_bi_104_##id(AshVal *e, AshVal *a) { (void)e; return ash_machine_unsigned(a, kind, nominal, op); }
+
+ASH_MACHINE_SIGNED(46, 5, 17, 3, false)
+ASH_MACHINE_SIGNED(47, 5, 17, 4, false)
+ASH_MACHINE_SIGNED(48, 5, 17, 6, false)
+ASH_MACHINE_SIGNED(49, 5, 17, 7, false)
+ASH_MACHINE_SIGNED(50, 5, 17, 8, false)
+ASH_MACHINE_SIGNED(51, 5, 17, 9, false)
+ASH_MACHINE_SIGNED(52, 5, 17, 10, false)
+ASH_MACHINE_SIGNED(53, 5, 17, 3, true)
+ASH_MACHINE_SIGNED(54, 5, 17, 4, true)
+
+static AshVal *ash_float_from_bits(AshVal *arg, uint32_t kind, int nominal, uint64_t maximum) {
+    AshWide bits = ash_int_for_range(arg);
+    if (bits < 0 || (AshUWide)bits > maximum) return ash_machine_outcome(nominal, 1, NULL);
+    return ash_machine_outcome(nominal, 0, ash_rt_float_bits(kind, (uint64_t)bits));
+}
+
+AshVal *ash_bi_104_55(AshVal *e, AshVal *a) { (void)e; return ash_float_from_bits(a, 11, 31, UINT32_MAX); }
+AshVal *ash_bi_104_56(AshVal *e, AshVal *a) { (void)e; return ash_int_wide((AshWide)a->u.u64); }
+AshVal *ash_bi_104_57(AshVal *e, AshVal *a) { (void)e; return ash_float_from_bits(a, 12, 32, UINT64_MAX); }
+AshVal *ash_bi_104_58(AshVal *e, AshVal *a) { (void)e; return ash_int_wide((AshWide)a->u.u64); }
+
+ASH_MACHINE_SIGNED(59, 7, 33, 0, false)
+ASH_MACHINE_SIGNED(60, 7, 33, 1, false)
+ASH_MACHINE_SIGNED(61, 7, 33, 2, false)
+ASH_MACHINE_SIGNED(62, 7, 33, 3, false)
+ASH_MACHINE_SIGNED(63, 7, 33, 4, false)
+ASH_MACHINE_SIGNED(64, 7, 33, 5, false)
+ASH_MACHINE_SIGNED(65, 7, 33, 6, false)
+ASH_MACHINE_SIGNED(66, 7, 33, 7, false)
+ASH_MACHINE_SIGNED(67, 7, 33, 8, false)
+ASH_MACHINE_SIGNED(68, 7, 33, 9, false)
+ASH_MACHINE_SIGNED(69, 7, 33, 10, false)
+
+ASH_MACHINE_UNSIGNED(70, 8, 34, 0)
+ASH_MACHINE_UNSIGNED(71, 8, 34, 1)
+ASH_MACHINE_UNSIGNED(72, 8, 34, 2)
+ASH_MACHINE_UNSIGNED(73, 8, 34, 3)
+ASH_MACHINE_UNSIGNED(74, 8, 34, 4)
+ASH_MACHINE_UNSIGNED(75, 8, 34, 5)
+ASH_MACHINE_UNSIGNED(76, 8, 34, 6)
+ASH_MACHINE_UNSIGNED(77, 8, 34, 7)
+ASH_MACHINE_UNSIGNED(78, 8, 34, 8)
+ASH_MACHINE_UNSIGNED(79, 8, 34, 9)
+ASH_MACHINE_UNSIGNED(80, 8, 34, 10)
+
+ASH_MACHINE_SIGNED(81, 14, 35, 0, false)
+ASH_MACHINE_SIGNED(82, 14, 35, 1, false)
+ASH_MACHINE_SIGNED(83, 14, 35, 2, false)
+ASH_MACHINE_SIGNED(84, 14, 35, 3, false)
+ASH_MACHINE_SIGNED(85, 14, 35, 4, false)
+ASH_MACHINE_SIGNED(86, 14, 35, 5, false)
+ASH_MACHINE_SIGNED(87, 14, 35, 6, false)
+ASH_MACHINE_SIGNED(88, 14, 35, 7, false)
+ASH_MACHINE_SIGNED(89, 14, 35, 8, false)
+ASH_MACHINE_SIGNED(90, 14, 35, 9, false)
+ASH_MACHINE_SIGNED(91, 14, 35, 10, false)
+
+ASH_MACHINE_UNSIGNED(92, 15, 36, 0)
+ASH_MACHINE_UNSIGNED(93, 15, 36, 1)
+ASH_MACHINE_UNSIGNED(94, 15, 36, 2)
+ASH_MACHINE_UNSIGNED(95, 15, 36, 3)
+ASH_MACHINE_UNSIGNED(96, 15, 36, 4)
+ASH_MACHINE_UNSIGNED(97, 15, 36, 5)
+ASH_MACHINE_UNSIGNED(98, 15, 36, 6)
+ASH_MACHINE_UNSIGNED(99, 15, 36, 7)
+ASH_MACHINE_UNSIGNED(100, 15, 36, 8)
+ASH_MACHINE_UNSIGNED(101, 15, 36, 9)
+ASH_MACHINE_UNSIGNED(102, 15, 36, 10)
+
+#undef ASH_MACHINE_SIGNED
+#undef ASH_MACHINE_UNSIGNED
 
 /* --- Standalone value formatting and entry driver --- */
 static const AshCtorMeta *lookup_ctor_meta(int64_t cid, const AshCtorMeta *ctors, size_t count) {
@@ -1305,6 +1728,233 @@ static AshVal *unwrap_newtype(AshVal *v, const AshCtorMeta *ctors, size_t count)
     return v;
 }
 
+static void print_wide(AshWide n) {
+    char text[41];
+    char *tail = text + sizeof text;
+    *--tail = '\0';
+    AshUWide amount = (AshUWide)n;
+    if (n < 0) amount = 0 - amount;
+    do {
+        *--tail = (char)('0' + amount % 10);
+        amount /= 10;
+    } while (amount);
+    if (n < 0) *--tail = '-';
+    fputs(tail, stdout);
+}
+
+static void print_int(const AshVal *v) {
+    if (!ash_int_is_big(v)) {
+        print_wide(ash_int_inline(v));
+        return;
+    }
+    AshIntDigits digits;
+    ash_int_digits(v, &digits);
+    uint32_t *scratch = ash_int_scratch(digits.count);
+    memcpy(scratch, digits.data, digits.count * sizeof *scratch);
+    /* A 32-bit binary limb has fewer than ten decimal digits. Two
+     * base-1e9 groups per limb suffice for the decimal representation. */
+    uint32_t *groups = ash_int_scratch(digits.count * 2);
+    size_t count = digits.count, used = 0;
+    while (count) {
+        uint64_t remainder = 0;
+        for (size_t i = count; i > 0; --i) {
+            uint64_t amount = (remainder << 32) | scratch[i - 1];
+            scratch[i - 1] = (uint32_t)(amount / UINT32_C(1000000000));
+            remainder = amount % UINT32_C(1000000000);
+        }
+        groups[used++] = (uint32_t)remainder;
+        count = ash_digits_trim(scratch, count);
+    }
+    if (digits.negative) putchar('-');
+    printf("%" PRIu32, groups[--used]);
+    while (used) printf("%09" PRIu32, groups[--used]);
+    free(groups);
+    free(scratch);
+}
+
+/* Rust's shortest display chooses the upper decimal on an exact midpoint.
+ * libc rounds even. Test the midpoint from the exact binary significand.
+ */
+static bool ash_decimal_midpoint(uint64_t magnitude, unsigned mantissa, unsigned exp_bits,
+                             int decimal_power) {
+    uint64_t significand = magnitude & ((UINT64_C(1) << mantissa) - 1);
+    int exponent = (int)(magnitude >> mantissa);
+    if (exponent != 0)
+        significand |= UINT64_C(1) << mantissa;
+    else
+        exponent = 1;
+    exponent -= ((1 << (exp_bits - 1)) - 1) + (int)mantissa;
+    if (exponent + (int)__builtin_ctzll(significand) != decimal_power - 1)
+        return false;
+    for (int i = 0; i < decimal_power; ++i) {
+        if (significand % 5 != 0)
+            return false;
+        significand /= 5;
+    }
+    return true;
+}
+
+static bool ash_matches_float(const char *decimal, double value, bool binary32) {
+    double parsed = binary32 ? strtof(decimal, NULL) : strtod(decimal, NULL);
+    return parsed == value;
+}
+
+/* Move to the adjacent decimal at the same significant-digit count. */
+static bool ash_adjacent_decimal(const char *decimal, int step, char *output, size_t capacity) {
+    const char *exp = strchr(decimal, 'e');
+    unsigned precision = 0;
+    uint64_t coefficient = 0;
+    uint64_t limit = 1;
+    for (const char *digit = decimal; digit < exp; ++digit) {
+        if (*digit != '.') {
+            coefficient = 10 * coefficient + (unsigned)(*digit - '0');
+            limit *= 10;
+            ++precision;
+        }
+    }
+    int exponent = (int)strtol(exp + 1, NULL, 10);
+    if (step > 0) {
+        if (++coefficient == limit) {
+            coefficient /= 10;
+            ++exponent;
+        }
+    } else if (--coefficient < limit / 10) {
+        coefficient = limit - 1;
+        --exponent;
+    }
+    char digits[18];
+    int count = snprintf(digits, sizeof digits, "%" PRIu64, coefficient);
+    if (count != (int)precision)
+        return false;
+    int written = precision == 1
+        ? snprintf(output, capacity, "%ce%d", digits[0], exponent)
+        : snprintf(output, capacity, "%c.%se%d", digits[0], digits + 1, exponent);
+    return written >= 0 && (size_t)written < capacity;
+}
+
+static int ash_write_float(FILE *stream, uint64_t bits, bool binary32) {
+    unsigned mantissa = binary32 ? 23 : 52;
+    unsigned exponent_bits = binary32 ? 8 : 11;
+    bool negative = (bits >> (mantissa + exponent_bits)) != 0;
+    uint64_t fraction_mask = (UINT64_C(1) << mantissa) - 1;
+    uint64_t exponent_mask = (UINT64_C(1) << exponent_bits) - 1;
+    uint64_t magnitude = bits & ((UINT64_C(1) << (mantissa + exponent_bits)) - 1);
+    if ((magnitude >> mantissa) == exponent_mask) {
+        const char *value = (magnitude & fraction_mask) ? "NaN" : (negative ? "-inf" : "inf");
+        return fputs(value, stream) >= 0;
+    }
+    if (magnitude == 0)
+        return fputs(negative ? "-0.0" : "0.0", stream) >= 0;
+
+    double value;
+    if (binary32) {
+        uint32_t narrow = (uint32_t)magnitude;
+        float input;
+        memcpy(&input, &narrow, sizeof input);
+        value = input;
+    } else {
+        memcpy(&value, &magnitude, sizeof value);
+    }
+    char buffer[32];
+    unsigned maximum = binary32 ? 9 : 17;
+    unsigned precision = 1;
+    for (; precision <= maximum; ++precision) {
+        int written = snprintf(buffer, sizeof buffer, "%.*e", (int)precision - 1, value);
+        if (written < 0 || (size_t)written >= sizeof buffer)
+            return 0;
+        char neighbor[sizeof buffer];
+        if (ash_matches_float(buffer, value, binary32)) {
+            int exponent = (int)strtol(strchr(buffer, 'e') + 1, NULL, 10);
+            if (ash_decimal_midpoint(magnitude, mantissa, exponent_bits, exponent - (int)precision + 1)
+                && strtold(buffer, NULL) < (long double)value
+                && ash_adjacent_decimal(buffer, 1, neighbor, sizeof neighbor)
+                && ash_matches_float(neighbor, value, binary32))
+                memcpy(buffer, neighbor, sizeof buffer);
+            break;
+        }
+        /* Near a binary power the rounding interval can be asymmetric.
+         * The closest decimal can miss its shorter side.
+         */
+        if ((ash_adjacent_decimal(buffer, 1, neighbor, sizeof neighbor)
+             && ash_matches_float(neighbor, value, binary32))
+            || (ash_adjacent_decimal(buffer, -1, neighbor, sizeof neighbor)
+                && ash_matches_float(neighbor, value, binary32))) {
+            memcpy(buffer, neighbor, sizeof buffer);
+            break;
+        }
+    }
+    if (precision > maximum)
+        return 0;
+
+    char *exp = strchr(buffer, 'e');
+    int exponent = (int)strtol(exp + 1, NULL, 10);
+    if (negative && fputc('-', stream) == EOF)
+        return 0;
+    if (value < (binary32 ? (double)1e-4f : 1e-4) || value >= (binary32 ? (double)1e16f : 1e16)) {
+        *exp = '\0';
+        return fprintf(stream, "%se%d", buffer, exponent) >= 0;
+    }
+
+    char digits[17];
+    int count = 0;
+    for (char *cursor = buffer; cursor < exp; ++cursor) {
+        if (*cursor != '.')
+            digits[count++] = *cursor;
+    }
+    int decimal = exponent + 1;
+    if (decimal <= 0) {
+        if (fputs("0.", stream) < 0)
+            return 0;
+        for (int zero = decimal; zero < 0; ++zero) {
+            if (fputc('0', stream) == EOF)
+                return 0;
+        }
+    }
+    for (int i = 0; i < count || i < decimal; ++i) {
+        if (i == decimal && decimal > 0 && fputc('.', stream) == EOF)
+            return 0;
+        if (fputc(i < count ? digits[i] : '0', stream) == EOF)
+            return 0;
+    }
+    return decimal < count || fputs(".0", stream) >= 0;
+}
+
+/* Match the Stage-0 scalar observation and restore the caller's environment. */
+static void print_float(AshVal *v) {
+    int previous_errno = errno;
+    locale_t numeric = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
+    if (numeric == (locale_t)0) {
+        fputs("ash1_rt: could not create numeric locale\n", stderr);
+        exit(1);
+    }
+    locale_t previous = uselocale(numeric);
+    if (previous == (locale_t)0) {
+        freelocale(numeric);
+        fputs("ash1_rt: could not use numeric locale\n", stderr);
+        exit(1);
+    }
+    unsigned int simd;
+    unsigned char x87[28];
+    unsigned short control;
+    __asm__ volatile("stmxcsr %0" : "=m"(simd));
+    __asm__ volatile("fnstenv %0" : "=m"(x87));
+    memcpy(&control, x87, sizeof control);
+    unsigned int nearest = (simd & ~0xe040U) | 0x1f80U;
+    unsigned short nearest_x87 = (unsigned short)((control & ~0x0f00U) | 0x033fU);
+    __asm__ volatile("ldmxcsr %0" :: "m"(nearest) : "memory");
+    __asm__ volatile("fldcw %0" :: "m"(nearest_x87) : "memory");
+    int written = ash_write_float(stdout, v->u.u64, v->sub == 11);
+    __asm__ volatile("fldenv %0" :: "m"(x87) : "memory");
+    __asm__ volatile("ldmxcsr %0" :: "m"(simd) : "memory");
+    uselocale(previous);
+    freelocale(numeric);
+    errno = previous_errno;
+    if (!written) {
+        fputs("ash1_rt: could not write floating-point result\n", stderr);
+        exit(1);
+    }
+}
+
 static void print_val(AshVal *v, const AshCtorMeta *ctors, size_t count) {
     switch ((AshTag)v->tag) {
         case ASH_UNIT:
@@ -1314,10 +1964,10 @@ static void print_val(AshVal *v, const AshCtorMeta *ctors, size_t count) {
             fputs(v->sub ? "true" : "false", stdout);
             break;
         case ASH_INT:
-            printf("%" PRId64, v->u.i64);
+            print_int(v);
             break;
         case ASH_FLOAT:
-            printf("%g", v->u.f64);
+            print_float(v);
             break;
         case ASH_STRING:
             print_escaped_string(v->u.bytes.data, v->u.bytes.len);

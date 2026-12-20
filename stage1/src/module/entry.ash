@@ -45,6 +45,7 @@ entry_result_open ty = match ty {
         None => entry_types_open(Cons(dom, Cons(cod, effect_argument_types(effects))))
     }
     T.TyTrace(atoms) => trace_open(atoms)
+    T.TyDimension(terms) => dimension_open(terms)
     _ => false
 }
 
@@ -52,6 +53,13 @@ trace_open : List<T.TraceAtom> -> Bool
 trace_open atoms = match atoms {
     Nil => false
     Cons(T.TraceEvent(_), rest) => trace_open(rest)
+    Cons(_, _) => true
+}
+
+dimension_open : List<(T.DimensionAtom, Int)> -> Bool
+dimension_open terms = match terms {
+    Nil => false
+    Cons((T.DimensionUnit(_), _), rest) => dimension_open(rest)
     Cons(_, _) => true
 }
 
