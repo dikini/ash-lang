@@ -349,6 +349,9 @@ and exclusions remain at their linked owners.
 
 ### Downstream type-system and resource exploration
 
+- [DN-0102: Algebras as static values](DN-0102-algebras-as-static-values.md)
+  compares ordinary library algebras, the extended Boom hierarchy, static
+  values, index conversion, inference and singleton witnesses in a thought experiment.
 - [DN-0101: Interpreted resource judgment and composition laws](DN-0101-interpreted-resource-judgment-and-composition-laws.md)
   formalizes exact context composition, world-relative validity and conditional
   computation laws, and tests them against the six foundations in DN-0100.
