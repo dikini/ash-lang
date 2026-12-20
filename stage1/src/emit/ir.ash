@@ -25,6 +25,7 @@ pub type CAbiTy =
     | AbiPtr
     | AbiBytesArg
     | AbiBytesRet
+    | AbiAddrPair
 
 /// Structural class of a `CAbiTy` for ABI marshaling.
 pub type CAbiClass =
@@ -76,15 +77,20 @@ abi_ty_llvm t = match t {
     AbiPtr => "ptr"
     AbiBytesArg => "ptr"
     AbiBytesRet => "{ ptr, i64 }"
+    AbiAddrPair => "{ ptr, ptr }"
 }
 
 /// Maps a semantic Ash type in a foreign parameter (`is_ret = false`) or return (`is_ret = true`) slot to `CAbiTy`.
 pub classify_foreign_ty : (T.Ty, Bool) -> CAbiTy
-classify_foreign_ty (ty, is_ret) = match ty {
+classify_foreign_ty (ty, is_ret) = match T.unqualify_ty(ty) {
     T.TyPrim(A.PrimUnit) => AbiVoid
     T.TyPrim(A.PrimBytes) => match is_ret {
         true => AbiBytesRet
         false => AbiBytesArg
+    }
+    T.TyTuple(Cons(_, Cons(_, Nil))) => match is_ret {
+        true => AbiAddrPair
+        false => AbiPtr
     }
     T.TyNominal(ID.NominalId(ID.ModuleId(mid), ord, _), _) => match I.equal((mid, 104)) {
         true => classify_machine_ord(ord)

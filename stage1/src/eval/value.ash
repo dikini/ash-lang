@@ -80,6 +80,7 @@ pub type RecFunction = RecFunction(ID.BinderId, String, C.CoreExpr)
 pub type Env = Env(List<(ID.BinderId, RuntimeValue)>)
     | GlobalEnv(Map.IntMap<Map.IntMap<RuntimeValue>>)
     | RecursiveEnv(List<(ID.BinderId, RuntimeValue)>, Env, Map.IntMap<Map.IntMap<RecFunction>>)
+    | ScopeEnv(ID.NominalId, Int, Env)
 
 pub type SyntaxOriginKind = CallerOrigin
     | DefinitionOrigin
@@ -131,6 +132,7 @@ pub env_extend : (Env, ID.BinderId, RuntimeValue) -> Env
 env_extend (Env(entries), bid, val) = Env(Cons((bid, val), entries))
 env_extend (GlobalEnv(entries), bid, val) = GlobalEnv(index_insert((bid, val, entries)))
 env_extend (RecursiveEnv(locals, base, recurs), bid, val) = RecursiveEnv(Cons((bid, val), locals), base, recurs)
+env_extend (ScopeEnv(sid, activation, base), bid, val) = ScopeEnv(sid, activation, env_extend((base, bid, val)))
 
 pub env_extend_many : (Env, List<(ID.BinderId, RuntimeValue)>) -> Env
 env_extend_many (env, binds) = match binds {
@@ -160,6 +162,16 @@ env_lookup (RecursiveEnv(locals, base, recurs), bid) = match lookup_entries((bid
     Some(value) => Some(value)
     None => lookup_recursive((bid, base, recurs))
 }
+env_lookup (ScopeEnv(_, _, base), bid) = env_lookup((base, bid))
+
+/// Retrieve the nearest activation in an immutable lexical environment.
+pub scope_activation : (Env, ID.NominalId) -> Option<Int>
+scope_activation (ScopeEnv(sid, activation, base), sought) = match ID.nominal_id_equal((sid, sought)) {
+    true => Some(activation)
+    false => scope_activation((base, sought))
+}
+scope_activation (RecursiveEnv(_, base, _), sought) = scope_activation((base, sought))
+scope_activation (_, _) = None
 
 lookup_recursive : (ID.BinderId, Env, Map.IntMap<Map.IntMap<RecFunction>>) -> Option<RuntimeValue>
 lookup_recursive (bid, base, recurs) = match index_lookup((bid, recurs)) {

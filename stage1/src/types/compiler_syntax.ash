@@ -4,6 +4,7 @@ import @std.core.option (Option, None, Some)
 import @std.data.list (List, Nil, Cons)
 import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
+import @stage1.types.qual as Q
 import @stage1.core.core as C
 
 pub ops_row : Unit -> T.EffectRowTy
@@ -97,7 +98,7 @@ function_type (inputs, output) = {
         Some(ty) => ty
         None => T.ty_unit ()
     }
-    T.TyFun(domain, field_type(output), ops_row ())
+    T.TyFun(domain, field_type(output), ops_row (), Q.empty_authority ())
 }
 
 pub scheme : Int -> Option<T.Scheme>

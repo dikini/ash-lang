@@ -2354,7 +2354,7 @@ fn rejects_missing_and_redundant_structured_match_arms() {
 
 #[test]
 fn oversized_unchecked_match_maps_coverage_exhaustion_to_resource() {
-    const WIDTH: u32 = 800;
+    const WIDTH: u32 = (ash::pattern::USEFULNESS_WORK_LIMIT.isqrt() * 4 / 5) as u32;
     let file = source(&"x".repeat(WIDTH as usize + 1));
     let origin = whole_origin(&file);
     let nominal = NominalTypeId::new(file.id(), 0);

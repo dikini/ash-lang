@@ -10,6 +10,7 @@ import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.resolve.resolved as R
 import @stage1.types.ty as T
+import @stage1.types.qual as Q
 import @stage1.types.env as E
 import @stage1.types.unify as U
 import @stage1.core.core as C
@@ -124,7 +125,7 @@ classify_nominal_slot (nid, args, foreign_abstracts) = match is_canonical_addres
 }
 
 classify_slot : (T.Ty, List<ID.NominalId>) -> ForeignSlotClass
-classify_slot (ty, foreign_abstracts) = match ty {
+classify_slot (ty, foreign_abstracts) = match T.unqualify_ty(ty) {
     T.TyPrim(A.PrimUnit) => SlotUnit
     T.TyPrim(A.PrimBytes) => SlotBytes
     T.TyNominal(nid, args) => classify_nominal_slot((nid, args, foreign_abstracts))
@@ -141,7 +142,7 @@ all_domain_tuple_slots_valid (elems, has_scopes, foreign_abstracts) = match elem
 }
 
 pub is_valid_foreign_domain : (T.Ty, Bool, List<ID.NominalId>) -> Bool
-is_valid_foreign_domain (dom, has_scopes, foreign_abstracts) = match dom {
+is_valid_foreign_domain (dom, has_scopes, foreign_abstracts) = match T.unqualify_ty(dom) {
     T.TyTuple(elems) => match elems {
         Nil => false
         Cons(_, _) => all_domain_tuple_slots_valid((elems, has_scopes, foreign_abstracts))
@@ -156,7 +157,7 @@ is_address_slot : (T.Ty, List<ID.NominalId>) -> Bool
 is_address_slot (ty, foreign_abstracts) = slot_class_equal((classify_slot((ty, foreign_abstracts)), SlotAddress))
 
 pub is_valid_foreign_result : (T.Ty, Bool, List<ID.NominalId>) -> Bool
-is_valid_foreign_result (res, has_scopes, foreign_abstracts) = match res {
+is_valid_foreign_result (res, has_scopes, foreign_abstracts) = match T.unqualify_ty(res) {
     T.TyTuple(Cons(a, Cons(b, Nil))) => match is_address_slot((a, foreign_abstracts)) {
         true => is_address_slot((b, foreign_abstracts))
         false => false
@@ -252,9 +253,9 @@ check_one_symbol (sym, seen_names, foreign_abstracts) = {
         true => d0
         false => Cons(mk_foreign_diag((sp, "Foreign symbol link name must be nonempty and NUL-free")), d0)
     }
-    let d2 = match tvs {
-        Nil => d1
-        _ => Cons(mk_foreign_diag((sp, "Scoped foreign symbols require checked foreign-abstract support")), d1)
+    let d2 = match all_scope_params(tvs) {
+        true => d1
+        false => Cons(mk_foreign_diag((sp, "Foreign symbol type parameters must have kind Scope")), d1)
     }
     let (qual_cs, ty) = U.split_resolved_qualified(rty)
     match qual_cs {
@@ -265,16 +266,23 @@ check_one_symbol (sym, seen_names, foreign_abstracts) = {
 
 check_symbol_type : (T.Ty, Bool, List<ID.NominalId>, ByteSpan, List<T.TypeDiagnostic>) -> List<T.TypeDiagnostic>
 check_symbol_type (ty, has_scopes, foreign_abstracts, sp, acc) = match ty {
-    T.TyFun(dom, res, row) => {
+    T.TyFun(dom, res, row, auth) => {
+        let restricted = match has_scopes {
+            true => true
+            false => match Q.is_empty_authority(auth) {
+                true => false
+                false => true
+            }
+        }
         let d1 = match is_empty_effect_row(row) {
             true => acc
             false => Cons(mk_foreign_diag((sp, "Foreign symbol signature must have an empty effect row")), acc)
         }
-        let d2 = match is_valid_foreign_domain((dom, has_scopes, foreign_abstracts)) {
+        let d2 = match is_valid_foreign_domain((dom, restricted, foreign_abstracts)) {
             true => d1
             false => Cons(mk_foreign_diag((sp, "Unsupported foreign symbol domain slot")), d1)
         }
-        match is_valid_foreign_result((res, has_scopes, foreign_abstracts)) {
+        match is_valid_foreign_result((res, restricted, foreign_abstracts)) {
             true => d2
             false => Cons(mk_foreign_diag((sp, "Unsupported foreign symbol result slot")), d2)
         }
@@ -311,15 +319,16 @@ tvs_to_args tvs = match tvs {
 /// Computes the callable function scheme `Domain -> Result ! {Sym<Scope...>}` for a foreign symbol.
 pub symbol_callable_scheme : (ID.EffectId, List<ID.TypeVarRecord>, R.ResolvedType) -> (T.Scheme, T.Ty, T.Ty, T.Ty)
 symbol_callable_scheme (eid, tvs, rty) = {
-    let (_, body_ty) = U.split_resolved_qualified(rty)
+    let (_, declared_ty) = U.split_resolved_qualified(rty)
+    let body_ty = U.form_authority_type((tvs, declared_ty))
     let eff_row = T.EffectRowTy(Cons(T.EffectInstanceTy(eid, tvs_to_args(tvs)), Nil), None)
     match body_ty {
-        T.TyFun(dom, res, _) => {
-            let fn_ty = T.TyFun(dom, res, eff_row)
+        T.TyFun(dom, res, _, auth) => {
+            let fn_ty = T.TyFun(dom, res, eff_row, auth)
             (T.Scheme(tvs, Nil, fn_ty), dom, res, fn_ty)
         }
         _ => {
-            let fn_ty = T.TyFun(T.ty_unit (), T.ty_unit (), eff_row)
+            let fn_ty = T.TyFun(T.ty_unit (), T.ty_unit (), eff_row, Q.empty_authority ())
             (T.Scheme(tvs, Nil, fn_ty), T.ty_unit (), T.ty_unit (), fn_ty)
         }
     }
@@ -345,7 +354,7 @@ lower_foreign_callables (st, syms, acc) = match syms {
                 let st2 = E.mark_effectful(st1)
                 let prov = C.CoreProvenance(sp, C.OriginSynthetic)
                 let arg_var = C.CExprVal(C.CValVar(param_bid, dom, prov))
-                let req = C.CExprOp(C.OpForeignRequest(eid, ID.OperationId(eid, 0), arg_var), res, prov)
+                let req = C.CExprOp(C.OpForeignRequest(eid, tvs_to_args(tvs), ID.OperationId(eid, 0), arg_var), res, prov)
                 let lam = C.CExprVal(C.CValLambda(param_bid, "arg", dom, req, fn_ty, prov))
                 let cg = C.CoreGlobal(bid, cname, sch, lam, false, prov)
                 lower_foreign_callables((st2, rest, Cons(cg, acc)))
@@ -367,9 +376,13 @@ collect_symbols : (String, List<R.ResolvedForeignSymbol>, List<C.CoreForeignSymb
 collect_symbols (profile, syms, acc) = match syms {
     Nil => acc
     Cons(R.ResolvedForeignSymbol(eid, name, tvs, rty, link, _, sp), rest) => {
-        let (_, dom, res, _) = symbol_callable_scheme((eid, tvs, rty))
+        let (_, dom, res, fn_ty) = symbol_callable_scheme((eid, tvs, rty))
+        let auth = match fn_ty {
+            T.TyFun(_, _, _, a) => a
+            _ => Q.empty_authority ()
+        }
         let prov = C.CoreProvenance(sp, C.OriginExpr)
-        let item = C.CoreForeignSymbol(eid, name, profile, link, dom, res, prov)
+        let item = C.CoreForeignSymbol(eid, name, profile, link, tvs, dom, res, auth, prov)
         collect_symbols((profile, rest, Cons(item, acc)))
     }
 }
@@ -386,7 +399,7 @@ pub lookup_foreign_symbol : (ID.EffectId, List<C.CoreForeignSymbol>) -> Option<C
 lookup_foreign_symbol (eid, symbols) = match symbols {
     Nil => None
     Cons(sym, rest) => {
-        let C.CoreForeignSymbol(other, _, _, _, _, _, _) = sym
+        let C.CoreForeignSymbol(other, _, _, _, _, _, _, _, _) = sym
         match ID.effect_id_equal((eid, other)) {
             true => Some(sym)
             false => lookup_foreign_symbol((eid, rest))

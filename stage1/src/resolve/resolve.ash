@@ -83,14 +83,14 @@ allocate_one_decl (decl, env, c) = match decl {
         let diag = R.ResolveDiagnostic("resolve.unexpanded-syntax", sp, Nil, "Derive syntax must be expanded before resolution")
         (PreOther(decl), E.add_diag((env, diag)), c)
     }
-    A.DeclType(_, name, params, ctors, _, _) => alloc_type_decl((decl, name, params, ctors, env, c))
-    A.DeclNewtype(_, name, params, ctor_name, _, _, _) => alloc_newtype_decl((decl, name, params, ctor_name, env, c))
+    A.DeclType(_, _, name, params, ctors, _, _) => alloc_type_decl((decl, name, params, ctors, env, c))
+    A.DeclNewtype(_, _, name, params, ctor_name, _, _, _) => alloc_newtype_decl((decl, name, params, ctor_name, env, c))
     A.DeclInterface(_, name, params, _, _, methods, _, _) => alloc_interface_decl((decl, name, params, methods, env, c))
     A.DeclEffect(_, name, params, _, _, _) => alloc_effect_decl((decl, name, params, env, c))
     A.DeclImpl(_, _, _, _, _, _, _, _) => alloc_impl_decl((decl, env, c))
     A.DeclGlobal(_, _, name, _, _, _, _, _, _, _) => alloc_global_decl((decl, name, env, c))
     A.DeclForeignLibrary(_, _, members, _) => alloc_foreign_library((decl, members, env, c))
-    A.DeclForeignAbstract(_, name, params, _) => alloc_foreign_abstract((decl, name, params, env, c))
+    A.DeclForeignAbstract(_, _, name, params, _, _) => alloc_foreign_abstract((decl, name, params, env, c))
     A.DeclIndex(_, name, is_event, _) => alloc_index_decl((decl, name, is_event, env, c))
     A.DeclLaw(_, name, _, _, _, _) => alloc_law_decl((decl, name, env, c))
     A.DeclLawProof(_, _, _, _, _, _) => (PreLawProof(decl), env, c)
@@ -264,14 +264,14 @@ resolve_one_pre_decl (pd, env, c) = match pd {
 
 resolve_type_decl : (A.Decl, ID.NominalId, List<ID.ConstructorId>, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
 resolve_type_decl (decl, nid, cids, env, c) = match decl {
-    A.DeclType(vis, sn, params, ctors, _, sp) => {
+    A.DeclType(vis, usage, sn, params, ctors, _, sp) => {
         let A.SpannedName(w, _, _) = sn
         let saved_ty = E.snapshot_types(env)
         let saved_tm = E.snapshot_terms(env)
         let (tv_recs, env1) = RT.bind_explicit_params((env, params, Nil))
         let (rctors, env2) = resolve_ctors((ctors, cids, env1, Nil))
         let env3 = E.restore_scopes((env2, saved_ty, saved_tm))
-        (R.RDeclType(vis, nid, w, tv_recs, reverse(rctors), sp), env3, c)
+        (R.RDeclType(vis, usage, nid, w, tv_recs, reverse(rctors), sp), env3, c)
     }
     _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
 }
@@ -292,14 +292,14 @@ resolve_ctors (ctors, cids, env, acc) = match ctors {
 
 resolve_newtype_decl : (A.Decl, ID.NominalId, ID.ConstructorId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
 resolve_newtype_decl (decl, nid, cid, env, c) = match decl {
-    A.DeclNewtype(vis, sn, params, _, repr, _, sp) => {
+    A.DeclNewtype(vis, usage, sn, params, _, repr, _, sp) => {
         let A.SpannedName(w, _, _) = sn
         let saved_ty = E.snapshot_types(env)
         let saved_tm = E.snapshot_terms(env)
         let (tv_recs, env1) = RT.bind_explicit_params((env, params, Nil))
         let (rrepr, _, env2) = RT.resolve_type((env1, repr, "resolve.unknown-type"))
         let env3 = E.restore_scopes((env2, saved_ty, saved_tm))
-        (R.RDeclNewtype(vis, nid, cid, w, tv_recs, rrepr, sp), env3, c)
+        (R.RDeclNewtype(vis, usage, nid, cid, w, tv_recs, rrepr, sp), env3, c)
     }
     _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
 }
@@ -431,7 +431,8 @@ resolve_impl_decl (decl, impl_id, env, c) = match decl {
             true => RT.bind_explicit_params((env, params, Nil))
             false => RT.bind_implicit_impl_params((env, head))
         }
-        let (rhead, head_used, env2) = RT.resolve_interface_app((env1, head, "resolve.unknown-type"))
+        let checked_env = RT.check_impl_qualifications((env1, Cons(head, prereqs)))
+        let (rhead, head_used, env2) = RT.resolve_interface_app((checked_env, head, "resolve.unknown-type"))
         let env3 = match has_exp {
             true => RT.check_unused_params((env2, tv_recs, head_used))
             false => env2
@@ -530,7 +531,7 @@ resolve_fixed_effect_contract (env, contract) = {
         None => (None, Nil, env)
         Some(ans_ty) => {
             let (rslots, u1, env1) = resolve_fixed_slots((env, slots, Nil, Nil))
-            let (rans, u2, env2) = RT.resolve_fixed_handler_type((env1, ans_ty))
+            let (rans, u2, env2) = RT.resolve_type((env1, ans_ty, "resolve.unknown-type"))
             (Some(R.ResolvedFixedEffectContract(reverse(rslots), rans)), append((u1, u2)), env2)
         }
     }
@@ -542,7 +543,7 @@ resolve_fixed_slots (env, slots, acc, used) = match slots {
     Cons(slot, rest) => {
         let A.FixedEffectSlot(inst, hty, ssp) = slot
         let (rinsts, u1, env1) = RT.resolve_effect_instances((env, Cons(inst, Nil), "resolve.unknown-type", Nil, Nil))
-        let (rhty, u2, env2) = RT.resolve_fixed_handler_type((env1, hty))
+        let (rhty, u2, env2) = RT.resolve_type((env1, hty, "resolve.unknown-type"))
         let u_all = append((used, append((u1, u2))))
         match rinsts {
             Cons(rinst, _) => resolve_fixed_slots((env2, rest, Cons(R.ResolvedFixedEffectSlot(rinst, rhty, ssp), acc), u_all))
@@ -606,13 +607,14 @@ resolve_foreign_library_decl (decl, sym_ids, env, c) = match decl {
 
 resolve_foreign_abstract_decl : (A.Decl, ID.NominalId, E.ResolveEnv, Counters) -> (R.ResolvedDecl, E.ResolveEnv, Counters)
 resolve_foreign_abstract_decl (decl, nid, env, c) = match decl {
-    A.DeclForeignAbstract(vis, sn, params, sp) => {
+    A.DeclForeignAbstract(vis, usage, sn, params, repr, sp) => {
         let A.SpannedName(w, _, _) = sn
         let saved_ty = E.snapshot_types(env)
         let saved_tm = E.snapshot_terms(env)
         let (tv_recs, env1) = RT.bind_explicit_params((env, params, Nil))
-        let env2 = E.restore_scopes((env1, saved_ty, saved_tm))
-        (R.RDeclForeignAbstract(vis, nid, w, tv_recs, sp), env2, c)
+        let (rrepr, _, env2) = RT.resolve_type((env1, repr, "resolve.unknown-type"))
+        let env3 = E.restore_scopes((env2, saved_ty, saved_tm))
+        (R.RDeclForeignAbstract(vis, usage, nid, w, tv_recs, rrepr, sp), env3, c)
     }
     _ => (R.RDeclOther(ByteSpan(0, 0)), env, c)
 }

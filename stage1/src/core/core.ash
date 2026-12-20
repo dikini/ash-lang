@@ -5,6 +5,7 @@ import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
+import @stage1.types.qual as Q
 
 /// Closed Core dialect selector (AD-0007).
 /// `DialectPure` rejects all effect operation nodes at independent validation.
@@ -27,7 +28,8 @@ pub type CoreProvenance = CoreProvenance(ByteSpan, CoreOrigin)
 /// Typed operation-family boundary isolating effect operations from pure Core syntax (AD-0007).
 pub type CoreOpFamily =
     OpEffectRequest(ID.EffectId, List<T.Ty>, ID.OperationId, Option<CoreExpr>)
-    | OpForeignRequest(ID.EffectId, ID.OperationId, CoreExpr)
+    | OpForeignRequest(ID.EffectId, List<T.Ty>, ID.OperationId, CoreExpr)
+    | OpNativeInterpret(List<T.EffectInstanceTy>, CoreExpr)
 
 /// Typed Core pattern; every node exposes its structural type and provenance.
 pub type CorePattern =
@@ -88,13 +90,16 @@ global_fields (CoreGlobal(bid, name, sch, body, ua, prov)) = GlobalFields(bid, n
 global_fields (CoreImplementationMethod(_, global)) = global_fields(global)
 
 /// Authenticated passive foreign symbol, retained across linking.
-pub type CoreForeignSymbol = CoreForeignSymbol(ID.EffectId, String, String, String, T.Ty, T.Ty, CoreProvenance)
+pub type CoreForeignSymbol = CoreForeignSymbol(ID.EffectId, String, String, String, List<ID.TypeVarRecord>, T.Ty, T.Ty, Q.AuthorityContract, CoreProvenance)
+
+/// Authenticated nominal qualification declaration, including hidden payload representations.
+pub type CoreNominalMeta = CoreNominalMeta(ID.NominalId, Q.ValueUsage, List<ID.TypeVarRecord>, List<T.Ty>, Option<T.Ty>)
 
 /// Checked module's lowered Core fragment before linking (AD-0006, AD-0007).
-pub type CoreModuleFragment = CoreModuleFragment(ID.ModuleId, CoreDialect, List<CoreCtorSig>, List<CoreGlobal>, Bool, List<CoreForeignSymbol>)
+pub type CoreModuleFragment = CoreModuleFragment(ID.ModuleId, CoreDialect, List<CoreCtorSig>, List<CoreGlobal>, Bool, List<CoreForeignSymbol>, List<CoreNominalMeta>)
 
 /// Linked Core program ready for independent validation and evaluation.
-pub type CoreProgram = CoreProgram(CoreDialect, List<CoreCtorSig>, List<CoreGlobal>, Bool, List<CoreForeignSymbol>)
+pub type CoreProgram = CoreProgram(CoreDialect, List<CoreCtorSig>, List<CoreGlobal>, Bool, List<CoreForeignSymbol>, List<CoreNominalMeta>)
 
 // --- Structural type and provenance accessors ---
 

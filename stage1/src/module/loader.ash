@@ -406,9 +406,9 @@ collect_decl_names (decls, nt) = match decls {
     Cons(d, rest) => {
         let FM.NameTable(noms, ctors) = nt
         let nt2 = match d {
-            R.RDeclType(_, nid, name, _, rctors, _) => FM.NameTable(Cons((nid, name, false), noms), collect_ctor_names((rctors, ctors)))
-            R.RDeclNewtype(_, nid, cid, name, _, _, _) => FM.NameTable(Cons((nid, name, true), noms), Cons((cid, name, true), ctors))
-            R.RDeclForeignAbstract(_, nid, name, _, _) => FM.NameTable(Cons((nid, name, false), noms), ctors)
+            R.RDeclType(_, _, nid, name, _, rctors, _) => FM.NameTable(Cons((nid, name, false), noms), collect_ctor_names((rctors, ctors)))
+            R.RDeclNewtype(_, _, nid, cid, name, _, _, _) => FM.NameTable(Cons((nid, name, true), noms), Cons((cid, name, true), ctors))
+            R.RDeclForeignAbstract(_, _, nid, name, _, _, _) => FM.NameTable(Cons((nid, name, false), noms), ctors)
             R.RDeclIndex(_, nid, name, _, _) => FM.NameTable(Cons((nid, name, false), noms), ctors)
             _ => nt
         }
@@ -549,7 +549,7 @@ checked_foreign_symbols exports = match exports {
     Nil => Nil
     Cons(exp, rest) => {
         let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, frag) = exp
-        let C.CoreModuleFragment(_, _, _, _, _, symbols) = frag
+        let C.CoreModuleFragment(_, _, _, _, _, symbols, _) = frag
         append((symbols, checked_foreign_symbols(rest)))
     }
 }

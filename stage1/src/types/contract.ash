@@ -475,7 +475,7 @@ eval_core_val (globals, env, cv, used) = match cv {
         None => EvalUnknown
     }
     C.CValConstructor(cid, ty, _) => match ty {
-        T.TyFun(_, _, _) => EvalOk(LCtorFn(cid), used)
+        T.TyFun(_, _, _, _) => EvalOk(LCtorFn(cid), used)
         _ => EvalOk(LCtor(cid, None), used)
     }
     C.CValLambda(bid, _, _, body, _, _) => EvalOk(LClosure(bid, body, env), used)
@@ -1056,7 +1056,7 @@ infer_logic_tuple (tenv, es, acc, st) = match es {
 
 infer_logic_app_apply : (T.Ty, T.Ty, ByteSpan, E.CheckState) -> (Option<T.Ty>, E.CheckState)
 infer_logic_app_apply (ft, at, sp, st) = match U.apply_subst_ty((E.state_subst(st), ft)) {
-    T.TyFun(dom, cod, eff) => match is_pure_row(U.apply_subst_row((E.state_subst(st), eff))) {
+    T.TyFun(dom, cod, eff, _) => match is_pure_row(U.apply_subst_row((E.state_subst(st), eff))) {
         false => (None, E.add_diag((st, T.diag_simple(("contract.fragment", sp, "Effectful call is outside the logical fragment")))))
         true => {
             let (ok_opt, st1) = unify_logic_ty((st, dom, at, sp, "Logical call argument type mismatch"))
@@ -1467,7 +1467,7 @@ check_one_contract : (E.TypeEnv, List<C.CoreGlobal>, List<LawDef>, ID.BinderId, 
 check_one_contract (tenv, globals, laws, bid, rty, req, ens, sp, st) = {
     let (_, body_ty) = U.split_resolved_qualified(rty)
     match body_ty {
-        T.TyFun(dom, cod, eff) => match is_pure_row(eff) {
+        T.TyFun(dom, cod, eff, _) => match is_pure_row(eff) {
             false => E.add_diag((st, T.diag_simple(("contract.fragment", sp, "Contracted callable must have an empty effect row"))))
             true => check_contract_sorts((tenv, globals, laws, bid, dom, cod, req, ens, sp, st))
         }
@@ -1660,7 +1660,8 @@ check_call_sites_op (tenv, globals, laws, sigs, op, st) = match op {
         None => st
         Some(arg) => check_call_sites_expr((tenv, globals, laws, sigs, arg, st))
     }
-    C.OpForeignRequest(_, _, arg) => check_call_sites_expr((tenv, globals, laws, sigs, arg, st))
+    C.OpForeignRequest(_, _, _, arg) => check_call_sites_expr((tenv, globals, laws, sigs, arg, st))
+    C.OpNativeInterpret(_, body) => check_call_sites_expr((tenv, globals, laws, sigs, body, st))
 }
 
 check_call_sites_expr : (E.TypeEnv, List<C.CoreGlobal>, List<LawDef>, List<ContractSig>, C.CoreExpr, E.CheckState) -> E.CheckState

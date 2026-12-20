@@ -44,6 +44,7 @@ entries = [
     "tests/resolve_imports.ash",
     "tests/resolve_diagnostics.ash",
     "tests/core_validation.ash",
+    "tests/core_qualified_validation.ash",
     "tests/types_bidirectional.ash",
     "tests/types_diagnostics.ash",
     "tests/types_patterns_exhaustive.ash",
@@ -82,6 +83,10 @@ entries = [
     "tests/foreign_foundations.ash",
     "tests/eval_machine_scalars.ash",
     "tests/types_contracts.ash",
+    "tests/types_contract_failures.ash",
     "tests/types_contracts_soundness.ash",
+    "tests/types_qualified.ash",
+    "tests/props_qualified.ash",
     "tests/emit_llvm.ash",
+    "tests/emit_scoped_pair.ash",
 ]

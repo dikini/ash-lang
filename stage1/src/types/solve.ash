@@ -105,7 +105,7 @@ direct_implied (sub, c, imps, acc) = match imps {
                 let zargs = U.apply_subst_ty_list((sub, cargs))
                 let tsub = zip_tv_ty((child_tvs, zargs))
                 let T.ConstraintTy(pi, pargs, _) = parent_c
-                let inst_parent = T.ConstraintTy(pi, U.subst_tv_ty_list((tsub, Nil, pargs)), sp)
+                let inst_parent = T.ConstraintTy(pi, U.subst_tv_ty_list_with_support((sub, tsub, Nil, pargs)), sp)
                 direct_implied((sub, c, rest, Cons(inst_parent, acc)))
             }
         }
@@ -164,7 +164,7 @@ matches_given (sub, wanted, givens) = constraint_in((sub, wanted, givens))
 
 try_match_impl : (E.TypeEnv, U.Subst, Int, T.ConstraintTy, E.ImplInfo) -> Option<MatchCand>
 try_match_impl (env, sub, next_m, wanted, imp) = {
-    let T.ConstraintTy(wi, wargs, _) = wanted
+    let T.ConstraintTy(wi, wargs, sp) = wanted
     let E.ImplInfo(_, ii, tvs, iargs, reqs, _, _, _, _) = imp
     match ID.interface_id_equal((wi, ii)) {
         false => None
@@ -176,7 +176,8 @@ try_match_impl (env, sub, next_m, wanted, imp) = {
                 T.TyTuple(xs) => xs
                 _ => Nil
             }
-            match U.unify_list((sub, wargs, inst_args, T.TyError, T.TyError)) {
+            let checked_sub = U.require_unrestricted_formals((sub, tvs, next_m, sp))
+            match U.unify_list((checked_sub, wargs, inst_args, T.TyError, T.TyError)) {
                 U.UnifyOk(sub2) => Some(MatchCand(imp, sub2, inst_reqs, next_m2))
                 _ => None
             }

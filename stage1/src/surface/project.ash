@@ -293,11 +293,12 @@ project_type_decl (tokens, node) = {
     let nodes = U.child_nodes(elems)
     let sp = U.node_span((tokens, node))
     let vis = visibility_of((tokens, idxs))
+    let usage = U.usage_qualifier_or_default((tokens, idxs))
     let name = U.first_spanned((U.collect_upper_tokens((tokens, idxs)), sp))
     let (params, _) = PT.project_type_params_opt((tokens, nodes))
     let ctors = project_constructors((tokens, U.filter_child_kind((nodes, "ConstructorDeclaration"))))
     let derives = project_deriving((tokens, nodes))
-    retain_deriving((tokens, node, A.DeclType(vis, name, params, ctors, Nil, sp), derives, sp))
+    retain_deriving((tokens, node, A.DeclType(vis, usage, name, params, ctors, Nil, sp), derives, sp))
 }
 
 retain_deriving : (U.TokenTable, C.ConcreteNode, A.Decl, List<A.SpannedName>, ByteSpan) -> A.Decl
@@ -341,6 +342,7 @@ project_newtype_decl (tokens, node) = {
     let nodes = U.child_nodes(elems)
     let sp = U.node_span((tokens, node))
     let vis = visibility_of((tokens, idxs))
+    let usage = U.usage_qualifier_or_default((tokens, idxs))
     let name = U.first_spanned((U.collect_upper_tokens((tokens, idxs)), sp))
     let (params, _) = PT.project_type_params_opt((tokens, nodes))
     let (ctor_name, repr) = match U.find_child_kind((nodes, "ConstructorDeclaration")) {
@@ -348,7 +350,7 @@ project_newtype_decl (tokens, node) = {
         None => (name, A.TypePrimitive(A.PrimUnit, sp))
     }
     let derives = project_deriving((tokens, nodes))
-    retain_deriving((tokens, node, A.DeclNewtype(vis, name, params, ctor_name, repr, Nil, sp), derives, sp))
+    retain_deriving((tokens, node, A.DeclNewtype(vis, usage, name, params, ctor_name, repr, Nil, sp), derives, sp))
 }
 
 project_interface_decl : (U.TokenTable, C.ConcreteNode) -> A.Decl
@@ -538,7 +540,7 @@ project_operational_hdr (tokens, vis, hdr, body, sp) = {
         Some(er) => Some(PT.project_effect_row((tokens, er)))
         None => None
     }
-    let fn_ty = build_operational_type((param_tys, ret_ty, eff_row, sp))
+    let fn_ty = PT.wrap_type_contracts((tokens, hdr_nodes, build_operational_type((param_tys, ret_ty, eff_row, sp)), sp))
     let reqs = PT.project_where_clause((tokens, hdr_nodes))
     let contract = PE.project_contract((tokens, hdr_nodes))
     let eq = A.Equation(name, param_pats, body, sp)
@@ -656,9 +658,14 @@ project_foreign_abstract (tokens, node) = {
     let nodes = U.child_nodes(elems)
     let sp = U.node_span((tokens, node))
     let vis = visibility_of((tokens, idxs))
+    let usage = U.usage_qualifier_or_default((tokens, idxs))
     let name = U.first_spanned((U.collect_upper_tokens((tokens, idxs)), sp))
     let (params, _) = PT.project_type_params_opt((tokens, nodes))
-    A.DeclForeignAbstract(vis, name, params, sp)
+    let repr = match U.find_child_kind((nodes, "Type")) {
+        Some(tn) => PT.project_type((tokens, tn))
+        None => A.TypePrimitive(A.PrimUnit, sp)
+    }
+    A.DeclForeignAbstract(vis, usage, name, params, repr, sp)
 }
 
 project_index_decl : (U.TokenTable, C.ConcreteNode) -> A.Decl

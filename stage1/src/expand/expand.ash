@@ -164,8 +164,8 @@ derive_arguments (DeriveSubject(subject, tokens, span), parts) = {
     match parts {
         Nil => Cons(declaration, Nil)
         Cons(_, _) => match subject {
-            A.DeclType(_, name, _, _, _, _) => Cons(declaration, Cons(A.SyntaxArgIdent(name), Nil))
-            A.DeclNewtype(_, name, _, _, _, _, _) => Cons(declaration, Cons(A.SyntaxArgIdent(name), Nil))
+            A.DeclType(_, _, name, _, _, _, _) => Cons(declaration, Cons(A.SyntaxArgIdent(name), Nil))
+            A.DeclNewtype(_, _, name, _, _, _, _, _) => Cons(declaration, Cons(A.SyntaxArgIdent(name), Nil))
             _ => Cons(declaration, Nil)
         }
     }

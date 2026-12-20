@@ -40,13 +40,13 @@ reject_program prog = match V.validate_program((prog, true)) {
 
 test_inventory : C.CoreProgram -> Bool
 test_inventory program = {
-    let C.CoreProgram(d, cs, gs, ua, symbols) = program
+    let C.CoreProgram(d, cs, gs, ua, symbols, metadata) = program
     match symbols {
-        Cons(C.CoreForeignSymbol(eid, name, profile, link, dom, res, prov), Nil) => {
-            let forged = C.CoreForeignSymbol(eid, name, profile, link, T.ty_int (), res, prov)
-            let absent = C.CoreProgram(d, cs, gs, ua, Nil)
-            let invalid = C.CoreProgram(d, cs, gs, ua, Cons(forged, Nil))
-            let duplicate = C.CoreProgram(d, cs, gs, ua, Cons(forged, symbols))
+        Cons(C.CoreForeignSymbol(eid, name, profile, link, tvs, dom, res, auth, prov), Nil) => {
+            let forged = C.CoreForeignSymbol(eid, name, profile, link, tvs, T.ty_int (), res, auth, prov)
+            let absent = C.CoreProgram(d, cs, gs, ua, Nil, metadata)
+            let invalid = C.CoreProgram(d, cs, gs, ua, Cons(forged, Nil), metadata)
+            let duplicate = C.CoreProgram(d, cs, gs, ua, Cons(forged, symbols), metadata)
             match (valid_program(program), reject_program(absent), reject_program(invalid), reject_program(duplicate)) {
                 (true, true, true, true) => true
                 _ => false

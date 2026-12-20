@@ -49,26 +49,29 @@ surface_param_kinds params = match params {
 pub surface_nominal_kind : List<A.TypeParam> -> ID.ResolvedKind
 surface_nominal_kind params = ID.nominal_kind(surface_param_kinds(params))
 
-/// Stage-1 cannot publish a fixed callable with a written restricted slot or answer type.
-pub resolve_fixed_handler_type : (E.ResolveEnv, A.TypeExpr) -> (R.ResolvedType, List<ID.TypeVariableId>, E.ResolveEnv)
-resolve_fixed_handler_type (env, ty) = {
-    let checked = match restricted_type_span(Cons(ty, Nil)) {
-        None => env
-        Some(sp) => E.add_diag((env, R.ResolveDiagnostic("type.value-usage", sp, Nil, "Stage-1 fixed handler types cannot be affine or linear")))
+/// Implementation candidates cannot contain explicit value qualifications.
+pub check_impl_qualifications : (E.ResolveEnv, List<A.InterfaceApp>) -> E.ResolveEnv
+check_impl_qualifications (env, apps) = match apps {
+    Nil => env
+    Cons(A.InterfaceApp(_, args, _), rest) => {
+        let env1 = match restricted_type_span(args) {
+            None => env
+            Some(sp) => E.add_diag((env, R.ResolveDiagnostic("type.value-usage", sp, Nil, "Implementation head or prerequisite contains an explicit value qualification")))
+        }
+        check_impl_qualifications((env1, rest))
     }
-    resolve_type((checked, ty, "resolve.unknown-type"))
 }
 
 restricted_type_span : List<A.TypeExpr> -> Option<ByteSpan>
 restricted_type_span types = match types {
     Nil => None
     Cons(ty, rest) => match ty {
-        A.TypeUsage(_, sp) => Some(sp)
+        A.TypeUsage(_, _, sp) => Some(sp)
+        A.TypeSupport(_, _, sp) => Some(sp)
         A.TypeNamed(_, args, _) => restricted_type_span(append((args, rest)))
         A.TypeTuple(items, _) => restricted_type_span(append((items, rest)))
         A.TypeFunction(dom, cod, _, _) => restricted_type_span(Cons(dom, Cons(cod, rest)))
         A.TypeQualified(_, inner, _) => restricted_type_span(Cons(inner, rest))
-        A.TypeSupport(_, inner, _) => restricted_type_span(Cons(inner, rest))
         A.TypeAuthority(_, inner, _) => restricted_type_span(Cons(inner, rest))
         _ => restricted_type_span(rest)
     }
@@ -155,9 +158,36 @@ collect_free_type_vars (env, ty, acc) = match ty {
         let acc1 = collect_free_in_apps((env, apps, acc))
         collect_free_type_vars((env, body, acc1))
     }
-    A.TypeUsage(body, _) => collect_free_type_vars((env, body, acc))
-    A.TypeSupport(_, body, _) => collect_free_type_vars((env, body, acc))
-    A.TypeAuthority(_, body, _) => collect_free_type_vars((env, body, acc))
+    A.TypeUsage(_, body, _) => collect_free_type_vars((env, body, acc))
+    A.TypeSupport(bounds, body, _) => {
+        let acc1 = collect_free_in_support((env, bounds, acc))
+        collect_free_type_vars((env, body, acc1))
+    }
+    A.TypeAuthority(steps, body, _) => {
+        let acc1 = collect_free_in_authority((env, steps, acc))
+        collect_free_type_vars((env, body, acc1))
+    }
+}
+
+collect_free_in_support : (E.ResolveEnv, List<A.SupportBound>, List<FreeCand>) -> List<FreeCand>
+collect_free_in_support (env, bounds, acc) = match bounds {
+    Nil => acc
+    Cons(b, rest) => {
+        let acc1 = match b {
+            A.SupportProjection(sn, _) => maybe_add_free_name((env, sn, ID.RKindType, acc))
+            A.SupportScope(ref, _) => maybe_add_free_head((env, ref, ID.RKindScope, acc))
+        }
+        collect_free_in_support((env, rest, acc1))
+    }
+}
+
+collect_free_in_authority : (E.ResolveEnv, List<A.AuthorityStep>, List<FreeCand>) -> List<FreeCand>
+collect_free_in_authority (env, steps, acc) = match steps {
+    Nil => acc
+    Cons(A.AuthorityStep(ref, _, _, _), rest) => {
+        let acc1 = maybe_add_free_head((env, ref, ID.RKindScope, acc))
+        collect_free_in_authority((env, rest, acc1))
+    }
 }
 
 collect_free_in_types : (E.ResolveEnv, List<A.TypeExpr>, List<FreeCand>) -> List<FreeCand>
@@ -255,9 +285,12 @@ resolve_type (env, ty, unknown_reason) = match ty {
     }
     A.TypeFunction(a, r, eff, sp) => resolve_fn_type((env, a, r, eff, sp, unknown_reason))
     A.TypeQualified(apps, body, sp) => resolve_qualified_type((env, apps, body, sp, unknown_reason))
-    A.TypeUsage(body, _) => resolve_type((env, body, unknown_reason))
+    A.TypeUsage(usage, body, sp) => {
+        let (rbody, used, env1) = resolve_type((env, body, unknown_reason))
+        (R.RTypeUsage(usage, rbody, sp), used, env1)
+    }
     A.TypeSupport(bounds, body, sp) => resolve_support_type((env, bounds, body, sp, unknown_reason))
-    A.TypeAuthority(_, body, _) => resolve_type((env, body, unknown_reason))
+    A.TypeAuthority(steps, body, sp) => resolve_authority_type((env, steps, body, sp, unknown_reason))
 }
 
 resolve_trace_events : (E.ResolveEnv, List<A.NameRef>, List<R.TraceAtom>) -> (List<R.TraceAtom>, E.ResolveEnv)
@@ -483,7 +516,7 @@ synth_argument_kind (env, ty) = match ty {
     A.TypeTuple(items, _) => value_argument_kind((env, items))
     A.TypeFunction(dom, cod, _, _) => value_argument_kind((env, Cons(dom, Cons(cod, Nil))))
     A.TypeQualified(_, inner, _) => value_argument_kind((env, Cons(inner, Nil)))
-    A.TypeUsage(inner, _) => value_argument_kind((env, Cons(inner, Nil)))
+    A.TypeUsage(_, inner, _) => value_argument_kind((env, Cons(inner, Nil)))
     A.TypeSupport(_, inner, _) => value_argument_kind((env, Cons(inner, Nil)))
     A.TypeAuthority(_, inner, _) => value_argument_kind((env, Cons(inner, Nil)))
 }
@@ -648,16 +681,97 @@ resolve_support_type (env, bounds, body, sp, unknown_reason) = {
     (R.RTypeSupport(reverse(rbounds), rbody, sp), append((u1, u2)), env2)
 }
 
+resolve_authority_type : (E.ResolveEnv, List<A.AuthorityStep>, A.TypeExpr, ByteSpan, String) -> (R.ResolvedType, List<ID.TypeVariableId>, E.ResolveEnv)
+resolve_authority_type (env, steps, body, sp, unknown_reason) = {
+    let (rsteps, u1, env1) = resolve_authority_steps((env, steps, Nil, Nil))
+    let (rbody, u2, env2) = resolve_type((env1, body, unknown_reason))
+    (R.RTypeAuthority(reverse(rsteps), rbody, sp), append((u1, u2)), env2)
+}
+
+resolve_authority_steps : (E.ResolveEnv, List<A.AuthorityStep>, List<R.ResolvedAuthorityStep>, List<ID.TypeVariableId>) -> (List<R.ResolvedAuthorityStep>, List<ID.TypeVariableId>, E.ResolveEnv)
+resolve_authority_steps (env, steps, acc, used) = match steps {
+    Nil => (acc, used, env)
+    Cons(A.AuthorityStep(ref, p1_sn, p2_sn, sp), rest) => {
+        let (sref_opt, u1, env1) = resolve_scope_ref((env, ref, sp))
+        let (p1_opt, env2) = resolve_scope_phase((env1, p1_sn))
+        let (p2_opt, env3) = resolve_scope_phase((env2, p2_sn))
+        let next_acc = push_authority_step((sref_opt, p1_opt, p2_opt, sp, acc))
+        resolve_authority_steps((env3, rest, next_acc, append((u1, used))))
+    }
+}
+
+push_authority_step : (Option<R.ResolvedScopeRef>, Option<R.ResolvedScopePhase>, Option<R.ResolvedScopePhase>, ByteSpan, List<R.ResolvedAuthorityStep>) -> List<R.ResolvedAuthorityStep>
+push_authority_step (sref_opt, p1_opt, p2_opt, sp, acc) = match sref_opt {
+    None => acc
+    Some(sref) => match p1_opt {
+        None => acc
+        Some(p1) => match p2_opt {
+            None => acc
+            Some(p2) => Cons(R.ResolvedAuthorityStep(sref, p1, p2, sp), acc)
+        }
+    }
+}
+
+resolve_scope_phase : (E.ResolveEnv, A.SpannedName) -> (Option<R.ResolvedScopePhase>, E.ResolveEnv)
+resolve_scope_phase (env, sn) = {
+    let A.SpannedName(w, sp, _) = sn
+    match S.equal((w, "Unissued")) {
+        true => (Some(R.RPhaseUnissued), env)
+        false => match S.equal((w, "Live")) {
+            true => (Some(R.RPhaseLive), env)
+            false => match S.equal((w, "Closed")) {
+                true => (Some(R.RPhaseClosed), env)
+                false => (None, E.add_diag((env, R.ResolveDiagnostic("resolve.unknown-type", sp, Nil, w))))
+            }
+        }
+    }
+}
+
+resolve_scope_ref : (E.ResolveEnv, A.NameRef, ByteSpan) -> (Option<R.ResolvedScopeRef>, List<ID.TypeVariableId>, E.ResolveEnv)
+resolve_scope_ref (env, ref, sp) = {
+    let (rhead, used, env1) = resolve_type_head((env, ref, sp, "resolve.unknown-type"))
+    match rhead {
+        R.RefNominal(nid, _) => check_scope_nominal((env1, ref, nid, sp, used))
+        R.RefTypeVar(tvid, _) => check_scope_tv((env1, ref, tvid, sp, used))
+        R.RefPrimitive(_, _) => (None, used, E.add_diag((env1, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, "expected Scope"))))
+    }
+}
+
+is_scope_kind : ID.ResolvedKind -> Bool
+is_scope_kind kind = match kind {
+    ID.RKindScope => true
+    _ => false
+}
+
+check_scope_nominal : (E.ResolveEnv, A.NameRef, ID.NominalId, ByteSpan, List<ID.TypeVariableId>) -> (Option<R.ResolvedScopeRef>, List<ID.TypeVariableId>, E.ResolveEnv)
+check_scope_nominal (env, ref, nid, sp, used) = match ref {
+    A.Unqualified(sn) => match E.lookup_named_type((env, sn)) {
+        Some(E.TypeEntry(_, E.TNominal(_, ID.RKindScope), _, _, _)) => (Some(R.RScopeNominal(nid)), used, env)
+        _ => (None, used, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, "expected Scope"))))
+    }
+    A.Qualified(_, _, _) => (None, used, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, "expected Scope"))))
+}
+
+check_scope_tv : (E.ResolveEnv, A.NameRef, ID.TypeVariableId, ByteSpan, List<ID.TypeVariableId>) -> (Option<R.ResolvedScopeRef>, List<ID.TypeVariableId>, E.ResolveEnv)
+check_scope_tv (env, ref, tvid, sp, used) = match ref {
+    A.Unqualified(sn) => match E.lookup_named_type((env, sn)) {
+        Some(E.TypeEntry(_, E.TTypeVar(_, ID.RKindScope), _, _, _)) => (Some(R.RScopeVar(tvid)), used, env)
+        _ => (None, used, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, "expected Scope"))))
+    }
+    A.Qualified(_, _, _) => (None, used, E.add_diag((env, R.ResolveDiagnostic("resolve.type-kind", sp, Nil, "expected Scope"))))
+}
+
 resolve_support_bounds : (E.ResolveEnv, List<A.SupportBound>, List<R.ResolvedSupportBound>, List<ID.TypeVariableId>) -> (List<R.ResolvedSupportBound>, List<ID.TypeVariableId>, E.ResolveEnv)
 resolve_support_bounds (env, bounds, acc, used) = match bounds {
     Nil => (acc, used, env)
     Cons(b, rest) => match b {
         A.SupportProjection(sn, sp) => resolve_support_proj((env, sn, sp, rest, acc, used))
         A.SupportScope(ref, sp) => {
-            let (rhead, u1, env1) = resolve_type_head((env, ref, sp, "resolve.unknown-type"))
-            let next_acc = match rhead {
-                R.RefNominal(nid, _) => Cons(R.RSupportScope(nid, sp), acc)
-                _ => acc
+            let (sref_opt, u1, env1) = resolve_scope_ref((env, ref, sp))
+            let next_acc = match sref_opt {
+                Some(R.RScopeNominal(nid)) => Cons(R.RSupportScope(nid, sp), acc)
+                Some(R.RScopeVar(tvid)) => Cons(R.RSupportScopeVar(tvid, sp), acc)
+                None => acc
             }
             resolve_support_bounds((env1, rest, next_acc, append((u1, used))))
         }
@@ -724,7 +838,7 @@ type_expr_span ty = match ty {
     A.TypeTuple(_, sp) => sp
     A.TypeFunction(_, _, _, sp) => sp
     A.TypeQualified(_, _, sp) => sp
-    A.TypeUsage(_, sp) => sp
+    A.TypeUsage(_, _, sp) => sp
     A.TypeSupport(_, _, sp) => sp
     A.TypeAuthority(_, _, sp) => sp
     A.TypeTrace(_, sp) => sp

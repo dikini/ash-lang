@@ -4,7 +4,7 @@
 ///
 /// This is an implementation resource budget, not an Ash source restriction.
 /// It bounds retained front-end structures before their allocation.
-pub const SYNTAX_WORK_LIMIT: usize = 1_500_000;
+pub const SYNTAX_WORK_LIMIT: usize = 8_000_000;
 
 /// A non-syntactic implementation resource failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

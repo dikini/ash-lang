@@ -482,16 +482,28 @@ first_string_token (tokens, idxs) = match idxs {
 }
 
 
-pub usage_qualifier_span : (TokenTable, List<Int>) -> Option<ByteSpan>
-usage_qualifier_span (tokens, indices) = match indices {
+pub usage_qualifier : (TokenTable, List<Int>) -> Option<(A.UsageQualifier, ByteSpan)>
+usage_qualifier (tokens, indices) = match indices {
     Nil => None
     Cons(i, rest) => match token_is_word((tokens, i, "affine")) {
-        true => Some(token_span_at((tokens, i)))
+        true => Some((A.UsageAffine, token_span_at((tokens, i))))
         false => match token_is_word((tokens, i, "linear")) {
-            true => Some(token_span_at((tokens, i)))
-            false => usage_qualifier_span((tokens, rest))
+            true => Some((A.UsageLinear, token_span_at((tokens, i))))
+            false => usage_qualifier((tokens, rest))
         }
     }
+}
+
+pub usage_qualifier_or_default : (TokenTable, List<Int>) -> A.UsageQualifier
+usage_qualifier_or_default (tokens, indices) = match usage_qualifier((tokens, indices)) {
+    Some((q, _)) => q
+    None => A.UsageUnrestricted
+}
+
+pub usage_qualifier_span : (TokenTable, List<Int>) -> Option<ByteSpan>
+usage_qualifier_span (tokens, indices) = match usage_qualifier((tokens, indices)) {
+    Some((_, sp)) => Some(sp)
+    None => None
 }
 
 pub token_view_at : (TokenTable, Int) -> (T.TokenKind, ByteSpan, A.SyntaxContext)

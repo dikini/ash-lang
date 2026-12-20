@@ -3,9 +3,12 @@ import @builtin.integer as I
 import @std.core.option (None, Some)
 import @std.core.ord (Ordering, Lt, compare_int, sub_int)
 import @std.data.list (List, Nil, Cons, reverse)
+import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
+import @stage1.resolve.resolved as R
 import @stage1.types.ty as T
+import @stage1.types.qual as Q
 import @stage1.types.unify as U
 
 both : (Bool, Bool) -> Bool
@@ -83,7 +86,7 @@ gen_ty_branch_hi (s1, d1, tag) = match I.equal((tag, 2)) {
         true => {
             let (t1, s2) = gen_ty((s1, d1))
             let (t2, s3) = gen_ty((s2, d1))
-            (T.TyFun(t1, t2, T.pure_row ()), s3)
+            (T.TyFun(t1, t2, T.pure_row (), Q.empty_authority ()), s3)
         }
         false => gen_ty_branch_top((s1, d1, tag))
     }
@@ -100,7 +103,7 @@ gen_ty_branch_top (s1, d1, tag) = match I.equal((tag, 4)) {
         let (t1, s2) = gen_ty((s1, d1))
         let (t2, s3) = gen_ty((s2, d1))
         let eff = gen_row(s3)
-        (T.TyFun(t1, t2, eff), next_seed(s3))
+        (T.TyFun(t1, t2, eff, Q.empty_authority ()), next_seed(s3))
     }
 }
 
@@ -160,6 +163,102 @@ check_row_props s = {
     both((perm_eq, uni_ok))
 }
 
+test_projection_result : (U.Subst, T.Ty, T.Ty) -> Bool
+test_projection_result (sub, instantiated, expected) = match U.unify((sub, instantiated, expected)) {
+    U.UnifyOk(solved) => {
+        let zonked = U.apply_subst_ty((solved, instantiated))
+        let sound = U.ty_equal((zonked, expected))
+        let idem = U.ty_equal((U.apply_subst_ty((solved, zonked)), zonked))
+        both((sound, idem))
+    }
+    _ => false
+}
+
+check_projection_props : Int -> Bool
+check_projection_props seed = {
+    let owner = ID.ModuleId(1)
+    let view_id = ID.NominalId(owner, 1, false)
+    let box_id = ID.NominalId(owner, 2, false)
+    let lexical = ID.NominalId(owner, I.add((seed, 3)), true)
+    let scope_tv = ID.TypeVariableId(owner, 1)
+    let field_tv = ID.TypeVariableId(owner, 2)
+    let actual_tv = ID.TypeVariableId(owner, 3)
+    let scope_param = ID.TypeVarRecord(scope_tv, "S", ID.RKindScope, ByteSpan(0, 0))
+    let field_param = ID.TypeVarRecord(field_tv, "B", ID.RKindType, ByteSpan(0, 0))
+    let actual_param = ID.TypeVarRecord(actual_tv, "A", ID.RKindType, ByteSpan(0, 0))
+    let payload = T.mk_qualified((T.ty_unit (), Q.UUnrestricted, Cons(Q.SupScope(Q.ScopeVar(scope_tv)), Nil)))
+    let view = U.NominalSupport(view_id, Cons(scope_param, Nil), Cons(payload, Nil), Q.UUnrestricted)
+    let box = U.NominalSupport(box_id, Cons(field_param, Nil), Cons(T.TyVar(field_tv), Nil), Q.UUnrestricted)
+    let declarations = Cons(view, Cons(box, Nil))
+    let sub1 = U.with_nominal_support((U.empty_subst (), declarations))
+    let sub2 = U.with_nominal_support((U.empty_subst (), reverse(declarations)))
+    let actual_view = T.TyNominal(view_id, Cons(T.TyNominal(lexical, Nil), Nil))
+    let actual = T.TyNominal(box_id, Cons(actual_view, Nil))
+    let callable = T.mk_qualified((T.ty_fun_pure((T.ty_unit (), T.TyVar(actual_tv))), Q.UUnrestricted, Cons(Q.SupTypeParam(actual_tv), Nil)))
+    let scheme = T.Scheme(Cons(actual_param, Nil), Nil, callable)
+    let (instantiated, _, _) = U.instantiate_scheme((scheme, 100))
+    let expected = T.mk_qualified((T.ty_fun_pure((T.ty_unit (), actual)), Q.UUnrestricted, Cons(Q.SupScope(Q.ScopeNominal(lexical)), Nil)))
+    let expected_empty = T.ty_fun_pure((T.ty_unit (), T.ty_int ()))
+    let good = test_projection_result((sub1, instantiated, expected))
+    let permuted = test_projection_result((sub2, instantiated, expected))
+    let empty = test_projection_result((sub1, instantiated, expected_empty))
+    let sp = ByteSpan(0, 0)
+    let view_ref = R.RTypeHead(R.RefNominal(view_id, sp), sp)
+    let scope_ref = R.RTypeHead(R.RefNominal(lexical, sp), sp)
+    let raw_view = R.RTypeApp(view_ref, scope_ref, sp)
+    let valid_bound = U.valid_resolved_support((sub1, R.RTypeSupport(Cons(R.RSupportScope(lexical, sp), Nil), raw_view, sp)))
+    let missing_bound = match U.valid_resolved_support((sub1, R.RTypeSupport(Nil, raw_view, sp))) {
+        true => false
+        false => true
+    }
+    both((both((both((good, permuted)), empty)), both((valid_bound, missing_bound))))
+}
+
+check_restricted_actual : Unit -> Bool
+check_restricted_actual () = {
+    let owner = ID.ModuleId(1)
+    let nominal = ID.NominalId(owner, 1, false)
+    let tv = ID.TypeVariableId(owner, 1)
+    let span = ByteSpan(2, 4)
+    let params = Cons(ID.TypeVarRecord(tv, "A", ID.RKindType, span), Nil)
+    let declarations = Cons(U.NominalSupport(nominal, Nil, Nil, Q.ULinear), Nil)
+    let sub = U.with_nominal_support((U.empty_subst (), declarations))
+    let checked = U.require_unrestricted_formals((sub, params, 100, span))
+    match U.unify((checked, T.TyMeta(100), T.TyNominal(nominal, Nil))) {
+        U.UnifyOk(solved) => match U.restricted_instantiation_spans(solved) {
+            Cons(ByteSpan(lo, hi), Nil) => both((I.equal((lo, 2)), I.equal((hi, 4))))
+            _ => false
+        }
+        _ => false
+    }
+}
+
+check_authority_apartness : Unit -> Bool
+check_authority_apartness () = {
+    let owner = ID.ModuleId(1)
+    let s = ID.TypeVariableId(owner, 1)
+    let t = ID.TypeVariableId(owner, 2)
+    let sp = ByteSpan(0, 0)
+    let params = Cons(ID.TypeVarRecord(s, "S", ID.RKindScope, sp), Cons(ID.TypeVarRecord(t, "T", ID.RKindScope, sp), Nil))
+    let step = Q.AuthorityStep(Q.ScopeVar(s), Q.PhaseLive, Q.PhaseClosed)
+    let raw = T.TyFun(T.TyVar(s), T.TyVar(t), T.pure_row (), Q.AuthorityContract(Cons(step, Nil), Nil))
+    let formed = U.form_authority_type((params, raw))
+    let a = ID.NominalId(owner, 3, true)
+    let b = ID.NominalId(owner, 4, true)
+    let distinct = U.subst_tv_ty((Cons((s, T.TyNominal(a, Nil)), Cons((t, T.TyNominal(b, Nil)), Nil)), Nil, formed))
+    let aliased = U.subst_tv_ty((Cons((s, T.TyNominal(a, Nil)), Cons((t, T.TyNominal(a, Nil)), Nil)), Nil, formed))
+    both((function_requires_pair((distinct, (Q.ScopeNominal(a), Q.ScopeNominal(b)))), function_requires_pair((aliased, (Q.ScopeNominal(a), Q.ScopeNominal(a))))))
+}
+
+function_requires_pair : (T.Ty, (Q.ScopeAtom, Q.ScopeAtom)) -> Bool
+function_requires_pair (ty, pair) = match ty {
+    T.TyFun(_, _, _, auth) => {
+        let Q.AuthorityContract(_, pairs) = auth
+        Q.apart_in_list((pair, pairs))
+    }
+    _ => false
+}
+
 run_trials : (Int, Int) -> Bool
 run_trials (remaining, seed) = match I.equal((remaining, 0)) {
     true => true
@@ -168,7 +267,8 @@ run_trials (remaining, seed) = match I.equal((remaining, 0)) {
         let (b, s2) = gen_ty((s1, 2))
         let ok_ty = check_pair_props((a, b))
         let ok_row = check_row_props(s2)
-        match both((ok_ty, ok_row)) {
+        let ok_projection = check_projection_props(seed)
+        match both((both((ok_ty, ok_row)), ok_projection)) {
             true => run_trials((sub_int((remaining, 1)), next_seed(s2)))
             false => false
         }
@@ -176,4 +276,4 @@ run_trials (remaining, seed) = match I.equal((remaining, 0)) {
 }
 
 main : Unit -> Bool
-main () = run_trials((24, 42))
+main () = both((both((run_trials((24, 42)), check_restricted_actual ())), check_authority_apartness ()))

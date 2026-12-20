@@ -7,12 +7,17 @@ import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.resolve.resolved as R
 import @stage1.types.ty as T
+import @stage1.types.qual as Q
 
 /// Substitution map for local type and effect-row metavariables.
-pub type Subst = Subst(List<(Int, T.Ty)>, List<(Int, T.EffectRowTy)>)
+pub type NominalSupport = NominalSupport(ID.NominalId, List<ID.TypeVarRecord>, List<T.Ty>, Q.ValueUsage)
+
+type SupportTemplate = SupportTemplate(ID.NominalId, List<ID.TypeVarRecord>, List<Q.SupportAtom>, Q.ValueUsage)
+
+pub type Subst = Subst(List<(Int, T.Ty)>, List<(Int, T.EffectRowTy)>, List<SupportTemplate>, (List<(Int, ByteSpan)>, Bool))
 
 pub empty_subst : Unit -> Subst
-empty_subst () = Subst(Nil, Nil)
+empty_subst () = Subst(Nil, Nil, Nil, (Nil, false))
 
 lookup_ty_meta : (Int, List<(Int, T.Ty)>) -> Option<T.Ty>
 lookup_ty_meta (id, xs) = match xs {
@@ -40,14 +45,14 @@ lookup_row_meta (id, xs) = match xs {
 
 bind_ty_meta : (Subst, Int, T.Ty) -> Subst
 bind_ty_meta (sub, id, ty) = {
-    let Subst(ts, rs) = sub
-    Subst(Cons((id, ty), ts), rs)
+    let Subst(ts, rs, templates, unrestricted) = sub
+    Subst(Cons((id, ty), ts), rs, templates, unrestricted)
 }
 
 bind_row_meta : (Subst, Int, T.EffectRowTy) -> Subst
 bind_row_meta (sub, id, row) = {
-    let Subst(ts, rs) = sub
-    Subst(ts, Cons((id, row), rs))
+    let Subst(ts, rs, templates, unrestricted) = sub
+    Subst(ts, Cons((id, row), rs), templates, unrestricted)
 }
 
 /// Constructs a normalized type-constructor application, beta-reducing partial nominal heads.
@@ -153,18 +158,324 @@ apply_subst_ty (sub, ty) = match ty {
     T.TyApp(f, args) => make_ty_app((apply_subst_ty((sub, f)), apply_subst_ty_list((sub, args))))
     T.TyVar(tv) => T.TyVar(tv)
     T.TyMeta(id) => {
-        let Subst(ts, _) = sub
+        let Subst(ts, _, _, _) = sub
         match lookup_ty_meta((id, ts)) {
             None => T.TyMeta(id)
             Some(bound) => apply_subst_ty((sub, bound))
         }
     }
     T.TyTuple(elems) => T.TyTuple(apply_subst_ty_list((sub, elems)))
-    T.TyFun(dom, cod, eff) => T.TyFun(apply_subst_ty((sub, dom)), apply_subst_ty((sub, cod)), apply_subst_row((sub, eff)))
-    T.TySupport(bounds, inner) => T.TySupport(bounds, apply_subst_ty((sub, inner)))
+    T.TyFun(dom, cod, eff, auth) => T.TyFun(apply_subst_ty((sub, dom)), apply_subst_ty((sub, cod)), apply_subst_row((sub, eff)), apply_subst_authority((sub, auth)))
+    T.TyQualified(inner, usage, sup) => T.mk_qualified((apply_subst_ty((sub, inner)), usage, apply_subst_support((sub, sup))))
     T.TyEvidence(mid, args, tvs, body) => T.TyEvidence(mid, apply_subst_ty_list((sub, args)), tvs, apply_subst_ty((sub, body)))
     T.TyTrace(t) => trace_apply((t, trace_apply_meta sub, Nil))
     T.TyError => T.TyError
+}
+
+apply_subst_scope_atom : (Subst, Q.ScopeAtom) -> Q.ScopeAtom
+apply_subst_scope_atom (sub, atom) = match atom {
+    Q.ScopeMeta(m) => {
+        let Subst(ts, _, _, _) = sub
+        match lookup_ty_meta((m, ts)) {
+            None => Q.ScopeMeta(m)
+            Some(bound) => scope_atom_from_bound((m, apply_subst_ty((sub, bound))))
+        }
+    }
+    _ => atom
+}
+
+scope_atom_from_bound : (Int, T.Ty) -> Q.ScopeAtom
+scope_atom_from_bound (m, bound) = match bound {
+    T.TyNominal(nid, args) => match args {
+        Nil => Q.ScopeNominal(nid)
+        _ => Q.ScopeMeta(m)
+    }
+    T.TyVar(tv) => Q.ScopeVar(tv)
+    T.TyMeta(m2) => Q.ScopeMeta(m2)
+    _ => Q.ScopeMeta(m)
+}
+
+apply_subst_support : (Subst, List<Q.SupportAtom>) -> List<Q.SupportAtom>
+apply_subst_support (sub, xs) = match xs {
+    Nil => Nil
+    Cons(a, rest) => Q.support_union((apply_subst_support_atom((sub, a)), apply_subst_support((sub, rest))))
+}
+
+apply_subst_support_atom : (Subst, Q.SupportAtom) -> List<Q.SupportAtom>
+apply_subst_support_atom (sub, a) = match a {
+    Q.SupScope(s) => Cons(Q.SupScope(apply_subst_scope_atom((sub, s))), Nil)
+    Q.SupTypeMeta(m) => {
+        let Subst(ts, _, templates, _) = sub
+        match lookup_ty_meta((m, ts)) {
+            None => Cons(a, Nil)
+            Some(ty) => support_from_type((templates, apply_subst_ty((sub, ty))))
+        }
+    }
+    _ => Cons(a, Nil)
+}
+
+zip_support_actuals : (List<ID.TypeVarRecord>, List<T.Ty>) -> List<(ID.TypeVariableId, T.Ty)>
+zip_support_actuals (params, actuals) = match params {
+    Nil => Nil
+    Cons(ID.TypeVarRecord(tv, _, _, _), rest) => match actuals {
+        Nil => Nil
+        Cons(ty, remaining) => Cons((tv, ty), zip_support_actuals((rest, remaining)))
+    }
+}
+
+lookup_support_template : (ID.NominalId, List<SupportTemplate>) -> Option<SupportTemplate>
+lookup_support_template (id, templates) = match templates {
+    Nil => None
+    Cons(template, rest) => {
+        let SupportTemplate(other, _, _, _) = template
+        match ID.nominal_id_equal((id, other)) {
+            true => Some(template)
+            false => lookup_support_template((id, rest))
+        }
+    }
+}
+
+support_from_type : (List<SupportTemplate>, T.Ty) -> List<Q.SupportAtom>
+support_from_type (templates, ty) = match ty {
+    T.TyVar(tv) => Cons(Q.SupTypeParam(tv), Nil)
+    T.TyMeta(meta) => Cons(Q.SupTypeMeta(meta), Nil)
+    T.TyQualified(inner, _, support) => Q.support_union((support, support_from_type((templates, inner))))
+    T.TyTuple(fields) => support_from_types((templates, fields))
+    T.TyNominal(id, args) => match lookup_support_template((id, templates)) {
+        None => Nil
+        Some(SupportTemplate(_, params, support, _)) => instantiate_support((templates, zip_support_actuals((params, args)), support))
+    }
+    _ => Nil
+}
+
+support_from_types : (List<SupportTemplate>, List<T.Ty>) -> List<Q.SupportAtom>
+support_from_types (templates, types) = match types {
+    Nil => Nil
+    Cons(ty, rest) => Q.support_union((support_from_type((templates, ty)), support_from_types((templates, rest))))
+}
+
+instantiate_support : (List<SupportTemplate>, List<(ID.TypeVariableId, T.Ty)>, List<Q.SupportAtom>) -> List<Q.SupportAtom>
+instantiate_support (templates, actuals, support) = match support {
+    Nil => Nil
+    Cons(atom, rest) => Q.support_union((instantiate_support_atom((templates, actuals, atom)), instantiate_support((templates, actuals, rest))))
+}
+
+instantiate_support_atom : (List<SupportTemplate>, List<(ID.TypeVariableId, T.Ty)>, Q.SupportAtom) -> List<Q.SupportAtom>
+instantiate_support_atom (templates, actuals, atom) = match atom {
+    Q.SupTypeParam(tv) => match lookup_tv_sub((tv, actuals)) {
+        None => Cons(atom, Nil)
+        Some(actual) => support_from_type((templates, actual))
+    }
+    Q.SupScope(scope) => Cons(Q.SupScope(subst_tv_scope_atom((actuals, scope))), Nil)
+    _ => Cons(atom, Nil)
+}
+
+seed_support_templates : List<NominalSupport> -> List<SupportTemplate>
+seed_support_templates declarations = match declarations {
+    Nil => Nil
+    Cons(NominalSupport(id, params, _, usage), rest) => Cons(SupportTemplate(id, params, Nil, usage), seed_support_templates(rest))
+}
+
+support_template_step : (List<NominalSupport>, List<SupportTemplate>) -> List<SupportTemplate>
+support_template_step (declarations, old) = match declarations {
+    Nil => Nil
+    Cons(NominalSupport(id, params, fields, usage), rest) => Cons(SupportTemplate(id, params, support_from_types((old, fields)), usage), support_template_step((rest, old)))
+}
+
+same_support_templates : (List<SupportTemplate>, List<SupportTemplate>) -> Bool
+same_support_templates (a, b) = match a {
+    Nil => true
+    Cons(ta, ar) => match b {
+        Nil => false
+        Cons(tb, br) => {
+            let SupportTemplate(_, _, sa, _) = ta
+            let SupportTemplate(_, _, sb, _) = tb
+            match Q.support_set_equal((sa, sb)) {
+                true => same_support_templates((ar, br))
+                false => false
+            }
+        }
+    }
+}
+
+close_support_templates : (List<NominalSupport>, List<SupportTemplate>) -> List<SupportTemplate>
+close_support_templates (declarations, old) = {
+    let next = support_template_step((declarations, old))
+    match same_support_templates((old, next)) {
+        true => next
+        false => close_support_templates((declarations, next))
+    }
+}
+
+pub with_nominal_support : (Subst, List<NominalSupport>) -> Subst
+with_nominal_support (sub, declarations) = {
+    let Subst(ts, rs, _, unrestricted) = sub
+    Subst(ts, rs, close_support_templates((declarations, seed_support_templates(declarations))), unrestricted)
+}
+
+/// A lexical newtype's representation is resolved before its own name enters scope.
+pub include_nominal_support : (Subst, NominalSupport) -> Subst
+include_nominal_support (sub, nominal) = {
+    let NominalSupport(id, params, fields, usage) = nominal
+    let Subst(ts, rs, templates, unrestricted) = sub
+    let template = SupportTemplate(id, params, support_from_types((templates, fields)), usage)
+    Subst(ts, rs, Cons(template, templates), unrestricted)
+}
+
+pub nominal_registered : (Subst, ID.NominalId) -> Bool
+nominal_registered (sub, id) = {
+    let Subst(_, _, templates, _) = sub
+    match lookup_support_template((id, templates)) {
+        None => false
+        Some(_) => true
+    }
+}
+
+pub nominal_parameters : (Subst, ID.NominalId) -> List<ID.TypeVarRecord>
+nominal_parameters (sub, id) = {
+    let Subst(_, _, templates, _) = sub
+    match lookup_support_template((id, templates)) {
+        None => Nil
+        Some(template) => {
+            let SupportTemplate(_, params, _, _) = template
+            params
+        }
+    }
+}
+
+pub retained_support : (Subst, T.Ty) -> List<Q.SupportAtom>
+retained_support (sub, ty) = {
+    let Subst(_, _, templates, _) = sub
+    support_from_type((templates, apply_subst_ty((sub, ty))))
+}
+
+usage_from_type : (List<SupportTemplate>, T.Ty) -> Q.ValueUsage
+usage_from_type (templates, ty) = match ty {
+    T.TyNominal(id, _) => match lookup_support_template((id, templates)) {
+        None => Q.UUnrestricted
+        Some(SupportTemplate(_, _, _, usage)) => usage
+    }
+    T.TyQualified(inner, usage, _) => Q.usage_intersect((usage, usage_from_type((templates, inner))))
+    T.TyTuple(fields) => usage_from_types((templates, fields))
+    _ => Q.UUnrestricted
+}
+
+usage_from_types : (List<SupportTemplate>, List<T.Ty>) -> Q.ValueUsage
+usage_from_types (templates, fields) = match fields {
+    Nil => Q.UUnrestricted
+    Cons(ty, rest) => Q.usage_intersect((usage_from_type((templates, ty)), usage_from_types((templates, rest))))
+}
+
+// Restricted values cannot instantiate unrestricted value-type formals.
+// A partially applied nominal constructor has no value permission yet.
+argument_usage : (Subst, T.Ty) -> Q.ValueUsage
+argument_usage (sub, ty) = match ty {
+    T.TyNominal(id, args) => match all_parameters_applied((nominal_parameters((sub, id)), args)) {
+        true => effective_usage((sub, ty))
+        false => Q.UUnrestricted
+    }
+    _ => effective_usage((sub, ty))
+}
+
+all_parameters_applied : (List<ID.TypeVarRecord>, List<T.Ty>) -> Bool
+all_parameters_applied (params, actuals) = match params {
+    Nil => true
+    Cons(_, rest) => match actuals {
+        Nil => false
+        Cons(_, tail) => all_parameters_applied((rest, tail))
+    }
+}
+
+pub valid_interface_actuals : (Subst, List<T.Ty>) -> Bool
+valid_interface_actuals (sub, tys) = match tys {
+    Nil => true
+    Cons(ty, rest) => match Q.usage_allows_copy(argument_usage((sub, ty))) {
+        true => valid_interface_actuals((sub, rest))
+        false => false
+    }
+}
+
+pub enable_qualification : (Subst, Bool) -> Subst
+enable_qualification (sub, enabled) = {
+    let Subst(ts, rs, templates, info) = sub
+    let (unrestricted, active) = info
+    let next = match enabled {
+        true => true
+        false => active
+    }
+    Subst(ts, rs, templates, (unrestricted, next))
+}
+
+pub qualification_active : Subst -> Bool
+qualification_active sub = {
+    let Subst(_, _, _, info) = sub
+    let (_, active) = info
+    active
+}
+
+pub effective_usage : (Subst, T.Ty) -> Q.ValueUsage
+effective_usage (sub, ty) = {
+    let Subst(_, _, templates, _) = sub
+    usage_from_type((templates, apply_subst_ty((sub, ty))))
+}
+
+unrestricted_formal_metas : (List<ID.TypeVarRecord>, Int, ByteSpan, List<(Int, ByteSpan)>) -> List<(Int, ByteSpan)>
+unrestricted_formal_metas (params, next, span, acc) = match params {
+    Nil => acc
+    Cons(ID.TypeVarRecord(_, _, kind, _), rest) => {
+        let recorded = match kind {
+            ID.RKindType => Cons((next, span), acc)
+            _ => acc
+        }
+        unrestricted_formal_metas((rest, I.add((next, 1)), span, recorded))
+    }
+}
+
+pub require_unrestricted_formals : (Subst, List<ID.TypeVarRecord>, Int, ByteSpan) -> Subst
+require_unrestricted_formals (sub, params, next, span) = {
+    let Subst(ts, rs, templates, info) = sub
+    let (unrestricted, active) = info
+    Subst(ts, rs, templates, (unrestricted_formal_metas((params, next, span, unrestricted)), active))
+}
+
+restricted_actuals : (Subst, List<(Int, ByteSpan)>) -> List<ByteSpan>
+restricted_actuals (sub, debts) = match debts {
+    Nil => Nil
+    Cons((meta, span), rest) => match Q.usage_allows_copy(effective_usage((sub, T.TyMeta(meta)))) {
+        true => restricted_actuals((sub, rest))
+        false => Cons(span, restricted_actuals((sub, rest)))
+    }
+}
+
+pub restricted_instantiation_spans : Subst -> List<ByteSpan>
+restricted_instantiation_spans sub = {
+    let Subst(_, _, _, info) = sub
+    let (unrestricted, _) = info
+    restricted_actuals((sub, unrestricted))
+}
+
+apply_subst_steps : (Subst, List<Q.AuthorityStep>) -> List<Q.AuthorityStep>
+apply_subst_steps (sub, xs) = match xs {
+    Nil => Nil
+    Cons(step, rest) => {
+        let Q.AuthorityStep(s, p1, p2) = step
+        Cons(Q.AuthorityStep(apply_subst_scope_atom((sub, s)), p1, p2), apply_subst_steps((sub, rest)))
+    }
+}
+
+apply_subst_apart : (Subst, List<(Q.ScopeAtom, Q.ScopeAtom)>) -> List<(Q.ScopeAtom, Q.ScopeAtom)>
+apply_subst_apart (sub, xs) = match xs {
+    Nil => Nil
+    Cons(p, rest) => {
+        let (a, b) = p
+        Cons((apply_subst_scope_atom((sub, a)), apply_subst_scope_atom((sub, b))), apply_subst_apart((sub, rest)))
+    }
+}
+
+apply_subst_authority : (Subst, Q.AuthorityContract) -> Q.AuthorityContract
+apply_subst_authority (sub, auth) = {
+    let Q.AuthorityContract(steps, apart) = auth
+    Q.AuthorityContract(apply_subst_steps((sub, steps)), apply_subst_apart((sub, apart)))
 }
 
 pub apply_subst_ty_list : (Subst, List<T.Ty>) -> List<T.Ty>
@@ -199,7 +510,7 @@ apply_subst_tail : (Subst, List<T.EffectInstanceTy>, T.EffectTailTy) -> T.Effect
 apply_subst_tail (sub, insts2, t) = match t {
     T.TailRigid(tv) => T.EffectRowTy(insts2, Some(T.TailRigid(tv)))
     T.TailMeta(id) => {
-        let Subst(_, rs) = sub
+        let Subst(_, rs, _, _) = sub
         match lookup_row_meta((id, rs)) {
             None => T.EffectRowTy(insts2, Some(T.TailMeta(id)))
             Some(bound_row) => {
@@ -229,20 +540,39 @@ occurs_in_ty (id, ty) = match ty {
     T.TyVar(_) => false
     T.TyMeta(other) => I.equal((id, other))
     T.TyTuple(elems) => occurs_in_ty_list((id, elems))
-    T.TyFun(dom, cod, eff) => match occurs_in_ty((id, dom)) {
+    T.TyFun(dom, cod, eff, _) => match occurs_in_ty((id, dom)) {
         true => true
         false => match occurs_in_ty((id, cod)) {
             true => true
             false => occurs_in_row((id, eff))
         }
     }
-    T.TySupport(_, inner) => occurs_in_ty((id, inner))
+    T.TyQualified(inner, _, support) => match occurs_in_ty((id, inner)) {
+        true => true
+        false => occurs_in_support((id, support))
+    }
     T.TyEvidence(_, args, _, body) => match occurs_in_ty_list((id, args)) {
         true => true
         false => occurs_in_ty((id, body))
     }
     T.TyTrace(atoms) => trace_occurs((id, atoms))
     T.TyError => false
+}
+
+occurs_in_support : (Int, List<Q.SupportAtom>) -> Bool
+occurs_in_support (id, support) = match support {
+    Nil => false
+    Cons(a, rest) => match support_meta_matches((id, a)) {
+        true => true
+        false => occurs_in_support((id, rest))
+    }
+}
+
+support_meta_matches : (Int, Q.SupportAtom) -> Bool
+support_meta_matches (id, a) = match a {
+    Q.SupTypeMeta(meta) => I.equal((id, meta))
+    Q.SupScope(Q.ScopeMeta(meta)) => I.equal((id, meta))
+    _ => false
 }
 
 occurs_in_ty_list : (Int, List<T.Ty>) -> Bool
@@ -325,7 +655,7 @@ tail_equal (a, b) = match a {
     }
 }
 
-eff_inst_equal : (T.EffectInstanceTy, T.EffectInstanceTy) -> Bool
+pub eff_inst_equal : (T.EffectInstanceTy, T.EffectInstanceTy) -> Bool
 eff_inst_equal (a, b) = {
     let T.EffectInstanceTy(ea, aa) = a
     let T.EffectInstanceTy(eb, ab) = b
@@ -335,7 +665,7 @@ eff_inst_equal (a, b) = {
     }
 }
 
-eff_inst_in : (T.EffectInstanceTy, List<T.EffectInstanceTy>) -> Bool
+pub eff_inst_in : (T.EffectInstanceTy, List<T.EffectInstanceTy>) -> Bool
 eff_inst_in (inst, xs) = match xs {
     Nil => false
     Cons(x, rest) => match eff_inst_equal((inst, x)) {
@@ -397,8 +727,8 @@ ty_equal (a, b) = match a {
     T.TyVar(va) => ty_eq_var((va, b))
     T.TyMeta(ma) => ty_eq_meta((ma, b))
     T.TyTuple(ea) => ty_eq_tuple((ea, b))
-    T.TyFun(da, ca, ra) => ty_eq_fun((da, ca, ra, b))
-    T.TySupport(sa, ia) => ty_eq_support((sa, ia, b))
+    T.TyFun(da, ca, ra, aa) => ty_eq_fun((da, ca, ra, aa, b))
+    T.TyQualified(ia, ua, sa) => ty_eq_qualified((ia, ua, sa, b))
     T.TyEvidence(mid, args, tvs, body) => ty_eq_evidence((mid, args, tvs, body, b))
     T.TyTrace(ta) => ty_eq_trace((ta, b))
     T.TyError => ty_eq_error(b)
@@ -440,15 +770,15 @@ ty_eq_tuple (ea, b) = match b {
     _ => false
 }
 
-ty_eq_fun : (T.Ty, T.Ty, T.EffectRowTy, T.Ty) -> Bool
-ty_eq_fun (da, ca, ra, b) = match b {
-    T.TyFun(db, cb, rb) => and_bool((and_bool((ty_equal((da, db)), ty_equal((ca, cb)))), row_equal((ra, rb))))
+ty_eq_fun : (T.Ty, T.Ty, T.EffectRowTy, Q.AuthorityContract, T.Ty) -> Bool
+ty_eq_fun (da, ca, ra, aa, b) = match b {
+    T.TyFun(db, cb, rb, ab) => and_bool((and_bool((and_bool((ty_equal((da, db)), ty_equal((ca, cb)))), row_equal((ra, rb)))), Q.authority_equal((aa, ab))))
     _ => false
 }
 
-ty_eq_support : (List<T.SupportBoundTy>, T.Ty, T.Ty) -> Bool
-ty_eq_support (sa, ia, b) = match b {
-    T.TySupport(sb, ib) => and_bool((support_list_equal((sa, sb)), ty_equal((ia, ib))))
+ty_eq_qualified : (T.Ty, Q.ValueUsage, List<Q.SupportAtom>, T.Ty) -> Bool
+ty_eq_qualified (ia, ua, sa, b) = match b {
+    T.TyQualified(ib, ub, sb) => and_bool((and_bool((Q.usage_equal((ua, ub)), Q.support_set_equal((sa, sb)))), ty_equal((ia, ib))))
     _ => false
 }
 
@@ -665,6 +995,7 @@ unify (sub, a, b) = {
         _ => match tb {
             T.TyError => UnifyOk(sub)
             T.TyMeta(id) => unify_meta((sub, id, ta))
+            T.TyQualified(_, _, _) => unify_qualified_boundary((sub, ta, tb))
             _ => unify_concrete((sub, ta, tb))
         }
     }
@@ -677,8 +1008,8 @@ unify_concrete (sub, ta, tb) = match ta {
     T.TyApp(fa, aa) => unify_app((sub, fa, aa, ta, tb))
     T.TyVar(va) => unify_var((sub, va, ta, tb))
     T.TyTuple(ea) => unify_tuple((sub, ea, ta, tb))
-    T.TyFun(da, ca, ra) => unify_fun_rhs((sub, da, ca, ra, ta, tb))
-    T.TySupport(sa, ia) => unify_support((sub, sa, ia, ta, tb))
+    T.TyFun(da, ca, ra, aa) => unify_fun_rhs((sub, da, ca, ra, aa, ta, tb))
+    T.TyQualified(_, _, _) => unify_qualified_boundary((sub, ta, tb))
     T.TyEvidence(mid, args, tvs, body) => unify_evidence((sub, mid, args, tvs, body, ta, tb))
     T.TyTrace(xa) => unify_trace((sub, xa, ta, tb))
     _ => UnifyMismatch(ta, tb)
@@ -752,19 +1083,34 @@ unify_tuple (sub, ea, ta, tb) = match tb {
     _ => UnifyMismatch(ta, tb)
 }
 
-unify_fun_rhs : (Subst, T.Ty, T.Ty, T.EffectRowTy, T.Ty, T.Ty) -> UnifyResult
-unify_fun_rhs (sub, da, ca, ra, ta, tb) = match tb {
-    T.TyFun(db, cb, rb) => unify_fun((sub, da, ca, ra, db, cb, rb))
+check_auth_after_unify : (UnifyResult, Q.AuthorityContract, Q.AuthorityContract, T.Ty, T.Ty) -> UnifyResult
+check_auth_after_unify (res, aa, ab, ta, tb) = match res {
+    UnifyOk(sub1) => match Q.authority_equal((apply_subst_authority((sub1, aa)), apply_subst_authority((sub1, ab)))) {
+        true => UnifyOk(sub1)
+        false => UnifyMismatch(ta, tb)
+    }
+    err => err
+}
+
+unify_fun_rhs : (Subst, T.Ty, T.Ty, T.EffectRowTy, Q.AuthorityContract, T.Ty, T.Ty) -> UnifyResult
+unify_fun_rhs (sub, da, ca, ra, aa, ta, tb) = match tb {
+    T.TyFun(db, cb, rb, ab) => check_auth_after_unify((unify_fun((sub, da, ca, ra, db, cb, rb)), aa, ab, ta, tb))
     _ => UnifyMismatch(ta, tb)
 }
 
-unify_support : (Subst, List<T.SupportBoundTy>, T.Ty, T.Ty, T.Ty) -> UnifyResult
-unify_support (sub, sa, ia, ta, tb) = match tb {
-    T.TySupport(sb, ib) => match support_list_equal((sa, sb)) {
-        true => unify((sub, ia, ib))
+check_support_after_unify : (UnifyResult, List<Q.SupportAtom>, List<Q.SupportAtom>, T.Ty, T.Ty) -> UnifyResult
+check_support_after_unify (res, sa, sb, ta, tb) = match res {
+    UnifyOk(sub1) => match Q.support_set_equal((apply_subst_support((sub1, sa)), apply_subst_support((sub1, sb)))) {
+        true => UnifyOk(sub1)
         false => UnifyMismatch(ta, tb)
     }
-    _ => UnifyMismatch(ta, tb)
+    err => err
+}
+
+unify_qualified_boundary : (Subst, T.Ty, T.Ty) -> UnifyResult
+unify_qualified_boundary (sub, ta, tb) = match Q.usage_equal((T.ty_usage(ta), T.ty_usage(tb))) {
+    false => UnifyMismatch(ta, tb)
+    true => check_support_after_unify((unify((sub, T.unqualify_ty(ta), T.unqualify_ty(tb))), T.ty_support(ta), T.ty_support(tb), ta, tb))
 }
 
 unify_evidence : (Subst, ID.MethodId, List<T.Ty>, List<ID.TypeVarRecord>, T.Ty, T.Ty, T.Ty) -> UnifyResult
@@ -831,8 +1177,37 @@ unify_fun (sub, da, ca, ra, db, cb, rb) = match unify((sub, da, db)) {
 
 pub expose_function : (Subst, T.Ty) -> Option<(T.Ty, T.Ty, T.EffectRowTy)>
 expose_function (sub, ty) = match apply_subst_ty((sub, ty)) {
-    T.TyFun(dom, cod, eff) => Some((dom, cod, eff))
-    T.TySupport(_, inner) => expose_function((sub, inner))
+    T.TyFun(dom, cod, eff, _) => Some((dom, cod, eff))
+    T.TyQualified(inner, _, _) => expose_function((sub, inner))
+    _ => None
+}
+
+pub expose_function_with_authority : (Subst, T.Ty) -> Option<(T.Ty, T.Ty, T.EffectRowTy, Q.AuthorityContract)>
+expose_function_with_authority (sub, ty) = match apply_subst_ty((sub, ty)) {
+    T.TyFun(dom, cod, eff, auth) => Some((dom, cod, eff, auth))
+    T.TyQualified(inner, _, _) => expose_function_with_authority((sub, inner))
+    _ => None
+}
+
+/// Checks whether `actual` may be restricted at an outer qualified-value boundary to `expected`.
+/// Permits narrowing usage (`UUnrestricted -> UAffine -> ULinear`) and widening retained support;
+/// keeps underlying shape, nested qualifications, effect row, and authority contract invariant.
+pub safe_value_restriction : (Subst, T.Ty, T.Ty) -> Option<Subst>
+safe_value_restriction (sub, actual, expected) = {
+    let a = apply_subst_ty((sub, actual))
+    let e = apply_subst_ty((sub, expected))
+    match Q.usage_le((T.ty_usage(a), T.ty_usage(e))) {
+        false => None
+        true => check_restricted_support((unify((sub, T.unqualify_ty(a), T.unqualify_ty(e))), T.ty_support(a), T.ty_support(e)))
+    }
+}
+
+check_restricted_support : (UnifyResult, List<Q.SupportAtom>, List<Q.SupportAtom>) -> Option<Subst>
+check_restricted_support (result, actual, expected) = match result {
+    UnifyOk(sub) => match Q.support_subset((apply_subst_support((sub, actual)), apply_subst_support((sub, expected)))) {
+        true => Some(sub)
+        false => None
+    }
     _ => None
 }
 
@@ -863,21 +1238,68 @@ lookup_row_tv_sub (tv, xs) = match xs {
 }
 
 pub subst_tv_ty : (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, T.Ty) -> T.Ty
-subst_tv_ty (tsub, rsub, ty) = match ty {
+subst_tv_ty (tsub, rsub, ty) = subst_tv_ty_ctx((Nil, tsub, rsub, ty))
+
+pub subst_tv_ty_with_support : (Subst, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, T.Ty) -> T.Ty
+subst_tv_ty_with_support (sub, tsub, rsub, ty) = {
+    let Subst(_, _, templates, _) = sub
+    subst_tv_ty_ctx((templates, tsub, rsub, ty))
+}
+
+subst_tv_ty_ctx : (List<SupportTemplate>, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, T.Ty) -> T.Ty
+subst_tv_ty_ctx (templates, tsub, rsub, ty) = match ty {
     T.TyPrim(p) => T.TyPrim(p)
-    T.TyNominal(nid, args) => T.TyNominal(nid, subst_tv_ty_list((tsub, rsub, args)))
-    T.TyApp(f, args) => make_ty_app((subst_tv_ty((tsub, rsub, f)), subst_tv_ty_list((tsub, rsub, args))))
+    T.TyNominal(nid, args) => T.TyNominal(nid, subst_tv_ty_list_ctx((templates, tsub, rsub, args)))
+    T.TyApp(f, args) => make_ty_app((subst_tv_ty_ctx((templates, tsub, rsub, f)), subst_tv_ty_list_ctx((templates, tsub, rsub, args))))
     T.TyVar(tv) => match lookup_tv_sub((tv, tsub)) {
         None => T.TyVar(tv)
         Some(rep) => rep
     }
     T.TyMeta(id) => T.TyMeta(id)
-    T.TyTuple(elems) => T.TyTuple(subst_tv_ty_list((tsub, rsub, elems)))
-    T.TyFun(dom, cod, eff) => T.TyFun(subst_tv_ty((tsub, rsub, dom)), subst_tv_ty((tsub, rsub, cod)), subst_tv_row((tsub, rsub, eff)))
-    T.TySupport(bounds, inner) => T.TySupport(bounds, subst_tv_ty((tsub, rsub, inner)))
-    T.TyEvidence(mid, args, tvs, body) => subst_evidence((tsub, rsub, mid, args, tvs, body))
+    T.TyTuple(elems) => T.TyTuple(subst_tv_ty_list_ctx((templates, tsub, rsub, elems)))
+    T.TyFun(dom, cod, eff, auth) => T.TyFun(subst_tv_ty_ctx((templates, tsub, rsub, dom)), subst_tv_ty_ctx((templates, tsub, rsub, cod)), subst_tv_row((templates, tsub, rsub, eff)), subst_tv_authority((tsub, auth)))
+    T.TyQualified(inner, usage, sup) => T.mk_qualified((subst_tv_ty_ctx((templates, tsub, rsub, inner)), usage, instantiate_support((templates, tsub, sup))))
+    T.TyEvidence(mid, args, tvs, body) => subst_evidence((templates, tsub, rsub, mid, args, tvs, body))
     T.TyTrace(t) => trace_apply((t, trace_subst_variable tsub, Nil))
     T.TyError => T.TyError
+}
+
+scope_atom_from_ty : (ID.TypeVariableId, T.Ty) -> Q.ScopeAtom
+scope_atom_from_ty (tv, rep) = match rep {
+    T.TyNominal(nid, args) => match args {
+        Nil => Q.ScopeNominal(nid)
+        _ => Q.ScopeVar(tv)
+    }
+    T.TyVar(tv2) => Q.ScopeVar(tv2)
+    T.TyMeta(m) => Q.ScopeMeta(m)
+    _ => Q.ScopeVar(tv)
+}
+
+subst_tv_scope_atom : (List<(ID.TypeVariableId, T.Ty)>, Q.ScopeAtom) -> Q.ScopeAtom
+subst_tv_scope_atom (tsub, atom) = match atom {
+    Q.ScopeVar(tv) => match lookup_tv_sub((tv, tsub)) {
+        Some(rep) => scope_atom_from_ty((tv, rep))
+        None => Q.ScopeVar(tv)
+    }
+    _ => atom
+}
+
+subst_tv_steps : (List<(ID.TypeVariableId, T.Ty)>, List<Q.AuthorityStep>) -> List<Q.AuthorityStep>
+subst_tv_steps (tsub, xs) = match xs {
+    Nil => Nil
+    Cons(Q.AuthorityStep(s, p1, p2), rest) => Cons(Q.AuthorityStep(subst_tv_scope_atom((tsub, s)), p1, p2), subst_tv_steps((tsub, rest)))
+}
+
+subst_tv_apart : (List<(ID.TypeVariableId, T.Ty)>, List<(Q.ScopeAtom, Q.ScopeAtom)>) -> List<(Q.ScopeAtom, Q.ScopeAtom)>
+subst_tv_apart (tsub, xs) = match xs {
+    Nil => Nil
+    Cons((a, b), rest) => Cons((subst_tv_scope_atom((tsub, a)), subst_tv_scope_atom((tsub, b))), subst_tv_apart((tsub, rest)))
+}
+
+subst_tv_authority : (List<(ID.TypeVariableId, T.Ty)>, Q.AuthorityContract) -> Q.AuthorityContract
+subst_tv_authority (tsub, auth) = {
+    let Q.AuthorityContract(steps, apart) = auth
+    Q.AuthorityContract(subst_tv_steps((tsub, steps)), subst_tv_apart((tsub, apart)))
 }
 
 mask_evidence_binders : (List<ID.TypeVarRecord>, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>) -> (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>)
@@ -886,31 +1308,40 @@ mask_evidence_binders (tvs, tsub, rsub) = match tvs {
     Cons(ID.TypeVarRecord(tv, _, _, _), rest) => mask_evidence_binders((rest, Cons((tv, T.TyVar(tv)), tsub), Cons((tv, T.TailRigid(tv)), rsub)))
 }
 
-subst_evidence : (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, ID.MethodId, List<T.Ty>, List<ID.TypeVarRecord>, T.Ty) -> T.Ty
-subst_evidence (tsub, rsub, mid, args, tvs, body) = {
+subst_evidence : (List<SupportTemplate>, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, ID.MethodId, List<T.Ty>, List<ID.TypeVarRecord>, T.Ty) -> T.Ty
+subst_evidence (templates, tsub, rsub, mid, args, tvs, body) = {
     let (inner_tsub, inner_rsub) = mask_evidence_binders((tvs, tsub, rsub))
-    T.TyEvidence(mid, subst_tv_ty_list((tsub, rsub, args)), tvs, subst_tv_ty((inner_tsub, inner_rsub, body)))
+    T.TyEvidence(mid, subst_tv_ty_list_ctx((templates, tsub, rsub, args)), tvs, subst_tv_ty_ctx((templates, inner_tsub, inner_rsub, body)))
 }
 
 pub subst_tv_ty_list : (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, List<T.Ty>) -> List<T.Ty>
-subst_tv_ty_list (tsub, rsub, xs) = match xs {
-    Nil => Nil
-    Cons(x, rest) => Cons(subst_tv_ty((tsub, rsub, x)), subst_tv_ty_list((tsub, rsub, rest)))
+subst_tv_ty_list (tsub, rsub, xs) = subst_tv_ty_list_ctx((Nil, tsub, rsub, xs))
+
+pub subst_tv_ty_list_with_support : (Subst, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, List<T.Ty>) -> List<T.Ty>
+subst_tv_ty_list_with_support (sub, tsub, rsub, xs) = {
+    let Subst(_, _, templates, _) = sub
+    subst_tv_ty_list_ctx((templates, tsub, rsub, xs))
 }
 
-subst_tv_eff_list : (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, List<T.EffectInstanceTy>) -> List<T.EffectInstanceTy>
-subst_tv_eff_list (tsub, rsub, xs) = match xs {
+subst_tv_ty_list_ctx : (List<SupportTemplate>, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, List<T.Ty>) -> List<T.Ty>
+subst_tv_ty_list_ctx (templates, tsub, rsub, xs) = match xs {
+    Nil => Nil
+    Cons(x, rest) => Cons(subst_tv_ty_ctx((templates, tsub, rsub, x)), subst_tv_ty_list_ctx((templates, tsub, rsub, rest)))
+}
+
+subst_tv_eff_list : (List<SupportTemplate>, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, List<T.EffectInstanceTy>) -> List<T.EffectInstanceTy>
+subst_tv_eff_list (templates, tsub, rsub, xs) = match xs {
     Nil => Nil
     Cons(inst, rest) => {
         let T.EffectInstanceTy(eid, args) = inst
-        Cons(T.EffectInstanceTy(eid, subst_tv_ty_list((tsub, rsub, args))), subst_tv_eff_list((tsub, rsub, rest)))
+        Cons(T.EffectInstanceTy(eid, subst_tv_ty_list_ctx((templates, tsub, rsub, args))), subst_tv_eff_list((templates, tsub, rsub, rest)))
     }
 }
 
-subst_tv_row : (List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, T.EffectRowTy) -> T.EffectRowTy
-subst_tv_row (tsub, rsub, row) = {
+subst_tv_row : (List<SupportTemplate>, List<(ID.TypeVariableId, T.Ty)>, List<(ID.TypeVariableId, T.EffectTailTy)>, T.EffectRowTy) -> T.EffectRowTy
+subst_tv_row (templates, tsub, rsub, row) = {
     let T.EffectRowTy(insts, tail) = row
-    let insts2 = subst_tv_eff_list((tsub, rsub, insts))
+    let insts2 = subst_tv_eff_list((templates, tsub, rsub, insts))
     let tail2 = match tail {
         None => None
         Some(t) => Some(subst_tv_tail((rsub, t)))
@@ -952,18 +1383,177 @@ pub instantiate_scheme : (T.Scheme, Int) -> (T.Ty, List<T.ConstraintTy>, Int)
 instantiate_scheme (sch, next_m) = {
     let T.Scheme(tvs, cs, body) = sch
     let (tsub, rsub, next_m2) = build_inst_maps((tvs, next_m, Nil, Nil))
-    let body2 = subst_tv_ty((tsub, rsub, body))
+    let body2 = subst_tv_ty((tsub, rsub, form_scheme_authority((tvs, cs, body))))
     let cs2 = subst_tv_constraints((tsub, rsub, cs))
     (body2, cs2, next_m2)
+}
+
+// Derive the apartness premise from symbolic names before any instantiation.
+// A pair is retained by substitution even when its endpoints subsequently alias.
+
+scope_formals : List<ID.TypeVarRecord> -> List<Q.SupportAtom>
+scope_formals params = match params {
+    Nil => Nil
+    Cons(param, rest) => {
+        let ID.TypeVarRecord(tv, _, kind, _) = param
+        match kind {
+            ID.RKindScope => Cons(Q.SupScope(Q.ScopeVar(tv)), scope_formals(rest))
+            _ => scope_formals(rest)
+        }
+    }
+}
+
+scope_names : (List<Q.SupportAtom>, T.Ty) -> List<Q.SupportAtom>
+scope_names (known, ty) = match ty {
+    T.TyVar(tv) => {
+        let atom = Q.SupScope(Q.ScopeVar(tv))
+        match Q.support_contains((atom, known)) {
+            true => Cons(atom, Nil)
+            false => Nil
+        }
+    }
+    T.TyNominal(id, args) => {
+        let ID.NominalId(_, _, local) = id
+        let names = scope_names_list((known, args))
+        match local {
+            true => Q.support_union((Cons(Q.SupScope(Q.ScopeNominal(id)), Nil), names))
+            false => names
+        }
+    }
+    T.TyApp(head, args) => scope_names_list((known, Cons(head, args)))
+    T.TyTuple(items) => scope_names_list((known, items))
+    T.TyQualified(inner, _, support) => Q.support_union((scope_names((known, inner)), support))
+    T.TyFun(dom, cod, row, auth) => Q.support_union((scope_names_list((known, Cons(dom, Cons(cod, Nil)))), Q.support_union((scope_row_names((known, row)), scope_authority_names(auth)))))
+    T.TyEvidence(_, args, locals, body) => scope_names_list((Q.support_union((scope_formals(locals), known)), Cons(body, args)))
+    _ => Nil
+}
+
+scope_names_list : (List<Q.SupportAtom>, List<T.Ty>) -> List<Q.SupportAtom>
+scope_names_list (known, tys) = match tys {
+    Nil => Nil
+    Cons(ty, rest) => Q.support_union((scope_names((known, ty)), scope_names_list((known, rest))))
+}
+
+scope_row_names : (List<Q.SupportAtom>, T.EffectRowTy) -> List<Q.SupportAtom>
+scope_row_names (known, T.EffectRowTy(instances, _)) = scope_instance_names((known, instances))
+
+scope_instance_names : (List<Q.SupportAtom>, List<T.EffectInstanceTy>) -> List<Q.SupportAtom>
+scope_instance_names (known, instances) = match instances {
+    Nil => Nil
+    Cons(inst, rest) => {
+        let T.EffectInstanceTy(_, args) = inst
+        Q.support_union((scope_names_list((known, args)), scope_instance_names((known, rest))))
+    }
+}
+
+scope_authority_names : Q.AuthorityContract -> List<Q.SupportAtom>
+scope_authority_names (Q.AuthorityContract(steps, pairs)) = Q.support_union((step_scope_names(steps), pair_scope_names(pairs)))
+
+step_scope_names : List<Q.AuthorityStep> -> List<Q.SupportAtom>
+step_scope_names steps = match steps {
+    Nil => Nil
+    Cons(Q.AuthorityStep(scope, _, _), rest) => Cons(Q.SupScope(scope), step_scope_names(rest))
+}
+
+pair_scope_names : List<(Q.ScopeAtom, Q.ScopeAtom)> -> List<Q.SupportAtom>
+pair_scope_names pairs = match pairs {
+    Nil => Nil
+    Cons((a, b), rest) => Cons(Q.SupScope(a), Cons(Q.SupScope(b), pair_scope_names(rest)))
+}
+
+add_apart_pair : ((Q.ScopeAtom, Q.ScopeAtom), List<(Q.ScopeAtom, Q.ScopeAtom)>) -> List<(Q.ScopeAtom, Q.ScopeAtom)>
+add_apart_pair (pair, acc) = match Q.scope_atom_equal(pair) {
+    true => acc
+    false => match Q.apart_in_list((pair, acc)) {
+        true => acc
+        false => Cons(pair, acc)
+    }
+}
+
+add_apart_pairs : (Q.ScopeAtom, List<Q.SupportAtom>, List<(Q.ScopeAtom, Q.ScopeAtom)>) -> List<(Q.ScopeAtom, Q.ScopeAtom)>
+add_apart_pairs (scope, names, acc) = match names {
+    Nil => acc
+    Cons(atom, rest) => match atom {
+        Q.SupScope(other) => add_apart_pairs((scope, rest, add_apart_pair(((scope, other), acc))))
+        _ => add_apart_pairs((scope, rest, acc))
+    }
+}
+
+form_apart_pairs : (List<Q.AuthorityStep>, List<Q.SupportAtom>, List<(Q.ScopeAtom, Q.ScopeAtom)>) -> List<(Q.ScopeAtom, Q.ScopeAtom)>
+form_apart_pairs (steps, names, acc) = match steps {
+    Nil => acc
+    Cons(Q.AuthorityStep(scope, before, after), rest) => {
+        let next = match Q.phase_equal((before, after)) {
+            true => acc
+            false => add_apart_pairs((scope, names, acc))
+        }
+        form_apart_pairs((rest, names, next))
+    }
+}
+
+form_authority : (List<Q.SupportAtom>, T.Ty, Q.AuthorityContract) -> Q.AuthorityContract
+form_authority (known, ty, auth) = {
+    let Q.AuthorityContract(steps, pairs) = auth
+    match steps {
+        Nil => auth
+        Cons(_, _) => {
+            let names = scope_names((known, ty))
+            Q.AuthorityContract(steps, form_apart_pairs((steps, names, pairs)))
+        }
+    }
+}
+
+// Keep enclosing closure support visible when forming a callable premise.
+form_authority_nested : (List<Q.SupportAtom>, List<Q.SupportAtom>, T.Ty) -> T.Ty
+form_authority_nested (known, enclosing, ty) = match ty {
+    T.TyQualified(inner, usage, support) => T.TyQualified(form_authority_nested((known, Q.support_union((enclosing, support)), inner)), usage, support)
+    T.TyFun(dom, cod, row, auth) => {
+        let d = form_authority_nested((known, Nil, dom))
+        let c = form_authority_nested((known, Nil, cod))
+        let complete = T.mk_qualified((T.TyFun(d, c, row, auth), Q.UUnrestricted, enclosing))
+        T.TyFun(d, c, row, form_authority((known, complete, auth)))
+    }
+    T.TyNominal(id, args) => T.TyNominal(id, form_authority_list((known, args)))
+    T.TyTuple(items) => T.TyTuple(form_authority_list((known, items)))
+    T.TyApp(head, args) => T.TyApp(form_authority_nested((known, Nil, head)), form_authority_list((known, args)))
+    T.TyEvidence(mid, args, locals, body) => T.TyEvidence(mid, form_authority_list((known, args)), locals, form_authority_nested((Q.support_union((known, scope_formals(locals))), Nil, body)))
+    _ => ty
+}
+
+form_authority_list : (List<Q.SupportAtom>, List<T.Ty>) -> List<T.Ty>
+form_authority_list (known, tys) = match tys {
+    Nil => Nil
+    Cons(ty, rest) => Cons(form_authority_nested((known, Nil, ty)), form_authority_list((known, rest)))
+}
+
+pub form_authority_type : (List<ID.TypeVarRecord>, T.Ty) -> T.Ty
+form_authority_type (params, ty) = form_authority_nested((scope_formals(params), Nil, ty))
+
+constraint_scope_names : (List<Q.SupportAtom>, List<T.ConstraintTy>) -> List<Q.SupportAtom>
+constraint_scope_names (known, constraints) = match constraints {
+    Nil => Nil
+    Cons(req, rest) => {
+        let T.ConstraintTy(_, args, _) = req
+        Q.support_union((scope_names_list((known, args)), constraint_scope_names((known, rest))))
+    }
+}
+
+pub form_scheme_authority : (List<ID.TypeVarRecord>, List<T.ConstraintTy>, T.Ty) -> T.Ty
+form_scheme_authority (params, constraints, ty) = {
+    let known = scope_formals(params)
+    form_authority_nested((known, constraint_scope_names((known, constraints)), ty))
 }
 
 // --- Conversion from ResolvedType to semantic Ty ---
 
 pub resolved_to_ty : R.ResolvedType -> T.Ty
-resolved_to_ty rty = match rty {
+resolved_to_ty rty = form_authority_type((Nil, resolved_to_ty_raw(rty)))
+
+resolved_to_ty_raw : R.ResolvedType -> T.Ty
+resolved_to_ty_raw rty = match rty {
     R.RTypeHead(href, _) => resolved_head_to_ty((href, Nil))
     R.RTypeApp(f, arg, _) => {
-        let (head_opt, args) = collect_app_args((f, Cons(resolved_to_ty(arg), Nil)))
+        let (head_opt, args) = collect_app_args((f, Cons(resolved_to_ty_raw(arg), Nil)))
         match head_opt {
             None => T.TyError
             Some(href) => resolved_head_to_ty((href, args))
@@ -975,10 +1565,12 @@ resolved_to_ty rty = match rty {
             None => T.pure_row ()
             Some(r) => resolved_row_to_ty(r)
         }
-        T.TyFun(resolved_to_ty(dom), resolved_to_ty(cod), eff)
+        T.TyFun(resolved_to_ty_raw(dom), resolved_to_ty_raw(cod), eff, Q.empty_authority ())
     }
-    R.RTypeQualified(_, body, _) => resolved_to_ty(body)
-    R.RTypeSupport(bounds, body, _) => T.TySupport(resolved_bounds_to_ty(bounds), resolved_to_ty(body))
+    R.RTypeQualified(_, body, _) => resolved_to_ty_raw(body)
+    R.RTypeUsage(usage, body, _) => T.mk_qualified((resolved_to_ty_raw(body), Q.usage_from_ast(usage), Nil))
+    R.RTypeSupport(bounds, body, _) => T.mk_qualified((resolved_to_ty_raw(body), Q.UUnrestricted, resolved_bounds_to_atoms(bounds)))
+    R.RTypeAuthority(steps, body, _) => attach_authority((resolved_steps_to_contract(steps), resolved_to_ty_raw(body)))
     R.RTypeTrace(t, _) => canonical_trace(resolved_trace_atoms(t))
 }
 
@@ -992,7 +1584,7 @@ resolved_head_to_ty (href, args) = match href {
 collect_app_args : (R.ResolvedType, List<T.Ty>) -> (Option<R.ResolvedTypeRef>, List<T.Ty>)
 collect_app_args (rty, acc) = match rty {
     R.RTypeHead(href, _) => (Some(href), acc)
-    R.RTypeApp(f, arg, _) => collect_app_args((f, Cons(resolved_to_ty(arg), acc)))
+    R.RTypeApp(f, arg, _) => collect_app_args((f, Cons(resolved_to_ty_raw(arg), acc)))
     _ => (None, acc)
 }
 
@@ -1020,16 +1612,46 @@ resolved_row_to_ty (R.ResolvedEffectRow(insts, tail_opt, _)) = {
     T.EffectRowTy(resolved_eff_inst_to_ty(insts), tail)
 }
 
-resolved_bound_to_ty : R.ResolvedSupportBound -> T.SupportBoundTy
-resolved_bound_to_ty b = match b {
-    R.RSupportScope(nid, _) => T.SupportScopeTy(nid)
-    R.RSupportProjection(tv, _) => T.SupportProjTy(tv)
+resolved_phase_to_ty : R.ResolvedScopePhase -> Q.ScopePhase
+resolved_phase_to_ty p = match p {
+    R.RPhaseUnissued => Q.PhaseUnissued
+    R.RPhaseLive => Q.PhaseLive
+    R.RPhaseClosed => Q.PhaseClosed
 }
 
-resolved_bounds_to_ty : List<R.ResolvedSupportBound> -> List<T.SupportBoundTy>
-resolved_bounds_to_ty xs = match xs {
+resolved_scope_ref_to_atom : R.ResolvedScopeRef -> Q.ScopeAtom
+resolved_scope_ref_to_atom s = match s {
+    R.RScopeNominal(nid) => Q.ScopeNominal(nid)
+    R.RScopeVar(tv) => Q.ScopeVar(tv)
+}
+
+resolved_steps_to_list : List<R.ResolvedAuthorityStep> -> List<Q.AuthorityStep>
+resolved_steps_to_list xs = match xs {
     Nil => Nil
-    Cons(x, rest) => Cons(resolved_bound_to_ty(x), resolved_bounds_to_ty(rest))
+    Cons(R.ResolvedAuthorityStep(s, p1, p2, _), rest) => Cons(Q.AuthorityStep(resolved_scope_ref_to_atom(s), resolved_phase_to_ty(p1), resolved_phase_to_ty(p2)), resolved_steps_to_list(rest))
+}
+
+resolved_steps_to_contract : List<R.ResolvedAuthorityStep> -> Q.AuthorityContract
+resolved_steps_to_contract steps = Q.AuthorityContract(resolved_steps_to_list(steps), Nil)
+
+attach_authority : (Q.AuthorityContract, T.Ty) -> T.Ty
+attach_authority (auth, ty) = match ty {
+    T.TyFun(dom, cod, eff, _) => T.TyFun(dom, cod, eff, auth)
+    T.TyQualified(inner, u, s) => T.TyQualified(attach_authority((auth, inner)), u, s)
+    other => other
+}
+
+resolved_bound_to_atom : R.ResolvedSupportBound -> Q.SupportAtom
+resolved_bound_to_atom b = match b {
+    R.RSupportScope(nid, _) => Q.SupScope(Q.ScopeNominal(nid))
+    R.RSupportScopeVar(tv, _) => Q.SupScope(Q.ScopeVar(tv))
+    R.RSupportProjection(tv, _) => Q.SupTypeParam(tv)
+}
+
+resolved_bounds_to_atoms : List<R.ResolvedSupportBound> -> List<Q.SupportAtom>
+resolved_bounds_to_atoms xs = match xs {
+    Nil => Nil
+    Cons(x, rest) => Cons(resolved_bound_to_atom(x), resolved_bounds_to_atoms(rest))
 }
 
 pub resolved_iface_to_constraint : R.ResolvedInterfaceApp -> T.ConstraintTy
@@ -1039,6 +1661,73 @@ pub resolved_ifaces_to_constraints : List<R.ResolvedInterfaceApp> -> List<T.Cons
 resolved_ifaces_to_constraints xs = match xs {
     Nil => Nil
     Cons(x, rest) => Cons(resolved_iface_to_constraint(x), resolved_ifaces_to_constraints(rest))
+}
+
+/// A written bound must contain the retained support intrinsic to its underlying value.
+pub valid_support_bound : (Subst, T.Ty, List<Q.SupportAtom>) -> Bool
+valid_support_bound (sub, inner, bound) = Q.support_subset((retained_support((sub, inner)), apply_subst_support((sub, bound))))
+
+pub valid_resolved_support : (Subst, R.ResolvedType) -> Bool
+valid_resolved_support (sub, ty) = match ty {
+    R.RTypeSupport(bounds, body, _) => match valid_support_bound((sub, resolved_to_ty(body), resolved_bounds_to_atoms(bounds))) {
+        false => false
+        true => valid_resolved_support((sub, body))
+    }
+    R.RTypeUsage(_, body, _) => valid_resolved_support((sub, body))
+    R.RTypeAuthority(_, body, _) => valid_resolved_support((sub, body))
+    R.RTypeApp(head, arg, _) => valid_resolved_support_list((sub, Cons(head, Cons(arg, Nil))))
+    R.RTypeTuple(items, _) => valid_resolved_support_list((sub, items))
+    R.RTypeFunction(dom, cod, row, _) => match valid_resolved_support_list((sub, Cons(dom, Cons(cod, Nil)))) {
+        false => false
+        true => match row {
+            None => true
+            Some(value) => valid_resolved_support_row((sub, value))
+        }
+    }
+    R.RTypeQualified(constraints, body, _) => match valid_resolved_support((sub, body)) {
+        false => false
+        true => valid_resolved_support_constraints((sub, constraints))
+    }
+    _ => true
+}
+
+pub valid_resolved_support_list : (Subst, List<R.ResolvedType>) -> Bool
+valid_resolved_support_list (sub, types) = match types {
+    Nil => true
+    Cons(ty, rest) => match valid_resolved_support((sub, ty)) {
+        true => valid_resolved_support_list((sub, rest))
+        false => false
+    }
+}
+
+valid_resolved_support_row : (Subst, R.ResolvedEffectRow) -> Bool
+valid_resolved_support_row (sub, row) = {
+    let R.ResolvedEffectRow(instances, _, _) = row
+    valid_resolved_support_effects((sub, instances))
+}
+
+valid_resolved_support_effects : (Subst, List<R.ResolvedEffectInstance>) -> Bool
+valid_resolved_support_effects (sub, instances) = match instances {
+    Nil => true
+    Cons(inst, rest) => {
+        let R.ResolvedEffectInstance(_, args, _) = inst
+        match valid_resolved_support_list((sub, args)) {
+            true => valid_resolved_support_effects((sub, rest))
+            false => false
+        }
+    }
+}
+
+pub valid_resolved_support_constraints : (Subst, List<R.ResolvedInterfaceApp>) -> Bool
+valid_resolved_support_constraints (sub, constraints) = match constraints {
+    Nil => true
+    Cons(req, rest) => {
+        let R.ResolvedInterfaceApp(_, args, _) = req
+        match valid_resolved_support_list((sub, args)) {
+            true => valid_resolved_support_constraints((sub, rest))
+            false => false
+        }
+    }
 }
 
 /// Extracts top-level qualified interface constraints and underlying body type from a `ResolvedType`.

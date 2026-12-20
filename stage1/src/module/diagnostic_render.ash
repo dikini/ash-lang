@@ -61,8 +61,8 @@ event_ids ty = match ty {
     T.TyNominal(_, args) => type_events(args)
     T.TyApp(head, args) => type_events(Cons(head, args))
     T.TyTuple(items) => type_events(items)
-    T.TyFun(dom, cod, _) => type_events(Cons(dom, Cons(cod, Nil)))
-    T.TySupport(_, inner) => event_ids(inner)
+    T.TyFun(dom, cod, _, _) => type_events(Cons(dom, Cons(cod, Nil)))
+    T.TyQualified(inner, _, _) => event_ids(inner)
     T.TyEvidence(_, args, _, body) => type_events(Cons(body, args))
     _ => Nil
 }

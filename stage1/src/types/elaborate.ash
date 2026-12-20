@@ -9,6 +9,7 @@ import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
 import @stage1.resolve.resolved as R
 import @stage1.types.ty as T
+import @stage1.types.qual as Q
 import @stage1.types.unify as U
 import @stage1.types.env as E
 import @stage1.types.env (ActiveSlot)
@@ -21,69 +22,16 @@ import @stage1.types.effect_handlers (zip_tv_list, propagate_fixed_alias, lookup
     select_predicate_groups, check_handler_uses, subtract_effect_keys, flatten_effect_groups,
     alloc_handler_binders, bind_handler_groups, fixed_slot_keys, BackingMethod, backing_method)
 import @stage1.core.core as C
+import @stage1.core.names as N
+import @stage1.core.transform as X
 
 // --- Scope escape check for `scope<S>` ---
 
 ty_mentions_scope : (ID.NominalId, T.Ty) -> Bool
-ty_mentions_scope (sid, ty) = match ty {
-    T.TyNominal(nid, args) => match ID.nominal_id_equal((sid, nid)) {
-        true => true
-        false => ty_list_mentions_scope((sid, args))
-    }
-    T.TyTuple(elems) => ty_list_mentions_scope((sid, elems))
-    T.TyApp(head, args) => ty_list_mentions_scope((sid, Cons(head, args)))
-    T.TyEvidence(_, args, _, body) => ty_list_mentions_scope((sid, Cons(body, args)))
-    T.TyFun(dom, cod, T.EffectRowTy(instances, _)) => match ty_list_mentions_scope((sid, Cons(dom, Cons(cod, Nil)))) {
-        true => true
-        false => row_mentions_scope((sid, instances))
-    }
-    T.TySupport(bounds, inner) => match bounds_mention_scope((sid, bounds)) {
-        true => true
-        false => ty_mentions_scope((sid, inner))
-    }
-    T.TyTrace(atoms) => trace_mentions_scope((sid, atoms))
-    _ => false
-}
-
-trace_mentions_scope : (ID.NominalId, List<T.TraceAtom>) -> Bool
-trace_mentions_scope (sid, atoms) = match atoms {
-    Nil => false
-    Cons(T.TraceEvent(nid), rest) => match ID.nominal_id_equal((sid, nid)) {
-        true => true
-        false => trace_mentions_scope((sid, rest))
-    }
-    Cons(_, rest) => trace_mentions_scope((sid, rest))
-}
+ty_mentions_scope (sid, ty) = Q.support_contains((Q.SupScope(Q.ScopeNominal(sid)), N.type_names((false, ty))))
 
 ty_list_mentions_scope : (ID.NominalId, List<T.Ty>) -> Bool
-ty_list_mentions_scope (sid, xs) = match xs {
-    Nil => false
-    Cons(x, rest) => match ty_mentions_scope((sid, x)) {
-        true => true
-        false => ty_list_mentions_scope((sid, rest))
-    }
-}
-
-row_mentions_scope : (ID.NominalId, List<T.EffectInstanceTy>) -> Bool
-row_mentions_scope (sid, instances) = match instances {
-    Nil => false
-    Cons(T.EffectInstanceTy(_, args), rest) => match ty_list_mentions_scope((sid, args)) {
-        true => true
-        false => row_mentions_scope((sid, rest))
-    }
-}
-
-bounds_mention_scope : (ID.NominalId, List<T.SupportBoundTy>) -> Bool
-bounds_mention_scope (sid, bs) = match bs {
-    Nil => false
-    Cons(b, rest) => match b {
-        T.SupportScopeTy(nid) => match ID.nominal_id_equal((sid, nid)) {
-            true => true
-            false => bounds_mention_scope((sid, rest))
-        }
-        T.SupportProjTy(_) => bounds_mention_scope((sid, rest))
-    }
-}
+ty_list_mentions_scope (sid, xs) = Q.support_contains((Q.SupScope(Q.ScopeNominal(sid)), N.type_list_names((false, xs))))
 
 expression_span : R.ResolvedExpr -> ByteSpan
 expression_span expr = match expr {
@@ -138,7 +86,7 @@ check_boundary : (E.CheckState, E.NominalBoundary) -> E.CheckState
 check_boundary (st, boundary) = {
     let E.NominalBoundary(nid, ty, bindings, row, sp, declaration) = boundary
     let sub = E.state_subst(st)
-    let outward = U.apply_subst_ty((sub, T.TyFun(T.ty_unit (), ty, row)))
+    let outward = U.apply_subst_ty((sub, T.TyFun(T.ty_unit (), ty, row, Q.empty_authority ())))
     match (ty_mentions_scope((nid, outward)), bindings_mention_scope((nid, sub, bindings))) {
         (false, false) => st
         _ => E.add_diag((st, T.mk_diag(("type.local-nominal-escape", sp, Cons(declaration, Nil), None, None, "A local nominal occurs in an outward type"))))
@@ -187,9 +135,20 @@ synth_expr (env, st, expr) = match expr {
 }
 
 /// Checks `expr` against `expected_ty`, propagating expected types where required (AD-0006).
+activate_qualification : (E.CheckState, T.Ty) -> E.CheckState
+activate_qualification (st, ty) = match ty {
+    T.TyQualified(_, _, _) => E.set_subst((st, U.enable_qualification((E.state_subst(st), true))))
+    T.TyFun(_, _, _, auth) => match Q.is_empty_authority(auth) {
+        true => st
+        false => E.set_subst((st, U.enable_qualification((E.state_subst(st), true))))
+    }
+    _ => st
+}
+
 pub check_expr : (E.TypeEnv, E.CheckState, R.ResolvedExpr, T.Ty) -> (C.CoreExpr, E.CheckState)
 check_expr (env, st, expr, expected_ty) = {
     let exp = U.apply_subst_ty((E.state_subst(st), expected_ty))
+    let st = activate_qualification((st, exp))
     match expr {
         R.RExprFloat(lex, sp) => (C.CExprVal(C.CValFloat(lex, exp, C.CoreProvenance(sp, C.OriginExpr))), st)
         R.RExprHole(name, sp) => (C.CExprHole(name, exp, C.CoreProvenance(sp, C.OriginExpr)), st)
@@ -197,12 +156,16 @@ check_expr (env, st, expr, expected_ty) = {
         R.RExprBlock(items, final_e, sp) => synth_block((env, st, items, final_e, sp, Some(exp)))
         R.RExprMatch(scrut, arms, sp) => synth_match((env, st, scrut, arms, sp, Some(exp)))
         R.RExprScope(sid, _, body, sp) => synth_scope((env, st, sid, body, sp, Some(exp)))
+        R.RExprApp(callee, arg, sp) => check_app((env, st, callee, arg, exp, sp))
         _ => {
             let (ce, st1) = synth_expr((env, st, expr))
             let found = C.core_expr_ty(ce)
             let sp = C.prov_span(C.core_expr_prov(ce))
-            let st2 = E.unify_or_diag((st1, exp, found, sp, "Expression type disagrees with expected type"))
-            (ce, st2)
+            let sub1 = E.state_subst(st1)
+            match U.safe_value_restriction((sub1, found, exp)) {
+                Some(sub2) => (ce, E.set_subst((st1, sub2)))
+                None => (ce, E.unify_or_diag((st1, exp, found, sp, "Expression type disagrees with expected type")))
+            }
         }
     }
 }
@@ -236,8 +199,7 @@ synth_term_ref (env, st, tref) = match tref {
                 None => res_ty
                 Some(pty) => T.ty_fun_pure((pty, res_ty))
             }
-            let (ty, _, nm2) = U.instantiate_scheme((T.Scheme(tvs, Nil, full_ty), E.state_next_meta(st)))
-            let st1 = E.set_next_meta((st, nm2))
+            let (ty, _, st1) = E.instantiate_checked_scheme((st, T.Scheme(tvs, Nil, full_ty), sp))
             (C.CExprVal(C.CValConstructor(cid, ty, C.CoreProvenance(sp, C.OriginExpr))), st1)
         }
     }
@@ -251,8 +213,7 @@ synth_term_ref (env, st, tref) = match tref {
             let all_tvs = append((iface_tvs, meth_tvs))
             let iface_args = tvs_to_ty_vars(iface_tvs)
             let req = T.ConstraintTy(iid, iface_args, sp)
-            let (ty, cs, nm2) = U.instantiate_scheme((T.Scheme(all_tvs, Cons(req, Nil), mty), E.state_next_meta(st)))
-            let st1 = E.set_next_meta((st, nm2))
+            let (ty, cs, st1) = E.instantiate_checked_scheme((st, T.Scheme(all_tvs, Cons(req, Nil), mty), sp))
             let (token, st2) = E.record_wanted((st1, env, E.WantedMethod(mid), cs))
             (C.CExprVal(C.CValVar(token, ty, C.CoreProvenance(sp, C.OriginExpr))), st2)
         }
@@ -287,6 +248,82 @@ is_pure_row : T.EffectRowTy -> Bool
 is_pure_row (T.EffectRowTy(Nil, None)) = true
 is_pure_row _ = false
 
+any_scope_mentioned : (List<ID.NominalId>, List<T.Ty>) -> Bool
+any_scope_mentioned (scopes, args) = match scopes {
+    Nil => false
+    Cons(sid, rest) => match ty_list_mentions_scope((sid, args)) {
+        true => true
+        false => any_scope_mentioned((rest, args))
+    }
+}
+
+is_active_scoped_native : (E.TypeEnv, T.EffectInstanceTy) -> Bool
+is_active_scoped_native (env, inst) = {
+    let T.EffectInstanceTy(eid, args) = inst
+    match E.is_foreign_effect((env, eid)) {
+        true => any_scope_mentioned((E.env_scopes(env), args))
+        false => false
+    }
+}
+
+filter_active_scope_insts : (E.TypeEnv, List<T.EffectInstanceTy>) -> List<T.EffectInstanceTy>
+filter_active_scope_insts (env, insts) = match insts {
+    Nil => Nil
+    Cons(inst, rest) => match is_active_scoped_native((env, inst)) {
+        true => filter_active_scope_insts((env, rest))
+        false => Cons(inst, filter_active_scope_insts((env, rest)))
+    }
+}
+
+filter_active_scope_row : (E.TypeEnv, T.EffectRowTy) -> T.EffectRowTy
+filter_active_scope_row (env, row) = {
+    let T.EffectRowTy(insts, tail) = row
+    T.EffectRowTy(filter_active_scope_insts((env, insts)), tail)
+}
+
+admit_scoped_call_row : (E.TypeEnv, E.CheckState, T.EffectRowTy, ByteSpan) -> E.CheckState
+admit_scoped_call_row (env, st, eff_z, sp) = {
+    let rem = filter_active_scope_row((env, eff_z))
+    match is_pure_row(rem) {
+        true => st
+        false => E.admit_call_row_or_diag((st, E.env_row(env), rem, sp, "Call effect row is not permitted in ambient effect row"))
+    }
+}
+
+check_app : (E.TypeEnv, E.CheckState, R.ResolvedExpr, R.ResolvedExpr, T.Ty, ByteSpan) -> (C.CoreExpr, E.CheckState)
+check_app (env, st, callee, arg, exp, sp) = {
+    let (c_callee, st1) = synth_expr((env, st, callee))
+    let callee_ty = U.apply_subst_ty((E.state_subst(st1), C.core_expr_ty(c_callee)))
+    match U.expose_function((E.state_subst(st1), callee_ty)) {
+        Some(parts) => {
+            let (dom, cod, eff) = parts
+            let (c_arg, checked) = check_expr((env, st1, arg, dom))
+            let arg_sp = C.prov_span(C.core_expr_prov(c_arg))
+            let callee_sp = C.prov_span(C.core_expr_prov(c_callee))
+            let st2 = E.label_argument_mismatch((checked, arg_sp, callee_sp))
+            let st2b = match U.safe_value_restriction((E.state_subst(st2), cod, exp)) {
+                Some(sub_r) => E.set_subst((st2, sub_r))
+                None => E.unify_or_diag((st2, exp, cod, sp, "Expression type disagrees with expected type"))
+            }
+            let eff_z = U.apply_subst_row((E.state_subst(st2b), eff))
+            let st3 = match is_pure_row(eff_z) {
+                true => st2b
+                false => admit_scoped_call_row((env, st2b, eff_z, sp))
+            }
+            let res_ty = U.apply_subst_ty((E.state_subst(st3), cod))
+            (C.CExprApp(c_callee, c_arg, res_ty, C.CoreProvenance(sp, C.OriginExpr)), st3)
+        }
+        None => {
+            let (ce, st2) = synth_app((env, st, callee, arg, sp))
+            let found = C.core_expr_ty(ce)
+            match U.safe_value_restriction((E.state_subst(st2), found, exp)) {
+                Some(sub2) => (ce, E.set_subst((st2, sub2)))
+                None => (ce, E.unify_or_diag((st2, exp, found, sp, "Expression type disagrees with expected type")))
+            }
+        }
+    }
+}
+
 synth_app : (E.TypeEnv, E.CheckState, R.ResolvedExpr, R.ResolvedExpr, ByteSpan) -> (C.CoreExpr, E.CheckState)
 synth_app (env, st, callee, arg, sp) = {
     let (c_callee, st1) = synth_expr((env, st, callee))
@@ -300,7 +337,7 @@ synth_app (env, st, callee, arg, sp) = {
             let eff_z = U.apply_subst_row((E.state_subst(st2), eff))
             let st3 = match is_pure_row(eff_z) {
                 true => st2
-                false => E.admit_call_row_or_diag((st2, E.env_row(env), eff_z, sp, "Call effect row is not permitted in ambient effect row"))
+                false => admit_scoped_call_row((env, st2, eff_z, sp))
             }
             let res_ty = U.apply_subst_ty((E.state_subst(st3), cod))
             (C.CExprApp(c_callee, c_arg, res_ty, C.CoreProvenance(sp, C.OriginExpr)), st3)
@@ -310,7 +347,7 @@ synth_app (env, st, callee, arg, sp) = {
                 let (dom, st2) = E.fresh_meta(st1)
                 let (cod, st3) = E.fresh_meta(st2)
                 let (c_arg, st4) = check_expr((env, st3, arg, dom))
-                let fun_ty = T.TyFun(dom, cod, E.env_row(env))
+                let fun_ty = T.TyFun(dom, cod, E.env_row(env), Q.empty_authority ())
                 let st5 = E.unify_or_diag((st4, callee_ty, fun_ty, sp, "Expected a function in application"))
                 let res_ty = U.apply_subst_ty((E.state_subst(st5), cod))
                 (C.CExprApp(c_callee, c_arg, res_ty, C.CoreProvenance(sp, C.OriginExpr)), st5)
@@ -345,30 +382,81 @@ synth_infix (env, st, op, lhs, rhs, sp) = match op {
 
 // --- Lambda synthesis & expected-type checking ---
 
+type CaptureQualification = CaptureQualification(Q.ValueUsage, List<Q.SupportAtom>)
+
+capture_refs : (E.TypeEnv, U.Subst, List<ID.BinderId>, CaptureQualification) -> CaptureQualification
+capture_refs (env, sub, refs, acc) = match refs {
+    Nil => acc
+    Cons(bid, rest) => match E.lookup_binder((env, bid)) {
+        None => capture_refs((env, sub, rest, acc))
+        Some(scheme) => {
+            let T.Scheme(_, _, ty) = scheme
+            let CaptureQualification(usage, support) = acc
+            let next_usage = Q.usage_intersect((usage, U.effective_usage((sub, ty))))
+            let next_support = Q.support_union((support, U.retained_support((sub, ty))))
+            capture_refs((env, sub, rest, CaptureQualification(next_usage, next_support)))
+        }
+    }
+}
+
+infer_lambda_qualification : (E.TypeEnv, E.CheckState, C.CoreExpr) -> C.CoreExpr
+infer_lambda_qualification (env, st, expr) = {
+    let sub = E.state_subst(st)
+    match U.qualification_active(sub) {
+        false => expr
+        true => {
+            let CaptureQualification(usage, support) = capture_refs((env, sub, N.expr_binders(expr), CaptureQualification(Q.UUnrestricted, Nil)))
+            qualify_lambda_expr((expr, Q.empty_authority (), usage, support))
+        }
+    }
+}
+
 synth_lambda : (E.TypeEnv, E.CheckState, List<R.ResolvedPattern>, Option<R.ResolvedType>, R.ResolvedExpr, ByteSpan) -> (C.CoreExpr, E.CheckState)
 synth_lambda (env, st, pats, ret_opt, body, sp) = match pats {
     Nil => match ret_opt {
         None => synth_expr((env, st, body))
-        Some(rty) => check_expr((env, st, body, U.resolved_to_ty(rty)))
+        Some(rty) => {
+            let (ty, st1) = E.checked_resolved_ty((st, rty, sp))
+            check_expr((env, st1, body, ty))
+        }
     }
     Cons(p, rest) => {
         let (dom, st1) = E.fresh_meta(st)
         let (cp, binds, st2) = P.check_pattern((env, st1, p, dom, C.OriginInlineOperational))
-        let env2 = E.env_bind_many((env, binds))
+        let env2 = E.env_without_scopes(E.env_bind_many((env, binds)))
         let (inner, st3) = synth_lambda((env2, st2, rest, ret_opt, body, sp))
-        wrap_pat_lambda((st3, cp, inner, sp, C.OriginInlineOperational))
+        let (expr, st4) = wrap_pat_lambda((st3, cp, inner, sp, C.OriginInlineOperational))
+        (infer_lambda_qualification((env, st4, expr)), st4)
     }
+}
+
+qualify_lambda_expr : (C.CoreExpr, Q.AuthorityContract, Q.ValueUsage, List<Q.SupportAtom>) -> C.CoreExpr
+qualify_lambda_expr (lam_expr, auth, usage, sup) = match lam_expr {
+    C.CExprVal(v) => match v {
+        C.CValLambda(bid, name, pty, lbody, fty, prov) => {
+            let q_ty = match fty {
+                T.TyFun(fd, fc, fe, _) => T.mk_qualified((T.TyFun(fd, fc, fe, auth), usage, sup))
+                other => T.mk_qualified((other, usage, sup))
+            }
+            C.CExprVal(C.CValLambda(bid, name, pty, lbody, q_ty, prov))
+        }
+        _ => lam_expr
+    }
+    _ => lam_expr
 }
 
 check_lambda : (E.TypeEnv, E.CheckState, List<R.ResolvedPattern>, Option<R.ResolvedType>, R.ResolvedExpr, T.Ty, ByteSpan) -> (C.CoreExpr, E.CheckState)
 check_lambda (env, st, pats, ret_opt, body, expected_ty, sp) = match pats {
     Nil => check_expr((env, st, body, expected_ty))
-    Cons(p, rest) => match U.expose_function((E.state_subst(st), expected_ty)) {
-        Some((dom, cod, eff)) => {
+    Cons(p, rest) => match U.expose_function_with_authority((E.state_subst(st), expected_ty)) {
+        Some(parts) => {
+            let (dom, cod, eff, auth) = parts
             let (cp, binds, st1) = P.check_pattern((env, st, p, dom, C.OriginInlineOperational))
-            let env2 = E.env_with_row((E.env_bind_many((env, binds)), eff))
+            let env2 = E.env_with_row((E.env_without_scopes(E.env_bind_many((env, binds))), eff))
             let (inner, st2) = check_lambda((env2, st1, rest, ret_opt, body, cod, sp))
-            wrap_pat_lambda_eff((st2, cp, inner, eff, sp, C.OriginInlineOperational))
+            let (lam_expr, st3) = wrap_pat_lambda_eff((st2, cp, inner, eff, sp, C.OriginInlineOperational))
+            let z_exp = U.apply_subst_ty((E.state_subst(st3), expected_ty))
+            (qualify_lambda_expr((lam_expr, auth, T.ty_usage(z_exp), T.ty_support(z_exp))), st3)
         }
         None => {
             let (ce, st1) = synth_lambda((env, st, pats, ret_opt, body, sp))
@@ -385,7 +473,7 @@ wrap_pat_lambda_eff : (E.CheckState, C.CorePattern, C.CoreExpr, T.EffectRowTy, B
 wrap_pat_lambda_eff (st, cp, body, eff, sp, origin) = {
     let pty = U.apply_subst_ty((E.state_subst(st), C.core_pat_ty(cp)))
     let bty = U.apply_subst_ty((E.state_subst(st), C.core_expr_ty(body)))
-    let lam_ty = T.TyFun(pty, bty, eff)
+    let lam_ty = T.TyFun(pty, bty, eff, Q.empty_authority ())
     let prov = C.CoreProvenance(sp, origin)
     match cp {
         C.CPatVar(bid, name, _, _) => (C.CExprVal(C.CValLambda(bid, name, pty, body, lam_ty, prov)), st)
@@ -437,12 +525,27 @@ synth_block (env, st, items, final_e, sp, exp_opt) = match items {
     Cons(item, rest) => synth_block_item((env, st, item, rest, final_e, sp, exp_opt))
 }
 
+register_local_newtype : (E.CheckState, ID.NominalId, ID.ConstructorId, List<ID.TypeVarRecord>, T.Ty, T.Ty, ByteSpan) -> E.CheckState
+register_local_newtype (st, nid, cid, tvs, inner_ty, result_ty, sp) = {
+    let sub = E.state_subst(st)
+    let st1 = match Q.usage_allows_copy(U.effective_usage((sub, inner_ty))) {
+        true => st
+        false => E.add_diag((st, T.diag_simple(("type.value-usage", sp, "Local newtype payload must support unrestricted value usage"))))
+    }
+    let nominal = U.NominalSupport(nid, tvs, Cons(inner_ty, Nil), Q.UUnrestricted)
+    let st2 = E.set_subst((st1, U.include_nominal_support((sub, nominal))))
+    E.record_lexical_ctor((st2, C.CoreCtorSig(cid, nid, Some(inner_ty), result_ty)))
+}
+
 synth_block_item : (E.TypeEnv, E.CheckState, R.ResolvedBlockItem, List<R.ResolvedBlockItem>, R.ResolvedExpr, ByteSpan, Option<T.Ty>) -> (C.CoreExpr, E.CheckState)
 synth_block_item (env, st, item, rest, final_e, sp, exp_opt) = match item {
     R.RBlockLet(pat, ann_opt, rhs, item_sp) => {
         let (c_rhs, st1) = match ann_opt {
             None => synth_expr((env, st, rhs))
-            Some(rty) => check_let_initializer((env, st, rhs, U.resolved_to_ty(rty)))
+            Some(rty) => {
+                let (ty, checked) = E.checked_resolved_ty((st, rty, item_sp))
+                check_let_initializer((env, checked, rhs, ty))
+            }
         }
         let rhs_ty = U.apply_subst_ty((E.state_subst(st1), C.core_expr_ty(c_rhs)))
         let (c_pat, binds, st2) = P.check_pattern((env, st1, pat, rhs_ty, C.OriginLetBinding))
@@ -458,11 +561,11 @@ synth_block_item (env, st, item, rest, final_e, sp, exp_opt) = match item {
         (C.CExprLetRec(c_defs, c_body, C.core_expr_ty(c_body), C.CoreProvenance(item_sp, C.OriginLetBinding)), st3)
     }
     R.RBlockNewtype(nid, cid, tvs, inner_rty, declaration) => {
-        let inner_ty = U.resolved_to_ty(inner_rty)
+        let (inner_ty, declared_st) = E.checked_resolved_ty((st, inner_rty, declaration))
         let res_ty = T.TyNominal(nid, tvs_to_ty_vars(tvs))
         let env1 = E.env_push_scope((E.env_add_nominal((env, E.NominalInfo(nid, true, tvs, Cons(cid, Nil)))), nid))
         let env2 = E.env_add_ctor((env1, E.CtorInfo(cid, nid, tvs, Some(inner_ty), res_ty)))
-        let st1 = E.record_lexical_ctor((st, C.CoreCtorSig(cid, nid, Some(inner_ty), res_ty)))
+        let st1 = register_local_newtype((declared_st, nid, cid, tvs, inner_ty, res_ty, declaration))
         let (body, st2) = synth_block((env2, st1, rest, final_e, sp, exp_opt))
         let boundary = E.NominalBoundary(nid, C.core_expr_ty(body), E.env_bindings(env), E.env_row(env), expression_span(final_e), declaration)
         (body, E.record_nominal_boundary((st2, boundary)))
@@ -591,7 +694,7 @@ check_lexical_bodies (env, st, args, groups, defs, binds) = match groups {
     Nil => (reverse(defs), reverse(binds), st)
     Cons(LexicalGroup(E.MethodInfo(mid, _, _, iface_tvs, method_tvs, method_ty), bid, eqs, sp), rest) => {
         let (rigids, ts, rs, st1) = lexical_rigids((st, method_tvs, Nil, zip_tv_list((iface_tvs, args)), Nil))
-        let ty = U.subst_tv_ty((ts, rs, method_ty))
+        let ty = U.subst_tv_ty_with_support((E.state_subst(st), ts, rs, method_ty))
         let (body, st2) = elaborate_equations((E.env_with_row((env, T.pure_row ())), st1, A.EquationalPresentation, eqs, ty, sp))
         let binding_ty = match rigids {
             Nil => ty
@@ -645,10 +748,10 @@ prebind_recs : (E.TypeEnv, E.CheckState, List<R.ResolvedRecBinding>, List<T.Ty>)
 prebind_recs (env, st, recs, acc_t) = match recs {
     Nil => (env, reverse(acc_t), st)
     Cons(rb, rest) => {
-        let R.ResolvedRecBinding(bid, _, ann_opt, _, _) = rb
+        let R.ResolvedRecBinding(bid, _, ann_opt, _, declaration) = rb
         let (ty, st1) = match ann_opt {
             None => E.fresh_meta(st)
-            Some(rty) => (U.resolved_to_ty(rty), st)
+            Some(rty) => E.checked_resolved_ty((st, rty, declaration))
         }
         let env2 = E.env_bind((env, bid, T.mono_scheme(ty)))
         prebind_recs((env2, st1, rest, Cons(ty, acc_t)))
@@ -708,8 +811,31 @@ check_match_arms (env, st, arms, scrut_ty, res_ty, acc_a, rows, sites) = match a
     }
 }
 
+authenticated_native_instances : (E.TypeEnv, List<T.EffectInstanceTy>) -> List<T.EffectInstanceTy>
+authenticated_native_instances (env, xs) = match xs {
+    Nil => Nil
+    Cons(inst, rest) => {
+        let T.EffectInstanceTy(id, _) = inst
+        match E.is_foreign_effect((env, id)) {
+            true => Cons(inst, authenticated_native_instances((env, rest)))
+            false => authenticated_native_instances((env, rest))
+        }
+    }
+}
+
+/// Installs exact native requirements after the scope body has been zonked.
+pub wrap_scope_native : (E.TypeEnv, ID.NominalId, C.CoreExpr, C.CoreProvenance) -> C.CoreExpr
+wrap_scope_native (env, sid, body, prov) = {
+    let instances = authenticated_native_instances((env, X.scope_effect_requirements((sid, body))))
+    match instances {
+        Nil => body
+        Cons(_, _) => C.CExprOp(C.OpNativeInterpret(instances, body), C.core_expr_ty(body), prov)
+    }
+}
+
 synth_scope : (E.TypeEnv, E.CheckState, ID.NominalId, R.ResolvedExpr, ByteSpan, Option<T.Ty>) -> (C.CoreExpr, E.CheckState)
 synth_scope (env, st, sid, body, sp, exp_opt) = {
+    let st = E.set_subst((st, U.enable_qualification((E.state_subst(st), true))))
     let env2 = E.env_push_scope((env, sid))
     let (c_body, st1) = match exp_opt {
         None => synth_expr((env2, st, body))
@@ -742,7 +868,7 @@ presentation_origin : A.GlobalPresentation -> C.CoreOrigin
 presentation_origin A.EquationalPresentation = C.OriginEquationalClause
 presentation_origin A.InlineOperationalPresentation = C.OriginInlineOperational
 
-type EquationArg = EquationArg(ID.BinderId, T.Ty, T.Ty, T.EffectRowTy)
+type EquationArg = EquationArg(ID.BinderId, T.Ty, T.Ty, T.EffectRowTy, Q.AuthorityContract)
 
 same_pattern_count : (List<R.ResolvedPattern>, List<R.ResolvedPattern>) -> Bool
 same_pattern_count (left, right) = match left {
@@ -769,11 +895,12 @@ equations_have_arity (pats, eqs) = match eqs {
 }
 
 equation_args : (E.CheckState, T.Ty, List<R.ResolvedPattern>, List<EquationArg>) -> (Option<(List<EquationArg>, T.Ty, T.EffectRowTy)>, E.CheckState)
-equation_args (st, ty, pats, acc) = match U.expose_function((E.state_subst(st), ty)) {
+equation_args (st, ty, pats, acc) = match U.expose_function_with_authority((E.state_subst(st), ty)) {
     None => (None, st)
-    Some((dom, cod, eff)) => {
+    Some(parts) => {
+        let (dom, cod, eff, auth) = parts
         let (bid, st1) = E.fresh_synth_binder(st)
-        let args = Cons(EquationArg(bid, dom, cod, eff), acc)
+        let args = Cons(EquationArg(bid, dom, cod, eff, auth), acc)
         match pats {
             Nil => (Some((reverse(args), cod, eff)), st1)
             Cons(_, rest) => equation_args((st1, cod, rest, args))
@@ -784,21 +911,21 @@ equation_args (st, ty, pats, acc) = match U.expose_function((E.state_subst(st), 
 equation_arg_types : List<EquationArg> -> List<T.Ty>
 equation_arg_types args = match args {
     Nil => Nil
-    Cons(EquationArg(_, dom, _, _), rest) => Cons(dom, equation_arg_types(rest))
+    Cons(EquationArg(_, dom, _, _, _), rest) => Cons(dom, equation_arg_types(rest))
 }
 
 equation_arg_values : (List<EquationArg>, C.CoreProvenance) -> List<C.CoreExpr>
 equation_arg_values (args, prov) = match args {
     Nil => Nil
-    Cons(EquationArg(bid, dom, _, _), rest) => Cons(C.CExprVal(C.CValVar(bid, dom, prov)), equation_arg_values((rest, prov)))
+    Cons(EquationArg(bid, dom, _, _, _), rest) => Cons(C.CExprVal(C.CValVar(bid, dom, prov)), equation_arg_values((rest, prov)))
 }
 
 wrap_equation_args : (List<EquationArg>, C.CoreExpr, C.CoreProvenance) -> C.CoreExpr
 wrap_equation_args (args, body, prov) = match args {
     Nil => body
-    Cons(EquationArg(bid, dom, cod, eff), rest) => {
+    Cons(EquationArg(bid, dom, cod, eff, auth), rest) => {
         let inner = wrap_equation_args((rest, body, prov))
-        C.CExprVal(C.CValLambda(bid, "_p", dom, inner, T.TyFun(dom, cod, eff), prov))
+        C.CExprVal(C.CValLambda(bid, "_p", dom, inner, T.TyFun(dom, cod, eff, auth), prov))
     }
 }
 
@@ -923,7 +1050,7 @@ instantiate_fixed : (E.CheckState, T.Scheme, List<E.FixedSlotInfo>, T.Ty, ByteSp
 instantiate_fixed (st, sch, slots, ans, sp) = {
     let T.Scheme(tvs, cs, body_ty) = sch
     let (tmap, rmap, nm) = U.build_inst_maps((tvs, E.state_next_meta(st), Nil, Nil))
-    let st1 = E.set_next_meta((st, nm))
+    let st1 = E.set_next_meta((E.require_formal_usage((st, tvs, sp)), nm))
     let inst_body = U.subst_tv_ty((tmap, rmap, body_ty))
     let inst_slots = subst_fixed_slots((tmap, rmap, slots))
     let inst_ans = U.subst_tv_ty((tmap, rmap, ans))
@@ -1063,8 +1190,7 @@ apply_slot_key_subst (sub, keys) = match keys {
 synth_binder_with_scheme : (E.TypeEnv, E.CheckState, ID.BinderId, T.Scheme, ByteSpan) -> (C.CoreExpr, E.CheckState)
 synth_binder_with_scheme (env, st, bid, sch, sp) = match E.lookup_fixed_callable((env, bid)) {
     None => {
-        let (ty, cs, nm2) = U.instantiate_scheme((sch, E.state_next_meta(st)))
-        let st1 = E.set_next_meta((st, nm2))
+        let (ty, cs, st1) = E.instantiate_checked_scheme((st, sch, sp))
         let (ref, st2) = constrained_reference((env, st1, bid, stamp_constraints((cs, sp))))
         (C.CExprVal(C.CValVar(ref, ty, C.CoreProvenance(sp, C.OriginExpr))), st2)
     }
@@ -1326,9 +1452,9 @@ lower_handler (env, st, sels, preds, is_cont, c_runner, body, exp_ty, ctx, k, sp
     let cb_dom = T.TyTuple(append((h_tys, Cons(k_ty, Nil))))
     let cb_ty = T.ty_fun_pure((cb_dom, ans_ty))
     let runner_eff = handler_runner_row((E.state_subst(st4), runner_ty, is_cont))
-    let runner_tail = T.TyFun(cb_ty, outer_ans, runner_eff)
+    let runner_tail = T.TyFun(cb_ty, outer_ans, runner_eff, Q.empty_authority ())
     let expected_runner_ty = match is_cont {
-        false => T.TyFun(cb_ty, exp_ty, runner_eff)
+        false => T.TyFun(cb_ty, exp_ty, runner_eff, Q.empty_authority ())
         true => T.ty_fun_pure((T.ty_fun_pure((exp_ty, outer_ans)), runner_tail))
     }
     let st5a = E.unify_or_diag((st4, expected_runner_ty, runner_ty, sp, "Handler runner does not accept the selected slots and continuation"))
@@ -1545,7 +1671,7 @@ instantiate_backing_method (st, method, iface_args) = {
     let E.MethodInfo(mid, _, _, iface_tvs, meth_tvs, ty) = method
     let (meth_map, st1) = alloc_fresh_tv_map((meth_tvs, st, Nil))
     let full_map = append((zip_tv_list((iface_tvs, iface_args)), meth_map))
-    (mid, U.subst_tv_ty((full_map, Nil, ty)), st1)
+    (mid, U.subst_tv_ty_with_support((E.state_subst(st1), full_map, Nil, ty)), st1)
 }
 
 cps_eff_request_dispatch : (E.TypeEnv, E.CheckState, ID.BinderId, T.Ty, T.Ty, ID.BinderId, R.ResolvedExpr, T.Ty, CpsCtx, C.CoreExpr, ByteSpan) -> (C.CoreExpr, E.CheckState)
@@ -1766,11 +1892,11 @@ cps_block_item (env, st, item, rest, final_e, exp_ty, ctx, k, sp) = {
             (C.CExprLetRec(c_defs, c_body, ans_ty, C.CoreProvenance(isp, C.OriginLetBinding)), st3)
         }
         R.RBlockNewtype(nid, cid, tvs, inner_rty, declaration) => {
-            let inner_ty = U.resolved_to_ty(inner_rty)
+            let (inner_ty, declared_st) = E.checked_resolved_ty((st, inner_rty, declaration))
             let res_ty = T.TyNominal(nid, tvs_to_ty_vars(tvs))
             let env1 = E.env_push_scope((E.env_add_nominal((env, E.NominalInfo(nid, true, tvs, Cons(cid, Nil)))), nid))
             let env2 = E.env_add_ctor((env1, E.CtorInfo(cid, nid, tvs, Some(inner_ty), res_ty)))
-            let st1 = E.record_lexical_ctor((st, C.CoreCtorSig(cid, nid, Some(inner_ty), res_ty)))
+            let st1 = register_local_newtype((declared_st, nid, cid, tvs, inner_ty, res_ty, declaration))
             let (body, st2) = cps_block((env2, st1, rest, final_e, exp_ty, ctx, k, sp))
             let boundary = E.NominalBoundary(nid, exp_ty, E.env_bindings(env), E.env_row(env), expression_span(final_e), declaration)
             (body, E.record_nominal_boundary((st2, boundary)))
@@ -1798,7 +1924,10 @@ cps_block_let (env, st, pat, ann_opt, rhs, isp, rest, final_e, exp_ty, ctx, k, s
         false => {
             let (c_rhs, st1) = match ann_opt {
                 None => synth_expr((env, st, rhs))
-                Some(rty) => check_let_initializer((env, st, rhs, U.resolved_to_ty(rty)))
+                Some(rty) => {
+                    let (ty, checked) = E.checked_resolved_ty((st, rty, isp))
+                    check_let_initializer((env, checked, rhs, ty))
+                }
             }
             let rhs_ty = U.apply_subst_ty((E.state_subst(st1), C.core_expr_ty(c_rhs)))
             let (c_pat, binds, st2) = P.check_pattern((env, st1, pat, rhs_ty, C.OriginLetBinding))
@@ -1817,7 +1946,7 @@ cps_effectful_let (env, st, pat, ann_opt, rhs, isp, rest, final_e, exp_ty, ctx, 
     let prov = C.CoreProvenance(isp, C.OriginLetBinding)
     let (rhs_ty, st1) = match ann_opt {
         None => E.fresh_meta(st)
-        Some(rty) => (U.resolved_to_ty(rty), st)
+        Some(rty) => E.checked_resolved_ty((st, rty, isp))
     }
     let (k_bid, st2) = E.fresh_synth_binder(st1)
     let k_ty = T.ty_fun_pure((rhs_ty, ans_ty))
@@ -1971,10 +2100,16 @@ cps_strict_infix (env, st, op, lhs, rhs, exp_ty, ctx, k, sp) = {
 
 cps_scope : (E.TypeEnv, E.CheckState, ID.NominalId, R.ResolvedExpr, T.Ty, CpsCtx, C.CoreExpr, ByteSpan) -> (C.CoreExpr, E.CheckState)
 cps_scope (env, st, sid, body, exp_ty, ctx, k, sp) = {
+    let st = E.set_subst((st, U.enable_qualification((E.state_subst(st), true))))
     let CpsCtx(_, ans_ty) = ctx
     let env2 = E.env_push_scope((env, sid))
     let (c_body, st1) = cps_expr((env2, st, body, exp_ty, ctx, k))
-    (C.CExprScope(sid, c_body, ans_ty, C.CoreProvenance(sp, C.OriginExpr)), st1)
+    let z_exp = U.apply_subst_ty((E.state_subst(st1), exp_ty))
+    let st2 = match ty_mentions_scope((sid, z_exp)) {
+        true => E.add_diag((st1, T.diag_simple(("type.scope-escape", sp, "Lexical scope cannot escape in result type"))))
+        false => st1
+    }
+    (C.CExprScope(sid, c_body, ans_ty, C.CoreProvenance(sp, C.OriginExpr)), st2)
 }
 
 // --- Fixed effectful global equation lowering (`using (E : H, ...) answering Ans`) ---
@@ -2018,7 +2153,7 @@ elaborate_fixed_equations (env, st, pres, eqs, decl_ty, slots, ans_ty, sp) = {
             let h_pats = make_handler_pats((h_bids, h_tys, prov))
             let pat_tuple = C.CPatTuple(append((h_pats, Cons(C.CPatVar(arg_bid, "$arg", dom, prov), Cons(C.CPatVar(k_bid, "$k", k_ty, prov), Nil)))), tuple_dom, prov)
             let let_expr = C.CExprLet(pat_tuple, C.CExprVal(C.CValVar(p_tuple_bid, tuple_dom, prov)), match_expr, ans_ty, prov)
-            let lowered_ty = T.TyFun(tuple_dom, ans_ty, residual)
+            let lowered_ty = T.TyFun(tuple_dom, ans_ty, residual, Q.empty_authority ())
             let lam = C.CExprVal(C.CValLambda(p_tuple_bid, "$eff", tuple_dom, let_expr, lowered_ty, prov))
             (lam, lowered_ty, st6)
         }

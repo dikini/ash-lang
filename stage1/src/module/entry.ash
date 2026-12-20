@@ -39,8 +39,8 @@ entry_result_open ty = match ty {
     T.TyNominal(_, args) => entry_types_open(args)
     T.TyApp(head, args) => entry_types_open(Cons(head, args))
     T.TyTuple(items) => entry_types_open(items)
-    T.TySupport(_, inner) => entry_result_open(inner)
-    T.TyFun(dom, cod, T.EffectRowTy(effects, tail)) => match tail {
+    T.TyQualified(inner, _, _) => entry_result_open(inner)
+    T.TyFun(dom, cod, T.EffectRowTy(effects, tail), _) => match tail {
         Some(_) => true
         None => entry_types_open(Cons(dom, Cons(cod, effect_argument_types(effects))))
     }
@@ -94,7 +94,7 @@ entry_scheme_reason (tvs, rty, reqs, symbols) = match tvs {
     Nil => {
         let (qualified, ty) = U.split_resolved_qualified(rty)
         match ty {
-            T.TyFun(dom, cod, row) => entry_function_reason((dom, cod, row, qualified, reqs, symbols))
+            T.TyFun(dom, cod, row, _) => entry_function_reason((dom, cod, row, qualified, reqs, symbols))
             _ => Some("entry.main-domain")
         }
     }

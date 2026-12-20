@@ -13,8 +13,6 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 Post-bootstrap Stage-0 feature and tooling parity:
 
-- [TASK-0118: Stage-1 qualified captures, lexical Scope, usage, and continuation protocols](TASK-0118-stage-1-qualified-captures-scope-and-continuations.md)
-  completes `Scope`, usage/authority, and retained continuation protocols across checking, Core, evaluation, and native emission.
 - [TASK-0119: Stage-1 algebraic indices and complete machine numerics](TASK-0119-stage-1-algebraic-indices-and-machine-numerics.md)
   completes ordered traces/dimensions and the full canonical machine scalar and float-status suite.
 - [TASK-0120: Stage-1 `test` runner, property testing, checked holes, and MCP services](TASK-0120-stage-1-test-runner-holes-and-mcp-services.md)
@@ -50,6 +48,16 @@ uses that boundary in the proposed workspace and installed standard-library
 workflow. Both records identify the decisions needed for product delivery.
 
 ## Retained delivery evidence
+
+[TASK-0118](TASK-0118-stage-1-qualified-captures-scope-and-continuations.md)
+completed qualified captures, lexical `Scope`, value usage, authority and
+continuation parity across source checking, independent Core validation,
+evaluation, and standalone native emission. The final `ash1` and direct `ash2`
+passed 49/49 qualification comparisons and all four existing regression
+suites. Bootstrap converged at `4e72f69f3876b1f9c7658b35591fc1482c2d9bcb5787c6bba7458e6d407d2f6b`.
+All 70 final pure entries passed, the Stage-0 differential corpora retained only
+the documented syntax-run deviation, `cargo xtask verify` passed all seven
+stages, and independent review approved the implementation.
 
 [TASK-0117](TASK-0117-stage-1-self-hosting-bootstrap.md)
 completed Stage-1 self-hosting (`ash1 -> ash2 -> ash3`) with bit-for-bit binary

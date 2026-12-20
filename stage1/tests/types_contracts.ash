@@ -80,11 +80,16 @@ main () = {
     let t_law_open = fails_with(("no prelude\ntype B = A\n    | C\nid : B -> B\nid x = A\nlaw Inv(f : B -> B) = forall (x : B). f(f(x)) = x\nprove inv = Inv(id)\n", "contract.law-open"))
     let t_law_assume = denied_under_strict("no prelude\ntype B = A\n    | C\nid : B -> B\nid x = A\nlaw Inv(f : B -> B) = forall (x : B). f(f(x)) = x\nunsafe assume inv = Inv(id)\n")
     let t_contract_ok = ok_checked("no prelude\nf : Bool -> Bool requires arg = true ensures result = true\nf x = x\ng : Unit -> Bool\ng () = f(true)\n")
+    let a = both((both((t_law_ok, t_law_open)), both((t_law_assume, t_contract_ok))))
+    a
+}
+
+pub test_callable_failures : Unit -> Bool
+test_callable_failures () = {
     let t_post_fail = fails_with(("no prelude\nf : Bool -> Bool requires arg = true ensures result = false\nf x = x\n", "contract.postcondition"))
     let t_pre_fail = fails_with(("no prelude\nf : Bool -> Bool requires arg = true\nf x = x\ng : Unit -> Bool\ng () = f(false)\n", "contract.precondition"))
     let t_ens_assume = denied_under_strict("no prelude\nf : Bool -> Bool ensures result = true by unsafe assume\nf x = x\n")
     let t_frag = fails_with(("no prelude\nf : String -> String ensures true\nf x = x\n", "contract.fragment"))
-    let a = both((both((t_law_ok, t_law_open)), both((t_law_assume, t_contract_ok))))
     let b = both((both((t_post_fail, t_pre_fail)), both((t_ens_assume, t_frag))))
-    both((a, b))
+    b
 }

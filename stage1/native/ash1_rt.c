@@ -1175,24 +1175,23 @@ AshVal *ash_bi_104_14(AshVal *env, AshVal *arg) {
 
 AshVal *ash_bi_104_15(AshVal *env, AshVal *arg) {
     (void)env;
-    uint64_t r = arg->u.tuple.elems[0]->u.u64 + arg->u.tuple.elems[1]->u.u64;
-    if (r > UINT32_MAX) return ash_rt_ctor0(ASH_CTOR_TAG(104, 19, 2));
-    return ash_rt_ctor1(ASH_CTOR_TAG(104, 19, 0), ash_rt_scalar_u64(6, r));
+    uint32_t a = (uint32_t)arg->u.tuple.elems[0]->u.u64;
+    uint32_t b = (uint32_t)arg->u.tuple.elems[1]->u.u64;
+    return ash_rt_ctor1(ASH_CTOR_TAG(104, 19, 0), ash_rt_scalar_u64(6, (uint64_t)(a + b)));
 }
 
 AshVal *ash_bi_104_16(AshVal *env, AshVal *arg) {
     (void)env;
-    uint64_t a = arg->u.tuple.elems[0]->u.u64;
-    uint64_t b = arg->u.tuple.elems[1]->u.u64;
-    if (a < b) return ash_rt_ctor0(ASH_CTOR_TAG(104, 19, 2));
-    return ash_rt_ctor1(ASH_CTOR_TAG(104, 19, 0), ash_rt_scalar_u64(6, a - b));
+    uint32_t a = (uint32_t)arg->u.tuple.elems[0]->u.u64;
+    uint32_t b = (uint32_t)arg->u.tuple.elems[1]->u.u64;
+    return ash_rt_ctor1(ASH_CTOR_TAG(104, 19, 0), ash_rt_scalar_u64(6, (uint64_t)(a - b)));
 }
 
 AshVal *ash_bi_104_17(AshVal *env, AshVal *arg) {
     (void)env;
-    uint64_t r = arg->u.tuple.elems[0]->u.u64 * arg->u.tuple.elems[1]->u.u64;
-    if (r > UINT32_MAX) return ash_rt_ctor0(ASH_CTOR_TAG(104, 19, 2));
-    return ash_rt_ctor1(ASH_CTOR_TAG(104, 19, 0), ash_rt_scalar_u64(6, r));
+    uint32_t a = (uint32_t)arg->u.tuple.elems[0]->u.u64;
+    uint32_t b = (uint32_t)arg->u.tuple.elems[1]->u.u64;
+    return ash_rt_ctor1(ASH_CTOR_TAG(104, 19, 0), ash_rt_scalar_u64(6, (uint64_t)(a * b)));
 }
 
 AshVal *ash_bi_104_18(AshVal *env, AshVal *arg) {

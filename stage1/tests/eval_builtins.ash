@@ -17,7 +17,7 @@ mk_prog : C.CoreExpr -> C.CoreProgram
 mk_prog body = {
     let prov = C.CoreProvenance(ByteSpan(0, 1), C.OriginEquationalClause)
     let g = C.CoreGlobal(ID.BinderId(ID.ModuleId(1), 1), "main", T.mono_scheme(C.core_expr_ty(body)), body, false, prov)
-    C.CoreProgram(C.DialectPure, Nil, Cons(g, Nil), false, Nil)
+    C.CoreProgram(C.DialectPure, Nil, Cons(g, Nil), false, Nil, Nil)
 }
 
 test_int_and_string_bytes : Unit -> Bool

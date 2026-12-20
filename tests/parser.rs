@@ -1654,7 +1654,7 @@ fn far_over_budget_operator_input_has_linear_bounded_construction() {
 
 #[test]
 fn cumulative_syntax_work_stops_before_constructing_an_oversized_tree() {
-    const WIDTH: usize = 110_000;
+    const WIDTH: usize = SYNTAX_WORK_LIMIT / 12;
     let mut text = String::with_capacity(WIDTH * 5 + 32);
     text.push_str("match (");
     for index in 0..WIDTH {

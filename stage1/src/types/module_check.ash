@@ -9,6 +9,8 @@ import @stage1.module.header as H
 import @stage1.resolve.ids as ID
 import @stage1.resolve.resolved as R
 import @stage1.types.ty as T
+import @stage1.types.qual as Q
+import @stage1.core.qualified as CQ
 import @stage1.types.unify as U
 import @stage1.types.env as E
 import @stage1.types.determine as D
@@ -19,6 +21,7 @@ import @stage1.types.elaborate as EL
 import @stage1.types.effect_handlers (check_backing_methods)
 import @stage1.types.solve as SV
 import @stage1.core.core as C
+import @stage1.core.names as N
 
 /// Outcome of checking one resolved module.
 pub type CheckOutcome =
@@ -169,14 +172,15 @@ evidence_binders (tvs, renamed, ts, rs) = match tvs {
     }
 }
 
-evidence_method_type : (E.MethodInfo, List<T.Ty>) -> T.Ty
-evidence_method_type (E.MethodInfo(mid, _, _, iface_tvs, method_tvs, method_ty), args) = {
+evidence_method_type : (U.Subst, E.MethodInfo, List<T.Ty>) -> T.Ty
+evidence_method_type (sub, mi, args) = {
+    let E.MethodInfo(mid, _, _, iface_tvs, method_tvs, method_ty) = mi
     let iface_subst = zip_tv_args((iface_tvs, args))
     match method_tvs {
-        Nil => U.subst_tv_ty((iface_subst, Nil, method_ty))
+        Nil => U.subst_tv_ty_with_support((sub, iface_subst, Nil, method_ty))
         Cons(_, _) => {
             let (binders, ts, rs) = evidence_binders((method_tvs, Nil, iface_subst, Nil))
-            T.TyEvidence(mid, args, binders, U.subst_tv_ty((ts, rs, method_ty)))
+            T.TyEvidence(mid, args, binders, U.subst_tv_ty_with_support((sub, ts, rs, method_ty)))
         }
     }
 }
@@ -187,7 +191,8 @@ lower_ev_constraint_methods (ctx, c, term, ms, prov) = match ms {
     Cons(mi, rest) => {
         let T.ConstraintTy(_, cargs, _) = c
         let E.MethodInfo(mid, _, _, _, _, _) = mi
-        let inst_mty = evidence_method_type((mi, cargs))
+        let LowerCtx(_, _, _, _, sub, _) = ctx
+        let inst_mty = evidence_method_type((sub, mi, cargs))
         let expr = match lower_ev_term_method((ctx, term, mid, inst_mty, prov)) {
             Some(e) => e
             None => C.CExprHole("missing_ev", inst_mty, prov)
@@ -276,7 +281,11 @@ zonk_op : (LowerCtx, C.CoreOpFamily) -> C.CoreOpFamily
 zonk_op (ctx, op) = {
     let LowerCtx(_, _, _, _, sub, _) = ctx
     match op {
-        C.OpForeignRequest(eid, oid, arg) => C.OpForeignRequest(eid, oid, zonk_expr((ctx, arg)))
+        C.OpForeignRequest(eid, args, oid, arg) => C.OpForeignRequest(eid, U.apply_subst_ty_list((sub, args)), oid, zonk_expr((ctx, arg)))
+        C.OpNativeInterpret(instances, body) => {
+            let T.EffectRowTy(zonked, _) = U.apply_subst_row((sub, T.EffectRowTy(instances, None)))
+            C.OpNativeInterpret(zonked, zonk_expr((ctx, body)))
+        }
         C.OpEffectRequest(eid, args, oid, arg_opt) => {
             let args2 = U.apply_subst_ty_list((sub, args))
             match arg_opt {
@@ -289,7 +298,7 @@ zonk_op (ctx, op) = {
 
 zonk_expr : (LowerCtx, C.CoreExpr) -> C.CoreExpr
 zonk_expr (ctx, e) = {
-    let LowerCtx(_, _, _, _, sub, _) = ctx
+    let LowerCtx(env, _, _, _, sub, _) = ctx
     match e {
         C.CExprVal(v) => match v {
             C.CValVar(bid, ty, p) => lower_reference((ctx, bid, U.apply_subst_ty((sub, ty)), p))
@@ -302,7 +311,7 @@ zonk_expr (ctx, e) = {
         C.CExprLetMethod(eid, mid, bid, bound, rhs, body, ty, p) => C.CExprLetMethod(eid, mid, bid, U.apply_subst_ty((sub, bound)), zonk_expr((ctx, rhs)), zonk_expr((ctx, body)), U.apply_subst_ty((sub, ty)), p)
         C.CExprLetRec(defs, body, ty, p) => C.CExprLetRec(zonk_recs((ctx, defs)), zonk_expr((ctx, body)), U.apply_subst_ty((sub, ty)), p)
         C.CExprMatch(s, arms, ty, p) => C.CExprMatch(zonk_expr((ctx, s)), zonk_arms((ctx, arms)), U.apply_subst_ty((sub, ty)), p)
-        C.CExprScope(nid, body, ty, p) => C.CExprScope(nid, zonk_expr((ctx, body)), U.apply_subst_ty((sub, ty)), p)
+        C.CExprScope(nid, body, ty, p) => C.CExprScope(nid, EL.wrap_scope_native((env, nid, zonk_expr((ctx, body)), p)), U.apply_subst_ty((sub, ty)), p)
         C.CExprMethodCall(mid, iid, args, ty, p) => C.CExprMethodCall(mid, iid, zonk_expr_list((ctx, args)), U.apply_subst_ty((sub, ty)), p)
         C.CExprHole(name, ty, p) => C.CExprHole(name, U.apply_subst_ty((sub, ty)), p)
         C.CExprEvidence(method, body, ty, p) => C.CExprEvidence(method, zonk_expr((ctx, body)), U.apply_subst_ty((sub, ty)), p)
@@ -365,7 +374,7 @@ collect_methods (iid, iface_tvs, pub_flag, ms, env, minfos, mexps) = match ms {
     Nil => (env, reverse(minfos), reverse(mexps))
     Cons(m, rest) => {
         let R.ResolvedMethod(mid, mname, mtvs, mrty, msp) = m
-        let mty = U.resolved_to_ty(mrty)
+        let mty = U.form_authority_type((append((iface_tvs, mtvs)), U.resolved_to_ty(mrty)))
         let info = E.MethodInfo(mid, iid, mname, iface_tvs, mtvs, mty)
         let env2 = E.env_add_method((env, info))
         let mexps2 = match pub_flag {
@@ -429,7 +438,7 @@ collect_one_decl : (R.ResolvedDecl, List<ID.ImplFact>, E.TypeEnv, ExportAcc) -> 
 collect_one_decl (decl, eff_impls, env, acc) = {
     let ExportAcc(ns, cs, ms, imps, bs, csigs, nexp, cexp, iexp, mexp, eexp, gexp, lexp) = acc
     match decl {
-        R.RDeclType(vis, nid, name, tvs, ctors, sp) => {
+        R.RDeclType(vis, _, nid, name, tvs, ctors, sp) => {
             let res_ty = T.TyNominal(nid, tvs_to_vars(tvs))
             let pub_f = is_public(vis)
             let opq_f = is_opaque(vis)
@@ -458,7 +467,7 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             let acc2 = ExportAcc(ns2, cs2, ms, imps, bs, append((new_sigs, csigs)), nexp2, append((new_cexp, cexp)), iexp, mexp, eexp, gexp, lexp)
             (env2, acc2)
         }
-        R.RDeclNewtype(vis, nid, cid, name, tvs, inner_rty, sp) => {
+        R.RDeclNewtype(vis, _, nid, cid, name, tvs, inner_rty, sp) => {
             let res_ty = T.TyNominal(nid, tvs_to_vars(tvs))
             let inner_ty = U.resolved_to_ty(inner_rty)
             let ni = E.NominalInfo(nid, true, tvs, Cons(cid, Nil))
@@ -531,8 +540,9 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             (env1, acc2)
         }
         R.RDeclGlobal(vis, _, bid, name, tvs, rty, reqs, _, _, _, sp) => {
-            let (qual_cs, body_ty) = U.split_resolved_qualified(rty)
+            let (qual_cs, declared_ty) = U.split_resolved_qualified(rty)
             let all_cs = append((qual_cs, reqs_to_constraints(reqs)))
+            let body_ty = U.form_scheme_authority((tvs, all_cs, declared_ty))
             let sch = T.Scheme(tvs, all_cs, body_ty)
             let env1 = E.env_bind((env, bid, sch))
             let pub_f = is_public(vis)
@@ -548,7 +558,7 @@ collect_one_decl (decl, eff_impls, env, acc) = {
             (env1, acc2)
         }
         R.RDeclForeignLibrary(vis, _, _, syms, _) => collect_foreign_library_exports((is_public(vis), syms, env, acc))
-        R.RDeclForeignAbstract(vis, nid, name, tvs, sp) => {
+        R.RDeclForeignAbstract(vis, _, nid, name, tvs, _, sp) => {
             let ni = E.NominalInfo(nid, false, tvs, Nil)
             let env1 = E.env_add_nominal((env, ni))
             let pub_f = is_public(vis)
@@ -640,7 +650,7 @@ alloc_ev_params_for_methods (iid, cargs, ms, st, acc) = match ms {
     Nil => (reverse(acc), st)
     Cons(mi, rest) => {
         let E.MethodInfo(mid, _, _, _, _, _) = mi
-        let inst_mty = evidence_method_type((mi, cargs))
+        let inst_mty = evidence_method_type((E.state_subst(st), mi, cargs))
         let (ev_bid, st1) = E.fresh_synth_binder(st)
         alloc_ev_params_for_methods((iid, cargs, rest, st1, Cons(EvParam(iid, cargs, mid, ev_bid, inst_mty), acc)))
     }
@@ -669,13 +679,14 @@ wrap_ev_lambdas (ps, body, body_ty, prov) = match ps {
     }
 }
 
-elaborate_decls : (E.TypeEnv, E.CheckState, List<R.ResolvedDecl>, List<C.CoreGlobal>) -> (List<C.CoreGlobal>, E.CheckState)
-elaborate_decls (env, st, decls, acc_g) = match decls {
+elaborate_decls : (E.TypeEnv, E.CheckState, List<ID.NominalId>, List<R.ResolvedDecl>, List<C.CoreGlobal>) -> (List<C.CoreGlobal>, E.CheckState)
+elaborate_decls (env, st, fa_ids, decls, acc_g) = match decls {
     Nil => (reverse(acc_g), st)
     Cons(d, rest) => match d {
         R.RDeclGlobal(_, pres, bid, name, tvs, rty, reqs, fixed_opt, _, eqs, sp) => {
-            let (qual_cs, body_ty) = U.split_resolved_qualified(rty)
+            let (qual_cs, declared_ty) = U.split_resolved_qualified(rty)
             let givens = append((qual_cs, reqs_to_constraints(reqs)))
+            let body_ty = U.form_scheme_authority((tvs, givens, declared_ty))
             let st0 = clear_wanted(st)
             let expanded_givens = SV.expand_constraints((env, U.empty_subst (), givens))
             let body_env = E.env_with_evidence_scope((env, expanded_givens, None))
@@ -692,23 +703,22 @@ elaborate_decls (env, st, decls, acc_g) = match decls {
             let prov = C.CoreProvenance(sp, origin)
             let (wrapped_body, wrapped_ty) = wrap_ev_lambdas((ev_params, z_body, core_body_ty, prov))
             let cg = C.CoreGlobal(bid, name, T.Scheme(tvs, Nil, wrapped_ty), wrapped_body, E.state_uses_assume(st3), prov)
-            elaborate_decls((env, st3, rest, Cons(cg, acc_g)))
+            elaborate_decls((env, st3, fa_ids, rest, Cons(cg, acc_g)))
         }
         R.RDeclImpl(_, impl_id, impl_tvs, app, reqs, methods, _, _) => {
             let head_constraint = U.resolved_iface_to_constraint(app)
             let givens = reqs_to_constraints(reqs)
             let (acc_g2, st1) = elaborate_impl_methods((env, st, impl_tvs, impl_id, head_constraint, givens, methods, acc_g))
-            elaborate_decls((env, st1, rest, acc_g2))
+            elaborate_decls((env, st1, fa_ids, rest, acc_g2))
         }
         R.RDeclForeignLibrary(_, _, profiles, syms, sp) => {
-            let (acc_g2, st1) = FR.elaborate_foreign_library((st, profiles, syms, Nil, sp, acc_g))
-            elaborate_decls((env, st1, rest, acc_g2))
+            let (acc_g2, st1) = FR.elaborate_foreign_library((st, profiles, syms, fa_ids, sp, acc_g))
+            elaborate_decls((env, st1, fa_ids, rest, acc_g2))
         }
-        R.RDeclForeignAbstract(_, _, _, _, sp) => {
-            let st1 = E.add_diag((st, T.diag_simple(("foreign.contract", sp, "Foreign abstract declarations require checked representations and support"))))
-            elaborate_decls((env, st1, rest, acc_g))
+        R.RDeclForeignAbstract(_, _, _, _, _, _, _) => {
+            elaborate_decls((env, st, fa_ids, rest, acc_g))
         }
-        _ => elaborate_decls((env, st, rest, acc_g))
+        _ => elaborate_decls((env, st, fa_ids, rest, acc_g))
     }
 }
 
@@ -734,7 +744,7 @@ elaborate_impl_methods (env, st, impl_tvs, impl_id, head_constraint, givens, ms,
             None => (T.TyError, Nil)
             Some(mi) => {
                 let E.MethodInfo(_, _, _, iface_tvs, mtvs, ty) = mi
-                (U.subst_tv_ty((zip_tv_args((iface_tvs, head_args)), Nil, ty)), mtvs)
+                (U.subst_tv_ty_with_support((E.state_subst(st), zip_tv_args((iface_tvs, head_args)), Nil, ty)), mtvs)
             }
         }
         let st0 = clear_wanted(st)
@@ -854,6 +864,20 @@ elaborate_global_body_once (env, st, pres, fixed_opt, eqs, body_ty, sp) = match 
     }
 }
 
+collect_native_effect_meta : (Bool, List<R.ResolvedForeignSymbol>, E.TypeEnv, List<E.EffectOpInfo>) -> (E.TypeEnv, List<E.EffectOpInfo>)
+collect_native_effect_meta (publish, syms, env, acc) = match syms {
+    Nil => (env, acc)
+    Cons(R.ResolvedForeignSymbol(eid, _, _, _, _, _, _), rest) => {
+        let meta = E.ForeignEffectMeta(eid)
+        let env1 = E.env_add_eff_op((env, meta))
+        let acc1 = match publish {
+            true => Cons(meta, acc)
+            false => acc
+        }
+        collect_native_effect_meta((publish, rest, env1, acc1))
+    }
+}
+
 collect_module_effect_meta : (List<R.ResolvedDecl>, E.TypeEnv, List<E.EffectOpInfo>) -> (E.TypeEnv, List<E.EffectOpInfo>)
 collect_module_effect_meta (decls, env, acc) = match decls {
     Nil => (env, reverse(acc))
@@ -874,6 +898,10 @@ collect_module_effect_meta (decls, env, acc) = match decls {
                 true => Cons(meta, acc)
                 false => acc
             }
+            collect_module_effect_meta((rest, env1, acc1))
+        }
+        R.RDeclForeignLibrary(vis, _, _, syms, _) => {
+            let (env1, acc1) = collect_native_effect_meta((is_public(vis), syms, env, acc))
             collect_module_effect_meta((rest, env1, acc1))
         }
         _ => collect_module_effect_meta((rest, env, acc))
@@ -901,6 +929,212 @@ check_effect_declaration (env, st, spec, sp) = match spec {
     }
 }
 
+nominal_payloads : List<R.ResolvedConstructor> -> List<T.Ty>
+nominal_payloads ctors = match ctors {
+    Nil => Nil
+    Cons(R.ResolvedConstructor(_, _, Some(ty), _), rest) => Cons(U.resolved_to_ty(ty), nominal_payloads(rest))
+    Cons(_, rest) => nominal_payloads(rest)
+}
+
+collect_nominal_meta : List<R.ResolvedDecl> -> List<C.CoreNominalMeta>
+collect_nominal_meta decls = match decls {
+    Nil => Nil
+    Cons(d, rest) => match d {
+        R.RDeclType(_, usage, nid, _, tvs, ctors, _) => Cons(C.CoreNominalMeta(nid, Q.usage_from_ast(usage), tvs, nominal_payloads(ctors), None), collect_nominal_meta(rest))
+        R.RDeclNewtype(_, usage, nid, _, _, tvs, rep, _) => Cons(C.CoreNominalMeta(nid, Q.usage_from_ast(usage), tvs, Cons(U.resolved_to_ty(rep), Nil), None), collect_nominal_meta(rest))
+        R.RDeclForeignAbstract(_, usage, nid, _, tvs, rep, _) => Cons(C.CoreNominalMeta(nid, Q.usage_from_ast(usage), tvs, Nil, Some(U.resolved_to_ty(rep))), collect_nominal_meta(rest))
+        R.RDeclIndex(_, nid, _, _, _) => Cons(C.CoreNominalMeta(nid, Q.UUnrestricted, Nil, Nil, None), collect_nominal_meta(rest))
+        _ => collect_nominal_meta(rest)
+    }
+}
+
+lexical_nominal_meta : (U.Subst, List<C.CoreCtorSig>) -> List<C.CoreNominalMeta>
+lexical_nominal_meta (sub, ctors) = match ctors {
+    Nil => Nil
+    Cons(sig, rest) => {
+        let C.CoreCtorSig(_, nid, payload, _) = sig
+        let fields = match payload {
+            None => Nil
+            Some(ty) => Cons(ty, Nil)
+        }
+        Cons(C.CoreNominalMeta(nid, Q.UUnrestricted, U.nominal_parameters((sub, nid)), fields, None), lexical_nominal_meta((sub, rest)))
+    }
+}
+
+dependency_nominal_meta : List<E.CheckedModuleExport> -> List<C.CoreNominalMeta>
+dependency_nominal_meta deps = match deps {
+    Nil => Nil
+    Cons(exp, rest) => {
+        let E.CheckedModuleExport(_, _, _, _, _, _, _, _, _, fragment) = exp
+        let C.CoreModuleFragment(_, _, _, _, _, _, metadata) = fragment
+        append((metadata, dependency_nominal_meta(rest)))
+    }
+}
+
+check_raw_support : (E.CheckState, R.ResolvedType, ByteSpan) -> E.CheckState
+check_raw_support (st, ty, sp) = {
+    let (_, checked) = E.checked_resolved_ty((st, ty, sp))
+    checked
+}
+
+check_ctor_raw_support : (E.CheckState, List<R.ResolvedConstructor>) -> E.CheckState
+check_ctor_raw_support (st, ctors) = match ctors {
+    Nil => st
+    Cons(ctor, rest) => {
+        let R.ResolvedConstructor(_, _, payload, sp) = ctor
+        let next = match payload {
+            None => st
+            Some(ty) => check_raw_support((st, ty, sp))
+        }
+        check_ctor_raw_support((next, rest))
+    }
+}
+
+check_method_raw_support : (E.CheckState, List<R.ResolvedMethod>) -> E.CheckState
+check_method_raw_support (st, methods) = match methods {
+    Nil => st
+    Cons(m, rest) => {
+        let R.ResolvedMethod(_, _, _, ty, sp) = m
+        check_method_raw_support((check_raw_support((st, ty, sp)), rest))
+    }
+}
+
+check_symbol_raw_support : (E.CheckState, List<R.ResolvedForeignSymbol>) -> E.CheckState
+check_symbol_raw_support (st, symbols) = match symbols {
+    Nil => st
+    Cons(sym, rest) => {
+        let R.ResolvedForeignSymbol(_, _, _, ty, _, _, sp) = sym
+        check_symbol_raw_support((check_raw_support((st, ty, sp)), rest))
+    }
+}
+
+check_interface_usage : (E.CheckState, R.ResolvedInterfaceApp) -> E.CheckState
+check_interface_usage (st, app) = {
+    let R.ResolvedInterfaceApp(_, args, sp) = app
+    match U.valid_interface_actuals((E.state_subst(st), U.resolved_list_to_ty(args))) {
+        true => st
+        false => E.add_diag((st, T.diag_simple(("type.value-usage", sp, "An unrestricted interface formal cannot receive an affine or linear actual"))))
+    }
+}
+
+check_interface_usage_list : (E.CheckState, List<R.ResolvedInterfaceApp>) -> E.CheckState
+check_interface_usage_list (st, apps) = match apps {
+    Nil => st
+    Cons(app, rest) => check_interface_usage_list((check_interface_usage((st, app)), rest))
+}
+
+check_requirement_usage : (E.CheckState, List<R.ResolvedRequirement>) -> E.CheckState
+check_requirement_usage (st, requirements) = match requirements {
+    Nil => st
+    Cons(req, rest) => {
+        let R.ResolvedRequirement(_, app, _) = req
+        check_requirement_usage((check_interface_usage((st, app)), rest))
+    }
+}
+
+check_decl_raw_support : (E.CheckState, R.ResolvedDecl) -> E.CheckState
+check_decl_raw_support (st, decl) = match decl {
+    R.RDeclType(_, _, _, _, _, ctors, _) => check_ctor_raw_support((st, ctors))
+    R.RDeclNewtype(_, _, _, _, _, _, rep, sp) => check_raw_support((st, rep, sp))
+    R.RDeclForeignAbstract(_, _, _, _, _, rep, sp) => check_raw_support((st, rep, sp))
+    R.RDeclGlobal(_, _, _, _, _, ty, requirements, _, _, _, sp) => check_requirement_usage((check_raw_support((st, ty, sp)), requirements))
+    R.RDeclInterface(_, _, _, _, _, prerequisites, methods, _) => check_interface_usage_list((check_method_raw_support((st, methods)), prerequisites))
+    R.RDeclImpl(_, _, _, head, requirements, _, _, _) => check_requirement_usage((check_interface_usage((st, head)), requirements))
+    R.RDeclForeignLibrary(_, _, _, symbols, _) => check_symbol_raw_support((st, symbols))
+    _ => st
+}
+
+check_decl_usage : (List<C.CoreNominalMeta>, E.CheckState, List<R.ResolvedDecl>) -> E.CheckState
+check_decl_usage (metadata, st, decls) = match decls {
+    Nil => st
+    Cons(d, rest) => {
+        let checked = check_decl_raw_support((st, d))
+        let st1 = match d {
+            R.RDeclType(_, usage, _, _, _, ctors, sp) => check_payload_permissions((metadata, Q.usage_from_ast(usage), nominal_payloads(ctors), sp, checked))
+            R.RDeclNewtype(_, usage, _, _, _, _, rep, sp) => check_payload_permissions((metadata, Q.usage_from_ast(usage), Cons(U.resolved_to_ty(rep), Nil), sp, checked))
+            R.RDeclForeignAbstract(_, usage, _, _, tvs, rep, sp) => check_foreign_rep((metadata, Q.usage_from_ast(usage), tvs, U.resolved_to_ty(rep), sp, checked))
+            _ => checked
+        }
+        check_decl_usage((metadata, st1, rest))
+    }
+}
+
+check_payload_permissions : (List<C.CoreNominalMeta>, Q.ValueUsage, List<T.Ty>, ByteSpan, E.CheckState) -> E.CheckState
+check_payload_permissions (metadata, usage, payloads, sp, st) = match payloads {
+    Nil => st
+    Cons(ty, rest) => match Q.usage_le((CQ.effective_ty_usage((metadata, ty)), usage)) {
+        true => check_payload_permissions((metadata, usage, rest, sp, st))
+        false => E.add_diag((st, T.diag_simple(("type.value-usage", sp, "Nominal payload does not support its declaration's value usage permissions"))))
+    }
+}
+
+check_foreign_rep : (List<C.CoreNominalMeta>, Q.ValueUsage, List<ID.TypeVarRecord>, T.Ty, ByteSpan, E.CheckState) -> E.CheckState
+check_foreign_rep (metadata, usage, tvs, rep, sp, st) = {
+    let st1 = check_payload_permissions((metadata, usage, Cons(rep, Nil), sp, st))
+    match CQ.valid_foreign_rep((tvs, rep)) {
+        true => st1
+        false => E.add_diag((st1, T.diag_simple(("type.value-usage", sp, "Unsupported foreign abstract representation"))))
+    }
+}
+
+add_qual_diags : (E.CheckState, List<CQ.QualError>) -> E.CheckState
+add_qual_diags (st, errs) = match errs {
+    Nil => st
+    Cons(CQ.QualError(code, sp, msg), rest) => add_qual_diags((E.add_diag((st, T.diag_simple((code, sp, msg)))), rest))
+}
+
+decls_have_qualification : List<R.ResolvedDecl> -> Bool
+decls_have_qualification decls = match decls {
+    Nil => false
+    Cons(d, rest) => match decl_has_qualification(d) {
+        true => true
+        false => decls_have_qualification(rest)
+    }
+}
+
+decl_has_qualification : R.ResolvedDecl -> Bool
+decl_has_qualification d = match d {
+    R.RDeclGlobal(_, _, _, _, tvs, rty, _, _, _, _, _) => type_decl_has_qualification((tvs, rty))
+    R.RDeclInterface(_, _, _, tvs, _, _, methods, _) => match N.params_have_scope(tvs) {
+        true => true
+        false => methods_have_qualification(methods)
+    }
+    R.RDeclForeignLibrary(_, _, _, syms, _) => foreign_has_qualification(syms)
+    R.RDeclEffect(_, _, _, tvs, _, _) => N.params_have_scope(tvs)
+    R.RDeclImpl(_, _, tvs, _, _, _, _, _) => N.params_have_scope(tvs)
+    _ => false
+}
+
+type_decl_has_qualification : (List<ID.TypeVarRecord>, R.ResolvedType) -> Bool
+type_decl_has_qualification (tvs, rty) = match N.params_have_scope(tvs) {
+    true => true
+    false => N.type_has_qualification(U.resolved_to_ty(rty))
+}
+
+methods_have_qualification : List<R.ResolvedMethod> -> Bool
+methods_have_qualification methods = match methods {
+    Nil => false
+    Cons(m, rest) => {
+        let R.ResolvedMethod(_, _, tvs, ty, _) = m
+        match type_decl_has_qualification((tvs, ty)) {
+            true => true
+            false => methods_have_qualification(rest)
+        }
+    }
+}
+
+foreign_has_qualification : List<R.ResolvedForeignSymbol> -> Bool
+foreign_has_qualification syms = match syms {
+    Nil => false
+    Cons(sym, rest) => {
+        let R.ResolvedForeignSymbol(_, _, tvs, rty, _, _, _) = sym
+        match type_decl_has_qualification((tvs, rty)) {
+            true => true
+            false => foreign_has_qualification(rest)
+        }
+    }
+}
+
 /// Checks a resolved module against verified dependency exports and publishes its live `CheckedModuleExport`.
 pub check_resolved_module : (H.CanonicalModulePath, R.ResolvedModule, List<E.CheckedModuleExport>) -> CheckOutcome
 check_resolved_module (mod_path, rmod, deps) = check_resolved_module_with_syntax((mod_path, rmod, deps, Nil, false))
@@ -914,21 +1148,34 @@ check_resolved_module_with_syntax (mod_path, rmod, deps, owners, publishes_synta
     let (env_imp, pub_interface_rules) = collect_interface_rules((decls, env0, Nil))
     let (env_eff, pub_eff_meta) = collect_module_effect_meta((decls, env_imp, Nil))
     let (env1, acc) = collect_decls((decls, eff_impls, env_eff, empty_export_acc ()))
-    let st0 = check_effect_declarations((env1, E.init_state(mod_id), decls))
-    let (core_globals, st1) = elaborate_decls((env1, st0, decls, Nil))
-    let st2 = CT.check_module_contracts((env1, core_globals, decls, st1))
-    let diags = reverse(E.state_diags(st2))
+    let local_nominal_meta = collect_nominal_meta(decls)
+    let nominal_meta = append((local_nominal_meta, dependency_nominal_meta(deps)))
+    let initial = E.init_state(mod_id)
+    let enabled = match CQ.metadata_has_qualification(nominal_meta) {
+        true => true
+        false => decls_have_qualification(decls)
+    }
+    let source_sub = U.enable_qualification((E.state_subst(initial), enabled))
+    let seeded = E.set_subst((initial, U.with_nominal_support((source_sub, CQ.nominal_support_templates(nominal_meta)))))
+    let st0 = check_decl_usage((nominal_meta, check_effect_declarations((env1, seeded, decls)), decls))
+    let fa_ids = CQ.foreign_address_ids(nominal_meta)
+    let (core_globals, st1) = elaborate_decls((env1, st0, fa_ids, decls, Nil))
+    let st2 = E.check_instantiation_usage(CT.check_module_contracts((env1, core_globals, decls, st1)))
+    let lexical_meta = lexical_nominal_meta((E.state_subst(st2), E.state_lexical_ctors(st2)))
+    let complete_metadata = append((lexical_meta, nominal_meta))
+    let st3 = add_qual_diags((st2, CQ.check_globals((complete_metadata, FR.collect_foreign_symbols(decls), core_globals))))
+    let diags = reverse(E.state_diags(st3))
     match diags {
         Cons(_, _) => CheckFailed(diags)
         Nil => {
             let ExportAcc(ns, cs, ms, imps, bs, csigs, nexp, cexp, iexp, mexp, eexp, gexp, lexp) = acc
             let summary = ID.ModuleSummary(mod_id, mod_path, reverse(nexp), reverse(cexp), reverse(iexp), reverse(mexp), reverse(eexp), reverse(gexp), reverse(lexp), pub_impls)
-            let dialect = match E.state_uses_effects(st2) {
+            let dialect = match E.state_uses_effects(st3) {
                 true => C.DialectEffectful
                 false => C.DialectPure
             }
             let core_ctors = append((reverse(csigs), E.state_lexical_ctors(st2)))
-            let frag = C.CoreModuleFragment(mod_id, dialect, core_ctors, core_globals, E.state_uses_assume(st2), FR.collect_foreign_symbols(decls))
+            let frag = C.CoreModuleFragment(mod_id, dialect, core_ctors, core_globals, E.state_uses_assume(st2), FR.collect_foreign_symbols(decls), append((local_nominal_meta, lexical_meta)))
             let definition = match publishes_syntax {
                 true => Some(E.definition_typing((env1, mod_id)))
                 false => None

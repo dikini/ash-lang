@@ -46,11 +46,11 @@ known_type ty = match ty {
     }
     T.TyNominal(_, args) => known_types(args)
     T.TyTuple(args) => known_types(args)
-    T.TyFun(dom, cod, row) => match known_types(Cons(dom, Cons(cod, Nil))) {
+    T.TyFun(dom, cod, row, _) => match known_types(Cons(dom, Cons(cod, Nil))) {
         true => known_row(row)
         false => false
     }
-    T.TySupport(_, inner) => known_type(inner)
+    T.TyQualified(inner, _, _) => known_type(inner)
     _ => true
 }
 

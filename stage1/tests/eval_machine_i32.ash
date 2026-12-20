@@ -6,6 +6,7 @@ import @std.data.list (List, Nil, Cons)
 import @stage1.source (ByteSpan)
 import @stage1.resolve.ids as ID
 import @stage1.types.ty as T
+import @stage1.types.qual as Q
 import @stage1.core.core as C
 import @stage1.core.validate as Val
 import @stage1.eval.value as EV
@@ -20,7 +21,7 @@ mk_prog : C.CoreExpr -> C.CoreProgram
 mk_prog body = {
     let prov = C.CoreProvenance(ByteSpan(0, 1), C.OriginEquationalClause)
     let g = C.CoreGlobal(ID.BinderId(ID.ModuleId(1), 1), "main", T.mono_scheme(C.core_expr_ty(body)), body, false, prov)
-    C.CoreProgram(C.DialectPure, Nil, Cons(g, Nil), false, Nil)
+    C.CoreProgram(C.DialectPure, Nil, Cons(g, Nil), false, Nil, Nil)
 }
 
 test_nested_i32_handle : Unit -> Bool
@@ -36,10 +37,10 @@ test_nested_i32_handle () = {
     let arith_nid = ID.NominalId(mm, 17, false)
     let arith_ty = T.TyNominal(arith_nid, Nil)
     let fail_row = T.EffectRowTy(Cons(T.EffectInstanceTy(ID.EffectId(mm, 1), Nil), Nil), None)
-    let thunk_ty = T.TyFun(unit_t, i32_t, fail_row)
+    let thunk_ty = T.TyFun(unit_t, i32_t, fail_row, Q.empty_authority ())
     let from_int = C.CExprVal(C.CValVar(ID.BinderId(mm, 1), T.ty_fun_pure((int_t, conv_ty)), prov))
     let to_int = C.CExprVal(C.CValVar(ID.BinderId(mm, 2), T.ty_fun_pure((i32_t, int_t)), prov))
-    let c_add = C.CExprVal(C.CValVar(ID.BinderId(mm, 7), T.TyFun(i32_pair, i32_t, fail_row), prov))
+    let c_add = C.CExprVal(C.CValVar(ID.BinderId(mm, 7), T.TyFun(i32_pair, i32_t, fail_row, Q.empty_authority ()), prov))
     let handle_fn = C.CExprVal(C.CValVar(ID.BinderId(mm, 10), T.ty_fun_pure((thunk_ty, arith_ty)), prov))
     let max_bid = ID.BinderId(ID.ModuleId(1), 10)
     let two_bid = ID.BinderId(ID.ModuleId(1), 11)

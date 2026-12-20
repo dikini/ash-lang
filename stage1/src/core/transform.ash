@@ -1,8 +1,12 @@
 //! Core identity traversal and validated local simplification transform (AD-0007).
 import @std.core.option (Option, None, Some)
-import @std.data.list (List, Nil, Cons)
+import @std.data.list (List, Nil, Cons, append)
 import @stage1.resolve.ids as ID
 import @stage1.core.core as C
+import @stage1.core.names as N
+import @stage1.types.ty as T
+import @stage1.types.qual as Q
+import @stage1.types.unify as U
 
 map_expr_list : (C.CoreExpr -> C.CoreExpr, List<C.CoreExpr>) -> List<C.CoreExpr>
 map_expr_list (f, xs) = match xs {
@@ -37,13 +41,14 @@ map_val (f, v) = match v {
 map_op : (C.CoreExpr -> C.CoreExpr, C.CoreOpFamily) -> C.CoreOpFamily
 map_op (f, op) = {
     match op {
-    C.OpForeignRequest(eid, oid, arg) => C.OpForeignRequest(eid, oid, f(arg))
-    C.OpEffectRequest(eid, args, oid, arg_opt) => {
-    match arg_opt {
-        None => C.OpEffectRequest(eid, args, oid, None)
-        Some(arg) => C.OpEffectRequest(eid, args, oid, Some(f(arg)))
-    }
-    }
+        C.OpForeignRequest(eid, args, oid, arg) => C.OpForeignRequest(eid, args, oid, f(arg))
+        C.OpNativeInterpret(instances, body) => C.OpNativeInterpret(instances, f(body))
+        C.OpEffectRequest(eid, args, oid, arg_opt) => {
+            match arg_opt {
+                None => C.OpEffectRequest(eid, args, oid, None)
+                Some(arg) => C.OpEffectRequest(eid, args, oid, Some(f(arg)))
+            }
+        }
     }
 }
 
@@ -93,7 +98,95 @@ map_expr_identity e = map_expr_children((map_expr_identity, e))
 
 /// Identity traversal over a complete Core program (AD-0007).
 pub map_core_identity : C.CoreProgram -> C.CoreProgram
-map_core_identity (C.CoreProgram(d, ctors, globals, ua, foreign)) = C.CoreProgram(d, ctors, map_globals((map_expr_identity, globals)), ua, foreign)
+map_core_identity (C.CoreProgram(d, ctors, globals, ua, foreign, nominal_meta)) = C.CoreProgram(d, ctors, map_globals((map_expr_identity, globals)), ua, foreign, nominal_meta)
+
+// Required effects reconstructed from ordinary typed Core execution.
+
+call_effects : C.CoreExpr -> List<T.EffectInstanceTy>
+call_effects callee = match T.unqualify_ty(C.core_expr_ty(callee)) {
+    T.TyFun(_, _, T.EffectRowTy(instances, _), _) => instances
+    _ => Nil
+}
+
+subtract_effect_instances : (List<T.EffectInstanceTy>, List<T.EffectInstanceTy>) -> List<T.EffectInstanceTy>
+subtract_effect_instances (xs, handled) = match xs {
+    Nil => Nil
+    Cons(x, rest) => match U.eff_inst_in((x, handled)) {
+        true => subtract_effect_instances((rest, handled))
+        false => Cons(x, subtract_effect_instances((rest, handled)))
+    }
+}
+
+operation_effects : C.CoreOpFamily -> List<T.EffectInstanceTy>
+operation_effects op = match op {
+    C.OpEffectRequest(id, args, _, operand) => match operand {
+        None => Cons(T.EffectInstanceTy(id, args), Nil)
+        Some(v) => Cons(T.EffectInstanceTy(id, args), expr_effects(v))
+    }
+    C.OpForeignRequest(id, args, _, operand) => Cons(T.EffectInstanceTy(id, args), expr_effects(operand))
+    C.OpNativeInterpret(handled, body) => subtract_effect_instances((expr_effects(body), handled))
+}
+
+expr_effects : C.CoreExpr -> List<T.EffectInstanceTy>
+expr_effects expr = match expr {
+    C.CExprTuple(es, _, _) => expr_list_effects(es)
+    C.CExprApp(f, a, _, _) => append((call_effects(f), append((expr_effects(f), expr_effects(a)))))
+    C.CExprEvidence(_, body, _, _) => expr_effects(body)
+    C.CExprInfix(_, l, r, _, _) => append((expr_effects(l), expr_effects(r)))
+    C.CExprLet(_, rhs, body, _, _) => append((expr_effects(rhs), expr_effects(body)))
+    C.CExprLetMethod(_, _, _, _, rhs, body, _, _) => append((expr_effects(rhs), expr_effects(body)))
+    C.CExprLetRec(_, body, _, _) => expr_effects(body)
+    C.CExprMatch(scrut, arms, _, _) => append((expr_effects(scrut), arm_effects(arms)))
+    C.CExprScope(_, body, _, _) => expr_effects(body)
+    C.CExprMethodCall(_, _, args, _, _) => expr_list_effects(args)
+    C.CExprOp(op, _, _) => operation_effects(op)
+    _ => Nil
+}
+
+expr_list_effects : List<C.CoreExpr> -> List<T.EffectInstanceTy>
+expr_list_effects xs = match xs {
+    Nil => Nil
+    Cons(x, rest) => append((expr_effects(x), expr_list_effects(rest)))
+}
+
+arm_effects : List<C.CoreMatchArm> -> List<T.EffectInstanceTy>
+arm_effects arms = match arms {
+    Nil => Nil
+    Cons(arm, rest) => {
+        let C.CoreMatchArm(_, body, _) = arm
+        append((expr_effects(body), arm_effects(rest)))
+    }
+}
+
+dedup_effect_instances : (List<T.EffectInstanceTy>, List<T.EffectInstanceTy>) -> List<T.EffectInstanceTy>
+dedup_effect_instances (xs, acc) = match xs {
+    Nil => acc
+    Cons(x, rest) => match U.eff_inst_in((x, acc)) {
+        true => dedup_effect_instances((rest, acc))
+        false => dedup_effect_instances((rest, Cons(x, acc)))
+    }
+}
+
+/// Exact known requirements of a computation; latent lambda bodies are excluded.
+pub exact_effect_requirements : C.CoreExpr -> List<T.EffectInstanceTy>
+exact_effect_requirements expr = dedup_effect_instances((expr_effects(expr), Nil))
+
+scope_effects : (ID.NominalId, List<T.EffectInstanceTy>) -> List<T.EffectInstanceTy>
+scope_effects (id, xs) = match xs {
+    Nil => Nil
+    Cons(inst, rest) => {
+        let T.EffectInstanceTy(_, args) = inst
+        let names = N.type_list_names((false, args))
+        match Q.support_contains((Q.SupScope(Q.ScopeNominal(id)), names)) {
+            true => Cons(inst, scope_effects((id, rest)))
+            false => scope_effects((id, rest))
+        }
+    }
+}
+
+/// Requirements local to a Scope, prior to authenticating their native symbols.
+pub scope_effect_requirements : (ID.NominalId, C.CoreExpr) -> List<T.EffectInstanceTy>
+scope_effect_requirements (id, body) = scope_effects((id, exact_effect_requirements(body)))
 
 expr_as_var_bid : C.CoreExpr -> Option<ID.BinderId>
 expr_as_var_bid e = match e {
@@ -151,4 +244,4 @@ simplify_expr_identities e = {
 
 /// Local Core transform preserving validation and causal provenance (AD-0007).
 pub simplify_core_identities : C.CoreProgram -> C.CoreProgram
-simplify_core_identities (C.CoreProgram(d, ctors, globals, ua, foreign)) = C.CoreProgram(d, ctors, map_globals((simplify_expr_identities, globals)), ua, foreign)
+simplify_core_identities (C.CoreProgram(d, ctors, globals, ua, foreign, nominal_meta)) = C.CoreProgram(d, ctors, map_globals((simplify_expr_identities, globals)), ua, foreign, nominal_meta)

@@ -651,7 +651,7 @@ fn a_wide_constructor_set_has_practical_exhaustive_coverage() {
 
 #[test]
 fn an_over_budget_case_group_reports_an_internal_resource_failure() {
-    const WIDTH: usize = 800;
+    const WIDTH: usize = ash::pattern::USEFULNESS_WORK_LIMIT.isqrt() * 4 / 5;
     let mut text = "type TooWide =\nC0\n".to_owned();
     for index in 1..WIDTH {
         text.push_str(&format!("| C{index}\n"));
@@ -674,23 +674,15 @@ fn an_over_budget_case_group_reports_an_internal_resource_failure() {
 
 #[test]
 fn a_wide_tuple_case_group_charges_type_and_specialization_cells() {
-    const WIDTH: usize = 100_000;
-    let mut text = String::with_capacity(WIDTH * 5 + 32);
-    text.push_str("main : Unit -> Int\nmain () = match (");
-    for index in 0..WIDTH {
-        if index > 0 {
-            text.push_str(", ");
-        }
-        text.push('0');
-    }
-    text.push_str(") {\n(");
-    for index in 0..WIDTH {
-        if index > 0 {
-            text.push_str(", ");
-        }
-        text.push('_');
-    }
-    text.push_str(") => 0\n}\n");
+    // Distinguishing the final Boolean forces specialization across the whole
+    // tuple, charging each remaining suffix of pattern and type cells.
+    const WIDTH: usize = ash::pattern::USEFULNESS_WORK_LIMIT.isqrt();
+    let values = "0, ".repeat(WIDTH - 1);
+    let wildcards = "_, ".repeat(WIDTH - 1);
+    let text = format!(
+        "main : Unit -> Int\nmain () = match ({values}true) {{\n\
+         ({wildcards}false) => 0\n({wildcards}true) => 1\n}}\n"
+    );
 
     let error = run_module("wide-tuple-coverage.ash", &text)
         .expect_err("tuple coverage materialization must be bounded");
@@ -705,7 +697,7 @@ fn a_wide_tuple_case_group_charges_type_and_specialization_cells() {
 
 #[test]
 fn wider_tuple_syntax_reports_a_structured_internal_resource_failure() {
-    const WIDTH: usize = 110_000;
+    const WIDTH: usize = SYNTAX_WORK_LIMIT / 12;
     let mut text = String::with_capacity(WIDTH * 5 + 32);
     text.push_str("main : Unit -> Int\nmain () = match (");
     for index in 0..WIDTH {

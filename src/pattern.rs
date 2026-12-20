@@ -154,7 +154,7 @@ impl Drop for OwnedTypeBuffer {
 /// Maximum number of distinct usefulness states explored by one query.
 pub const USEFULNESS_STATE_LIMIT: usize = 100_000;
 /// Maximum cumulative matrix and specialization work for one elaboration pass.
-pub const USEFULNESS_WORK_LIMIT: usize = 1_000_000;
+pub const USEFULNESS_WORK_LIMIT: usize = 4_000_000;
 
 /// Failure to analyze the supplied typed pattern coverage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

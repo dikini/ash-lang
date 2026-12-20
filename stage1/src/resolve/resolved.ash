@@ -43,7 +43,22 @@ pub type ResolvedEffectRow = ResolvedEffectRow(List<ResolvedEffectInstance>, Opt
 /// Resolved support bound.
 pub type ResolvedSupportBound =
     RSupportScope(ID.NominalId, ByteSpan)
+    | RSupportScopeVar(ID.TypeVariableId, ByteSpan)
     | RSupportProjection(ID.TypeVariableId, ByteSpan)
+
+/// Resolved scope lifecycle phase inside a `state { ... }` authority contract.
+pub type ResolvedScopePhase =
+    RPhaseUnissued
+    | RPhaseLive
+    | RPhaseClosed
+
+/// Resolved scope target inside an authority step.
+pub type ResolvedScopeRef =
+    RScopeNominal(ID.NominalId)
+    | RScopeVar(ID.TypeVariableId)
+
+/// Resolved step inside a `state { S: P1 -> P2 }` authority contract.
+pub type ResolvedAuthorityStep = ResolvedAuthorityStep(ResolvedScopeRef, ResolvedScopePhase, ResolvedScopePhase, ByteSpan)
 
 /// Resolved interface application retaining its complete ordered argument vector.
 pub type ResolvedInterfaceApp = ResolvedInterfaceApp(ID.InterfaceId, List<ResolvedType>, ByteSpan)
@@ -60,7 +75,9 @@ pub type ResolvedType =
     | RTypeTuple(List<ResolvedType>, ByteSpan)
     | RTypeFunction(ResolvedType, ResolvedType, Option<ResolvedEffectRow>, ByteSpan)
     | RTypeQualified(List<ResolvedInterfaceApp>, ResolvedType, ByteSpan)
+    | RTypeUsage(A.UsageQualifier, ResolvedType, ByteSpan)
     | RTypeSupport(List<ResolvedSupportBound>, ResolvedType, ByteSpan)
+    | RTypeAuthority(List<ResolvedAuthorityStep>, ResolvedType, ByteSpan)
     | RTypeTrace(List<TraceAtom>, ByteSpan)
 
 /// Resolved pattern with stable binder and constructor identities.
@@ -164,14 +181,14 @@ pub type ResolvedContract = ResolvedContract(Option<(ID.BinderId, ResolvedPropos
 
 /// Resolved top-level declaration in interleaved source order.
 pub type ResolvedDecl =
-    RDeclType(A.Visibility, ID.NominalId, String, List<ID.TypeVarRecord>, List<ResolvedConstructor>, ByteSpan)
-    | RDeclNewtype(A.Visibility, ID.NominalId, ID.ConstructorId, String, List<ID.TypeVarRecord>, ResolvedType, ByteSpan)
+    RDeclType(A.Visibility, A.UsageQualifier, ID.NominalId, String, List<ID.TypeVarRecord>, List<ResolvedConstructor>, ByteSpan)
+    | RDeclNewtype(A.Visibility, A.UsageQualifier, ID.NominalId, ID.ConstructorId, String, List<ID.TypeVarRecord>, ResolvedType, ByteSpan)
     | RDeclInterface(A.Visibility, ID.InterfaceId, String, List<ID.TypeVarRecord>, Option<List<Bool>>, List<ResolvedInterfaceApp>, List<ResolvedMethod>, ByteSpan)
     | RDeclEffect(A.Visibility, ID.EffectId, String, List<ID.TypeVarRecord>, Option<ResolvedEffectHandlerSpec>, ByteSpan)
     | RDeclImpl(A.Visibility, ID.ImplId, List<ID.TypeVarRecord>, ResolvedInterfaceApp, List<ResolvedRequirement>, List<ResolvedImplMethod>, List<ResolvedLawInstance>, ByteSpan)
     | RDeclGlobal(A.Visibility, A.GlobalPresentation, ID.BinderId, String, List<ID.TypeVarRecord>, ResolvedType, List<ResolvedRequirement>, Option<ResolvedFixedEffectContract>, ResolvedContract, List<ResolvedEquation>, ByteSpan)
     | RDeclForeignLibrary(A.Visibility, String, List<(String, ByteSpan)>, List<ResolvedForeignSymbol>, ByteSpan)
-    | RDeclForeignAbstract(A.Visibility, ID.NominalId, String, List<ID.TypeVarRecord>, ByteSpan)
+    | RDeclForeignAbstract(A.Visibility, A.UsageQualifier, ID.NominalId, String, List<ID.TypeVarRecord>, ResolvedType, ByteSpan)
     | RDeclIndex(A.Visibility, ID.NominalId, String, Bool, ByteSpan)
     | RDeclLaw(A.Visibility, ID.LawId, String, List<ID.TypeVarRecord>, List<ResolvedLawBinder>, ResolvedProposition, ByteSpan)
     | RDeclLawProof(A.Visibility, String, Bool, ResolvedLawInstance, List<String>, ByteSpan)

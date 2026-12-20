@@ -34,8 +34,8 @@ check_pattern (env, st, pat, expected_ty, origin) = match pat {
     R.RPatTuple(subpats, sp) => check_tuple_pattern((env, st, subpats, expected_ty, sp, origin))
     R.RPatConstructor(cid, subpats, sp) => check_ctor_pattern((env, st, cid, subpats, expected_ty, sp, origin))
     R.RPatTyped(inner, rty, sp) => {
-        let ann_ty = U.resolved_to_ty(rty)
-        let st2 = E.unify_or_diag((st, expected_ty, ann_ty, sp, "Pattern type annotation disagrees with expected type"))
+        let (ann_ty, st1) = E.checked_resolved_ty((st, rty, sp))
+        let st2 = E.unify_or_diag((st1, expected_ty, ann_ty, sp, "Pattern type annotation disagrees with expected type"))
         check_pattern((env, st2, inner, ann_ty, origin))
     }
 }
@@ -99,8 +99,7 @@ unpack_inst_ctor (pair_ty, fallback_res, fallback_pay) = match pair_ty {
 check_ctor_payload : (E.TypeEnv, E.CheckState, ID.ConstructorId, List<ID.TypeVarRecord>, T.Ty, Option<T.Ty>, List<R.ResolvedPattern>, T.Ty, ByteSpan, C.CoreOrigin) -> (C.CorePattern, List<(ID.BinderId, T.Scheme)>, E.CheckState)
 check_ctor_payload (env, st, cid, tvs, res_ty, payload_opt, subpats, expected_ty, sp, origin) = match payload_opt {
     None => {
-        let (inst_res, _, nm2) = U.instantiate_scheme((T.Scheme(tvs, Nil, res_ty), E.state_next_meta(st)))
-        let st1 = E.set_next_meta((st, nm2))
+        let (inst_res, _, st1) = E.instantiate_checked_scheme((st, T.Scheme(tvs, Nil, res_ty), sp))
         let st2 = E.unify_or_diag((st1, expected_ty, inst_res, sp, "Constructor pattern type disagrees with scrutinee"))
         match subpats {
             Nil => {
@@ -115,9 +114,8 @@ check_ctor_payload (env, st, cid, tvs, res_ty, payload_opt, subpats, expected_ty
     }
     Some(payload_ty) => {
         let pair_ty = T.TyTuple(Cons(res_ty, Cons(payload_ty, Nil)))
-        let (inst_pair, _, nm2) = U.instantiate_scheme((T.Scheme(tvs, Nil, pair_ty), E.state_next_meta(st)))
+        let (inst_pair, _, st1) = E.instantiate_checked_scheme((st, T.Scheme(tvs, Nil, pair_ty), sp))
         let (inst_res, inst_payload) = unpack_inst_ctor((inst_pair, res_ty, payload_ty))
-        let st1 = E.set_next_meta((st, nm2))
         let st2 = E.unify_or_diag((st1, expected_ty, inst_res, sp, "Constructor pattern type disagrees with scrutinee"))
         let resolved_payload = U.apply_subst_ty((E.state_subst(st2), inst_payload))
         check_ctor_payload_args((env, st2, cid, resolved_payload, subpats, expected_ty, sp, origin))

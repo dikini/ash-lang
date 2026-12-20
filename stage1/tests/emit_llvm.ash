@@ -49,7 +49,7 @@ search_sub (hay, needle, pos, limit, nlen) = match compare_int((limit, pos)) {
     }
 }
 
-contains : (String, String) -> Bool
+pub contains : (String, String) -> Bool
 contains (hay, needle) = {
     let hb = S.to_utf8(hay)
     let nb = S.to_utf8(needle)
@@ -101,7 +101,7 @@ skip_header : List<Bytes> -> List<Bytes>
 skip_header (Cons(_, rest)) = rest
 skip_header Nil = Nil
 
-emit_src : String -> String
+pub emit_src : String -> String
 emit_src src = chunks_to_string(skip_header(emit_src_chunks(src)))
 
 compile_det : String -> (String, Bool)
@@ -125,7 +125,7 @@ main () = {
     let t_tag = I.equal((IR.pack_ctor_tag(ID.ConstructorId(ID.NominalId(ID.ModuleId(100), 1, false), 0)), 100000010000))
     let t_int = both((both((S.equal((IR.int_s(0), "0")), S.equal((IR.int_s(10), "10")))), both((S.equal((IR.int_s(100), "100")), S.equal((IR.int_s(1000), "1000"))))))
     let t_esc = S.equal((IR.escape_bytes_llvm(S.to_utf8("A\n")), "\\41\\0A"))
-    let t_abi = S.equal((IR.abi_ty_llvm(IR.AbiBytesRet), "{ ptr, i64 }"))
+    let t_abi = both((S.equal((IR.abi_ty_llvm(IR.AbiBytesRet), "{ ptr, i64 }")), S.equal((IR.abi_ty_llvm(IR.AbiAddrPair), "{ ptr, ptr }"))))
     let src = "no prelude\ntype Pair = Pair(Int, Bool)\nf : Int -> Int\nf x = x\nmain : Unit -> Int\nmain () = f(42)\n"
     let (ir1, det_ok) = compile_det(src)
     let t_det = both((det_ok, contains((ir1, "define i32 @main("))))

@@ -4,6 +4,7 @@ import @std.data.list (List, Nil, Cons)
 import @stage1.source (ByteSpan)
 import @stage1.surface.ast as A
 import @stage1.resolve.ids as ID
+import @stage1.types.qual as Q
 
 /// Effect-row tail variable (rigid quantified or unification metavariable).
 pub type EffectTailTy =
@@ -38,8 +39,8 @@ pub type Ty =
     | TyVar(ID.TypeVariableId)
     | TyMeta(Int)
     | TyTuple(List<Ty>)
-    | TyFun(Ty, Ty, EffectRowTy)
-    | TySupport(List<SupportBoundTy>, Ty)
+    | TyFun(Ty, Ty, EffectRowTy, Q.AuthorityContract)
+    | TyQualified(Ty, Q.ValueUsage, List<Q.SupportAtom>)
     | TyEvidence(ID.MethodId, List<Ty>, List<ID.TypeVarRecord>, Ty)
     | TyTrace(List<TraceAtom>)
     | TyError
@@ -72,7 +73,44 @@ pub ty_bytes : Unit -> Ty
 ty_bytes () = TyPrim(A.PrimBytes)
 
 pub ty_fun_pure : (Ty, Ty) -> Ty
-ty_fun_pure (dom, cod) = TyFun(dom, cod, pure_row ())
+ty_fun_pure (dom, cod) = TyFun(dom, cod, pure_row (), Q.empty_authority ())
+
+pub mk_qualified : (Ty, Q.ValueUsage, List<Q.SupportAtom>) -> Ty
+mk_qualified (inner, usage, sup) = match inner {
+    TyQualified(core, inner_usage, inner_sup) => {
+        let u = Q.usage_intersect((usage, inner_usage))
+        let s = Q.support_union((sup, inner_sup))
+        mk_qualified((core, u, s))
+    }
+    _ => {
+        let s = Q.support_dedup(sup)
+        match Q.usage_equal((usage, Q.UUnrestricted)) {
+            true => match s {
+                Nil => inner
+                _ => TyQualified(inner, usage, s)
+            }
+            false => TyQualified(inner, usage, s)
+        }
+    }
+}
+
+pub unqualify_ty : Ty -> Ty
+unqualify_ty ty = match ty {
+    TyQualified(inner, _, _) => unqualify_ty(inner)
+    _ => ty
+}
+
+pub ty_usage : Ty -> Q.ValueUsage
+ty_usage ty = match ty {
+    TyQualified(_, u, _) => u
+    _ => Q.UUnrestricted
+}
+
+pub ty_support : Ty -> List<Q.SupportAtom>
+ty_support ty = match ty {
+    TyQualified(_, _, s) => s
+    _ => Nil
+}
 
 pub mono_scheme : Ty -> Scheme
 mono_scheme ty = Scheme(Nil, Nil, ty)

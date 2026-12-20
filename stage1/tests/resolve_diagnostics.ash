@@ -79,13 +79,13 @@ test_import_diags () = {
 
 test_decl_diags : Unit -> Bool
 test_decl_diags () = {
-    let t1 = A.DeclType(A.Private, sn("T"), Nil, Nil, Nil, sp ())
+    let t1 = A.DeclType(A.Private, A.UsageUnrestricted, sn("T"), Nil, Nil, Nil, sp ())
     let d1 = has_reason((mod_of((Nil, Cons(t1, Cons(t1, Nil)))), Nil, "resolve.duplicate-type"))
     let g1 = A.DeclGlobal(A.Private, A.EquationalPresentation, sn("g"), Nil, false, A.TypePrimitive(A.PrimInt, sp ()), Nil, A.Contract(None, None, Nil, None), Nil, sp ())
     let d2 = has_reason((mod_of((Nil, Cons(g1, Cons(g1, Nil)))), Nil, "resolve.duplicate-global"))
     let tp_a = A.TypeParam(sn("A"), None, sp ())
     let tp_b = A.TypeParam(sn("B"), None, sp ())
-    let t_dup_p = A.DeclType(A.Private, sn("P"), Cons(tp_a, Cons(tp_a, Nil)), Nil, Nil, sp ())
+    let t_dup_p = A.DeclType(A.Private, A.UsageUnrestricted, sn("P"), Cons(tp_a, Cons(tp_a, Nil)), Nil, Nil, sp ())
     let d3 = has_reason((mod_of((Nil, Cons(t_dup_p, Nil))), Nil, "resolve.duplicate-type-parameter"))
     let ty_a = A.TypeNamed(A.Unqualified(sn("A")), Nil, sp ())
     let g_unused = A.DeclGlobal(A.Private, A.EquationalPresentation, sn("u"), Cons(tp_a, Cons(tp_b, Nil)), true, ty_a, Nil, A.Contract(None, None, Nil, None), Nil, sp ())
@@ -96,7 +96,7 @@ test_decl_diags () = {
     let iface = A.DeclInterface(A.Private, sn("Eq"), Cons(tp_a, Nil), None, Nil, Nil, Nil, sp ())
     let g_kind = A.DeclGlobal(A.Private, A.EquationalPresentation, sn("q"), Nil, true, A.TypeNamed(A.Unqualified(sn("Eq")), Nil, sp ()), Nil, A.Contract(None, None, Nil, None), Nil, sp ())
     let d6 = has_reason((mod_of((Nil, Cons(iface, Cons(g_kind, Nil)))), Nil, "resolve.type-kind"))
-    let nt_bad = A.DeclNewtype(A.Private, sn("Id"), Nil, sn("Wrong"), A.TypePrimitive(A.PrimInt, sp ()), Nil, sp ())
+    let nt_bad = A.DeclNewtype(A.Private, A.UsageUnrestricted, sn("Id"), Nil, sn("Wrong"), A.TypePrimitive(A.PrimInt, sp ()), Nil, sp ())
     let d7 = has_reason((mod_of((Nil, Cons(nt_bad, Nil))), Nil, "resolve.newtype-constructor-name"))
     both((both((both((d1, d2)), both((d3, d4)))), both((both((d5, d6)), d7))))
 }

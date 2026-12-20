@@ -265,14 +265,14 @@ format_ty (nt, ty) = match ty {
     T.TyVar(_) => "_"
     T.TyMeta(_) => "_"
     T.TyTuple(xs) => concat(("(", concat((join((", ", format_ty_list((nt, xs)))), ")"))))
-    T.TyFun(dom, cod, _) => {
+    T.TyFun(dom, cod, _, _) => {
         let dom_s = match dom {
-            T.TyFun(_, _, _) => concat(("(", concat((format_ty((nt, dom)), ")"))))
+            T.TyFun(_, _, _, _) => concat(("(", concat((format_ty((nt, dom)), ")"))))
             _ => format_ty((nt, dom))
         }
         concat((dom_s, concat((" -> ", format_ty((nt, cod))))))
     }
-    T.TySupport(_, inner) => format_ty((nt, inner))
+    T.TyQualified(inner, _, _) => format_ty((nt, inner))
     T.TyEvidence(_, _, _, body) => format_ty((nt, body))
     T.TyTrace(atoms) => concat(("[", concat((join((", ", format_trace_atoms((nt, atoms)))), "]"))))
     T.TyError => "<error>"

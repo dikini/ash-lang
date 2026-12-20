@@ -149,7 +149,8 @@ fv_expr (expr, outer, bound, acc) = match expr {
     C.CExprScope(_, body, _, _) => fv_expr((body, outer, bound, acc))
     C.CExprMethodCall(_, _, args, _, _) => fv_list((args, outer, bound, acc))
     C.CExprOp(C.OpEffectRequest(_, _, _, Some(arg)), _, _) => fv_expr((arg, outer, bound, acc))
-    C.CExprOp(C.OpForeignRequest(_, _, arg), _, _) => fv_expr((arg, outer, bound, acc))
+    C.CExprOp(C.OpForeignRequest(_, _, _, arg), _, _) => fv_expr((arg, outer, bound, acc))
+    C.CExprOp(C.OpNativeInterpret(_, body), _, _) => fv_expr((body, outer, bound, acc))
     _ => acc
 }
 
@@ -256,7 +257,7 @@ lower_val (cv, lenv, st) = match cv {
         c5((st1, "ptr @ash_rt_string(ptr ", gn, ", i64 ", IR.int_s(len), ")"))
     }
     C.CValVar(bid, _, _) => lower_var((bid, lenv, st))
-    C.CValConstructor(cid, T.TyFun(_, _, _), _) => c5((st, "ptr @ash_rt_ctor_fn(i64 ", IR.int_s(IR.pack_ctor_tag(cid)), ")", "", ""))
+    C.CValConstructor(cid, T.TyFun(_, _, _, _), _) => c5((st, "ptr @ash_rt_ctor_fn(i64 ", IR.int_s(IR.pack_ctor_tag(cid)), ")", "", ""))
     C.CValConstructor(cid, _, _) => c5((st, "ptr @ash_rt_ctor0(i64 ", IR.int_s(IR.pack_ctor_tag(cid)), ")", "", ""))
     C.CValLambda(pbid, _, _, body, _, _) => lower_lambda((pbid, body, lenv, st))
 }
@@ -434,7 +435,7 @@ lookup_foreign : (ID.EffectId, List<C.CoreForeignSymbol>) -> Option<C.CoreForeig
 lookup_foreign (eid, syms) = match syms {
     Nil => None
     Cons(sym, rest) => {
-        let C.CoreForeignSymbol(seid, _, _, _, _, _, _) = sym
+        let C.CoreForeignSymbol(seid, _, _, _, _, _, _, _, _) = sym
         match ID.effect_id_equal((eid, seid)) {
             true => Some(sym)
             false => lookup_foreign((eid, rest))
@@ -473,7 +474,7 @@ unbox_foreign_tuple (tr, tys, idx, acc, st) = match tys {
 }
 
 unbox_foreign_args : (String, T.Ty, EmitState) -> (String, EmitState)
-unbox_foreign_args (ar, dom, st) = match dom {
+unbox_foreign_args (ar, dom, st) = match T.unqualify_ty(dom) {
     T.TyPrim(A.PrimUnit) => ("", st)
     T.TyTuple(es) => {
         let (args, st1) = unbox_foreign_tuple((ar, es, 0, Nil, st))
@@ -505,6 +506,17 @@ box_foreign_ret (rr, abi, kind, st) = match abi {
     }
     IR.AbiF64 => c5((st, "ptr @ash_rt_float(double ", rr, ")", "", ""))
     IR.AbiBytesRet => c5((st, "ptr @ash_rt_bytes_from_slice({ ptr, i64 } ", rr, ")", "", ""))
+    IR.AbiAddrPair => {
+        let (p0, st1) = fresh_reg(st)
+        let st2 = e5((st1, "  ", p0, " = extractvalue { ptr, ptr } ", rr, ", 0\n"))
+        let (p1, st3) = fresh_reg(st2)
+        let st4 = e5((st3, "  ", p1, " = extractvalue { ptr, ptr } ", rr, ", 1\n"))
+        let (b0, st5) = c5((st4, "ptr @ash_rt_addr(ptr ", p0, ")", "", ""))
+        let (b1, st6) = c5((st5, "ptr @ash_rt_addr(ptr ", p1, ")", "", ""))
+        let (tr, st7) = c5((st6, "ptr @ash_rt_tuple_new(i64 2)", "", "", "", ""))
+        let st8 = e5((st7, "  call void @ash_rt_tuple_set(ptr ", tr, ", i64 0, ptr ", b0, ")\n"))
+        (tr, e5((st8, "  call void @ash_rt_tuple_set(ptr ", tr, ", i64 1, ptr ", b1, ")\n")))
+    }
     _ => c5((st, "ptr @ash_rt_addr(ptr ", rr, ")", "", ""))
 }
 
@@ -523,9 +535,9 @@ lower_foreign (eid, arg, lenv, st) = {
     let EmitState(_, _, _, _, fgs) = st1
     match lookup_foreign((eid, fgs)) {
         None => emit_call((st1, "ptr @ash_rt_unit()"))
-        Some(C.CoreForeignSymbol(_, _, _, sym, dom, cod, _)) => {
+        Some(C.CoreForeignSymbol(_, _, _, sym, _, dom, cod, _, _)) => {
             let (args, st2) = unbox_foreign_args((ar, dom, st1))
-            let sc_kind = match cod {
+            let sc_kind = match T.unqualify_ty(cod) {
                 T.TyNominal(ID.NominalId(ID.ModuleId(mid), ord, _), _) => match I.equal((mid, 104)) {
                     true => IR.int_s(ord)
                     false => "7"
@@ -567,12 +579,13 @@ lower_expr (expr, lenv, is_tail, st) = match expr {
     }
     C.CExprScope(_, body, _, _) => lower_expr((body, lenv, is_tail, st))
     C.CExprHole(_, _, _) => emit_call((e5((st, "  call void @ash_rt_panic_hole()\n", "", "", "", "")), "ptr @ash_rt_unit()"))
-    C.CExprOp(C.OpForeignRequest(eid, _, arg), _, _) => lower_foreign((eid, arg, lenv, st))
+    C.CExprOp(C.OpForeignRequest(eid, _, _, arg), _, _) => lower_foreign((eid, arg, lenv, st))
+    C.CExprOp(C.OpNativeInterpret(_, body), _, _) => lower_expr((body, lenv, is_tail, st))
     _ => emit_call((st, "ptr @ash_rt_unit()"))
 }
 
 foreign_arg_tys : T.Ty -> String
-foreign_arg_tys dom = match dom {
+foreign_arg_tys dom = match T.unqualify_ty(dom) {
     T.TyPrim(A.PrimUnit) => ""
     T.TyTuple(es) => join((", ", foreign_arg_list(es)))
     _ => IR.abi_ty_llvm(IR.classify_foreign_ty((dom, false)))
@@ -591,7 +604,7 @@ str_in (s, Cons(x, rest)) = match S.equal((s, x)) {
 
 emit_foreign_decls : (List<C.CoreForeignSymbol>, List<String>, List<String>) -> List<String>
 emit_foreign_decls (Nil, _, acc) = acc
-emit_foreign_decls (Cons(C.CoreForeignSymbol(_, _, _, sym, dom, cod, _), rest), seen, acc) = match str_in((sym, seen)) {
+emit_foreign_decls (Cons(C.CoreForeignSymbol(_, _, _, sym, _, dom, cod, _, _), rest), seen, acc) = match str_in((sym, seen)) {
     true => emit_foreign_decls((rest, seen, acc))
     false => {
         let acc1 = Cons(")\n", Cons(foreign_arg_tys(dom), Cons("(", Cons(sym, Cons(" @", Cons(IR.abi_ty_llvm(IR.classify_foreign_ty((cod, true))), Cons("declare ", acc)))))))
@@ -621,7 +634,7 @@ find_main (Cons(g, rest), entry_mid) = {
     let ID.BinderId(owner, _) = bid
     match (ID.module_id_equal((owner, entry_mid)), S.equal((name, "main"))) {
         (true, true) => match ty {
-            T.TyFun(_, cod, _) => Some((bid, cod))
+            T.TyFun(_, cod, _, _) => Some((bid, cod))
             _ => Some((bid, ty))
         }
         _ => find_main((rest, entry_mid))
@@ -661,7 +674,7 @@ join_rev_sep (items, sep, acc) = match items {
 
 /// Lowers a validated `CoreProgram`, `NameTable`, and `entry_mid` into deterministic chunked LLVM IR UTF-8 bytes.
 pub emit_llvm_ir_chunks : (C.CoreProgram, FM.NameTable, ID.ModuleId) -> List<Bytes>
-emit_llvm_ir_chunks (C.CoreProgram(_, _, gs, _, fgs), nt, entry_mid) = {
+emit_llvm_ir_chunks (C.CoreProgram(_, _, gs, _, fgs, _), nt, entry_mid) = {
     let FM.NameTable(_, ctors) = nt
     let st1 = lower_globals((gs, EmitState(1, Nil, Nil, Nil, fgs)))
     let (mbid, rty_s) = match find_main((gs, entry_mid)) {

@@ -256,7 +256,7 @@ project_type_trace_fallback (tokens, nodes, sp) = match U.find_child_kind((nodes
     None => A.TypePrimitive(A.PrimUnit, sp)
 }
 
-wrap_type_contracts : (U.TokenTable, List<C.ConcreteNode>, A.TypeExpr, ByteSpan) -> A.TypeExpr
+pub wrap_type_contracts : (U.TokenTable, List<C.ConcreteNode>, A.TypeExpr, ByteSpan) -> A.TypeExpr
 wrap_type_contracts (tokens, nodes, inner, sp) = {
     let with_sup = match U.find_child_kind((nodes, "ScopeSupport")) {
         Some(ss) => A.TypeSupport(project_support_bounds((tokens, ss)), inner, sp)
@@ -282,9 +282,10 @@ project_qualified_type (tokens, nodes, idxs, sp) = {
         Nil => body
         Cons(_, _) => A.TypeQualified(apps, body, sp)
     }
-    match U.usage_qualifier_span((tokens, idxs)) {
-        None => qualified
-        Some(usage_sp) => A.TypeUsage(qualified, usage_sp)
+    let supported = wrap_type_contracts((tokens, nodes, qualified, sp))
+    match U.usage_qualifier((tokens, idxs)) {
+        None => supported
+        Some((usage, usage_sp)) => A.TypeUsage(usage, supported, usage_sp)
     }
 }
 
@@ -440,6 +441,15 @@ project_authority_steps (tokens, node) = {
     reverse(project_authority_steps_acc((tokens, U.filter_child_kind((U.child_nodes(elems), "AuthorityStep")), Nil)))
 }
 
+drop_until_colon : (U.TokenTable, List<Int>) -> List<Int>
+drop_until_colon (tokens, idxs) = match idxs {
+    Nil => Nil
+    Cons(i, rest) => match U.token_is_tag((tokens, i, "Colon")) {
+        true => rest
+        false => drop_until_colon((tokens, rest))
+    }
+}
+
 project_authority_steps_acc : (U.TokenTable, List<C.ConcreteNode>, List<A.AuthorityStep>) -> List<A.AuthorityStep>
 project_authority_steps_acc (tokens, nodes, acc) = match nodes {
     Nil => acc
@@ -449,9 +459,9 @@ project_authority_steps_acc (tokens, nodes, acc) = match nodes {
         let idxs = U.child_tokens(elems)
         let sp = U.node_span((tokens, n))
         let eff = U.project_upper_ref((tokens, children, idxs, sp))
-        let uppers = U.collect_upper_tokens((tokens, idxs))
-        let s1 = U.first_spanned((uppers, sp))
-        let s2 = U.second_spanned((uppers, sp))
+        let phase_uppers = U.collect_upper_tokens((tokens, drop_until_colon((tokens, idxs))))
+        let s1 = U.first_spanned((phase_uppers, sp))
+        let s2 = U.second_spanned((phase_uppers, sp))
         project_authority_steps_acc((tokens, rest, Cons(A.AuthorityStep(eff, s1, s2, sp), acc)))
     }
 }

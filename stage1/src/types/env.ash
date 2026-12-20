@@ -6,7 +6,9 @@ import @std.core.ord (Ordering, Lt, compare_int)
 import @std.data.list (List, Nil, Cons, append, reverse)
 import @stage1.source (ByteSpan)
 import @stage1.resolve.ids as ID
+import @stage1.resolve.resolved as R
 import @stage1.types.ty as T
+import @stage1.types.qual as Q
 import @stage1.types.compiler_syntax as Syntax
 import @stage1.types.machine_u32 as U32
 import @stage1.types.machine_scalars as MS
@@ -35,7 +37,8 @@ pub type FixedSlotInfo = FixedSlotInfo(ID.EffectId, List<T.Ty>, T.Ty)
 
 /// Effect metadata exported by a checked module: interface-backed effect handlers and fixed effectful callables.
 pub type EffectOpInfo =
-    EffectOpLegacy(ID.OperationId, ID.EffectId, List<ID.TypeVarRecord>, T.Ty)
+    ForeignEffectMeta(ID.EffectId)
+    | EffectOpLegacy(ID.OperationId, ID.EffectId, List<ID.TypeVarRecord>, T.Ty)
     | EffectHandlerMeta(ID.EffectId, List<ID.TypeVarRecord>, ID.TypeVarRecord, ID.TypeVarRecord, ID.InterfaceId, List<T.Ty>)
     | FixedCallableMeta(ID.BinderId, List<ID.TypeVarRecord>, List<FixedSlotInfo>, T.Ty)
 
@@ -232,6 +235,35 @@ set_next_meta (st, nm2) = {
 pub state_next_meta : CheckState -> Int
 state_next_meta (CheckState(_, _, nm, _, _, _, _, _)) = nm
 
+pub checked_resolved_ty : (CheckState, R.ResolvedType, ByteSpan) -> (T.Ty, CheckState)
+checked_resolved_ty (st, rty, sp) = {
+    let ty = U.resolved_to_ty(rty)
+    match U.valid_resolved_support((state_subst(st), rty)) {
+        true => (ty, st)
+        false => (ty, add_diag((st, T.diag_simple(("type.value-usage", sp, "Written support bound omits intrinsic retained support")))))
+    }
+}
+
+pub require_formal_usage : (CheckState, List<ID.TypeVarRecord>, ByteSpan) -> CheckState
+require_formal_usage (st, tvs, sp) = set_subst((st, U.require_unrestricted_formals((state_subst(st), tvs, state_next_meta(st), sp))))
+
+pub instantiate_checked_scheme : (CheckState, T.Scheme, ByteSpan) -> (T.Ty, List<T.ConstraintTy>, CheckState)
+instantiate_checked_scheme (st, sch, sp) = {
+    let T.Scheme(tvs, _, _) = sch
+    let (ty, constraints, next) = U.instantiate_scheme((sch, state_next_meta(st)))
+    let checked = require_formal_usage((st, tvs, sp))
+    (ty, constraints, set_next_meta((checked, next)))
+}
+
+add_instantiation_diags : (CheckState, List<ByteSpan>) -> CheckState
+add_instantiation_diags (st, spans) = match spans {
+    Nil => st
+    Cons(sp, rest) => add_instantiation_diags((add_diag((st, T.diag_simple(("type.value-usage", sp, "An unrestricted Type formal cannot receive an affine or linear actual")))), rest))
+}
+
+pub check_instantiation_usage : CheckState -> CheckState
+check_instantiation_usage st = add_instantiation_diags((st, U.restricted_instantiation_spans(state_subst(st))))
+
 // --- Unification wrapper recording structured TypeDiagnostic ---
 
 pub unify_or_diag : (CheckState, T.Ty, T.Ty, ByteSpan, String) -> CheckState
@@ -337,6 +369,18 @@ pub env_push_scope : (TypeEnv, ID.NominalId) -> TypeEnv
 env_push_scope (env, sid) = {
     let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, scopes, row, evidence_scope) = env
     TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, Cons(sid, scopes), row, evidence_scope)
+}
+
+pub env_without_scopes : TypeEnv -> TypeEnv
+env_without_scopes env = {
+    let TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, _, row, evidence_scope) = env
+    TypeEnv(bs, ns, cs, ms, imp_pre, imps, ops, Nil, row, evidence_scope)
+}
+
+pub env_scopes : TypeEnv -> List<ID.NominalId>
+env_scopes env = {
+    let TypeEnv(_, _, _, _, _, _, _, scopes, _, _) = env
+    scopes
 }
 
 pub env_with_row : (TypeEnv, T.EffectRowTy) -> TypeEnv
@@ -542,6 +586,19 @@ lookup_effect_handler_list (eid, xs) = match xs {
     }
 }
 
+is_foreign_effect_list : (ID.EffectId, List<EffectOpInfo>) -> Bool
+is_foreign_effect_list (eid, xs) = match xs {
+    Nil => false
+    Cons(ForeignEffectMeta(other), rest) => match ID.effect_id_equal((eid, other)) {
+        true => true
+        false => is_foreign_effect_list((eid, rest))
+    }
+    Cons(_, rest) => is_foreign_effect_list((eid, rest))
+}
+
+pub is_foreign_effect : (TypeEnv, ID.EffectId) -> Bool
+is_foreign_effect (TypeEnv(_, _, _, _, _, _, ops, _, _, _), eid) = is_foreign_effect_list((eid, ops))
+
 pub lookup_effect_handler : (TypeEnv, ID.EffectId) -> Option<(List<ID.TypeVarRecord>, ID.TypeVarRecord, ID.TypeVarRecord, ID.InterfaceId, List<T.Ty>)>
 lookup_effect_handler (TypeEnv(_, _, _, _, _, _, ops, _, _, _), eid) = lookup_effect_handler_list((eid, ops))
 
@@ -594,7 +651,7 @@ pub fixed_entry_type : (List<FixedSlotInfo>, T.Ty, T.Ty, T.Ty, T.EffectRowTy) ->
 fixed_entry_type (slots, dom, cod, ans, row) = {
     let k_ty = T.ty_fun_pure((cod, ans))
     let tuple_elems = append((fixed_slot_handler_tys(slots), Cons(dom, Cons(k_ty, Nil))))
-    T.TyFun(T.TyTuple(tuple_elems), ans, row)
+    T.TyFun(T.TyTuple(tuple_elems), ans, row, Q.empty_authority ())
 }
 
 lookup_pair_method : (ID.MethodId, List<(ID.MethodId, ID.BinderId)>) -> Option<ID.BinderId>
@@ -714,6 +771,7 @@ rule_owner rule = match rule {
 
 op_owner : EffectOpInfo -> ID.ModuleId
 op_owner info = match info {
+    ForeignEffectMeta(ID.EffectId(owner, _)) => owner
     EffectOpLegacy(_, ID.EffectId(owner, _), _, _) => owner
     EffectHandlerMeta(ID.EffectId(owner, _), _, _, _, _, _) => owner
     FixedCallableMeta(ID.BinderId(owner, _), _, _, _) => owner
@@ -944,10 +1002,10 @@ with_machine_i32_env env = {
     let b4 = env_bind((b3, ID.BinderId(mid, 4), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))))
     let b5 = env_bind((b4, ID.BinderId(mid, 5), T.mono_scheme(T.ty_fun_pure((i32_pair, arith_ty)))))
     let b6 = env_bind((b5, ID.BinderId(mid, 6), T.mono_scheme(T.ty_fun_pure((i32_pair, i32_t)))))
-    let b7 = env_bind((b6, ID.BinderId(mid, 7), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))))
-    let b8 = env_bind((b7, ID.BinderId(mid, 8), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))))
-    let b9 = env_bind((b8, ID.BinderId(mid, 9), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row))))
-    env_bind((b9, ID.BinderId(mid, 10), T.mono_scheme(T.ty_fun_pure((T.TyFun(unit_t, i32_t, fail_row), arith_ty)))))
+    let b7 = env_bind((b6, ID.BinderId(mid, 7), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row, Q.empty_authority ()))))
+    let b8 = env_bind((b7, ID.BinderId(mid, 8), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row, Q.empty_authority ()))))
+    let b9 = env_bind((b8, ID.BinderId(mid, 9), T.mono_scheme(T.TyFun(i32_pair, i32_t, fail_row, Q.empty_authority ()))))
+    env_bind((b9, ID.BinderId(mid, 10), T.mono_scheme(T.ty_fun_pure((T.TyFun(unit_t, i32_t, fail_row, Q.empty_authority ()), arith_ty)))))
 }
 
 /// Records the matched value as the source for a generated pattern mismatch.

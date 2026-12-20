@@ -130,6 +130,12 @@ pub type AuthorityStep = AuthorityStep(NameRef, SpannedName, SpannedName, ByteSp
 /// An interface application `Eq<A, B>` in constraints, impl heads, or `with`.
 pub type InterfaceApp = InterfaceApp(NameRef, List<TypeExpr>, ByteSpan)
 
+/// Value usage permission qualifier on nominal declarations and qualified types.
+pub type UsageQualifier =
+    UsageUnrestricted
+    | UsageAffine
+    | UsageLinear
+
 /// Surface type expressions.
 pub type TypeExpr =
     TypePrimitive(PrimitiveType, ByteSpan)
@@ -137,7 +143,7 @@ pub type TypeExpr =
     | TypeTuple(List<TypeExpr>, ByteSpan)
     | TypeFunction(TypeExpr, TypeExpr, Option<EffectRow>, ByteSpan)
     | TypeQualified(List<InterfaceApp>, TypeExpr, ByteSpan)
-    | TypeUsage(TypeExpr, ByteSpan)
+    | TypeUsage(UsageQualifier, TypeExpr, ByteSpan)
     | TypeSupport(List<SupportBound>, TypeExpr, ByteSpan)
     | TypeAuthority(List<AuthorityStep>, TypeExpr, ByteSpan)
     | TypeTrace(List<NameRef>, ByteSpan)
@@ -311,15 +317,15 @@ pub type SyntaxRhs =
 
 /// Top-level module declarations in interleaved source order.
 pub type Decl =
-    DeclType(Visibility, SpannedName, List<TypeParam>, List<ConstructorDecl>, List<SpannedName>, ByteSpan)
-    | DeclNewtype(Visibility, SpannedName, List<TypeParam>, SpannedName, TypeExpr, List<SpannedName>, ByteSpan)
+    DeclType(Visibility, UsageQualifier, SpannedName, List<TypeParam>, List<ConstructorDecl>, List<SpannedName>, ByteSpan)
+    | DeclNewtype(Visibility, UsageQualifier, SpannedName, List<TypeParam>, SpannedName, TypeExpr, List<SpannedName>, ByteSpan)
     | DeclDeriving(Decl, List<SurfaceToken>, List<SpannedName>, ByteSpan)
     | DeclInterface(Visibility, SpannedName, List<TypeParam>, Option<(List<SpannedName>, List<SpannedName>)>, List<InterfaceApp>, List<InterfaceMethod>, List<LawInstance>, ByteSpan)
     | DeclEffect(Visibility, SpannedName, List<TypeParam>, List<EffectOperation>, Option<EffectHandlerSpec>, ByteSpan)
     | DeclImpl(Visibility, List<TypeParam>, Bool, InterfaceApp, List<InterfaceApp>, List<Equation>, List<LawInstance>, ByteSpan)
     | DeclGlobal(Visibility, GlobalPresentation, SpannedName, List<TypeParam>, Bool, TypeExpr, List<InterfaceApp>, Contract, List<Equation>, ByteSpan)
     | DeclForeignLibrary(Visibility, SpannedName, List<ForeignMember>, ByteSpan)
-    | DeclForeignAbstract(Visibility, SpannedName, List<TypeParam>, ByteSpan)
+    | DeclForeignAbstract(Visibility, UsageQualifier, SpannedName, List<TypeParam>, TypeExpr, ByteSpan)
     | DeclIndex(Visibility, SpannedName, Bool, ByteSpan)
     | DeclLaw(Visibility, SpannedName, List<TypeParam>, List<TypedBinder>, Proposition, ByteSpan)
     | DeclLawProof(Visibility, SpannedName, Bool, LawInstance, List<SpannedName>, ByteSpan)

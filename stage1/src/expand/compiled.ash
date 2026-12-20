@@ -9,6 +9,7 @@ import @stage1.resolve.ids as ID
 import @stage1.resolve.env as E
 import @stage1.module.header (CanonicalModulePath)
 import @stage1.types.ty as T
+import @stage1.types.qual as Q
 import @stage1.types.unify as U
 import @stage1.types.compiler_syntax as CS
 import @stage1.core.core as C
@@ -30,7 +31,7 @@ type Binding = Binding(SE.SyntaxId, ID.BinderId)
 
 pub admit : (CanonicalModulePath, String, ID.ModuleId, List<A.Decl>, C.CoreModuleFragment, List<C.CoreModuleFragment>, SE.MatcherEnv, E.DefinitionView) -> SyntaxAdmission
 admit (path, file, mid, decls, fragment, dependencies, matcher, view) = {
-    let C.CoreModuleFragment(_, _, _, globals, _, _) = fragment
+    let C.CoreModuleFragment(_, _, _, globals, _, _, _) = fragment
     let ID.ModuleId(module_num) = mid
     let initial = CheckSyntax(Nil, Nil)
     match collect((path, module_num, decls, globals, 1, initial)) {
@@ -121,7 +122,7 @@ admits_transformer_type ty = {
     let result = T.TyNominal(ID.syntax_nominal(23), Nil)
     match U.ty_equal((ty, T.ty_fun_pure((input, result)))) {
         true => true
-        false => U.ty_equal((ty, T.TyFun(input, result, CS.ops_row ())))
+        false => U.ty_equal((ty, T.TyFun(input, result, CS.ops_row (), Q.empty_authority ())))
     }
 }
 
