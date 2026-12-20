@@ -491,6 +491,10 @@ introduces no new mechanized proof or normative change.
 
 ## Open questions
 
+[DN-0101](DN-0101-interpreted-resource-judgment-and-composition-laws.md)
+explores a formal resource judgment and composition laws addressing the
+common judgment and proof questions below.
+
 - Can one formulation of resource compatibility, support and exact completion
   prove both lexical scope soundness and the accounting invariant for dynamic
   authority, including authority held in suspended or foreign computations?
